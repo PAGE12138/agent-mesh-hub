@@ -81,6 +81,55 @@ irm https://raw.githubusercontent.com/PAGE12138/agent-mesh-hub/main/scripts/inst
 
 ---
 
+## Windows 作为被控 Agent 节点配置指南
+
+> 如果 Windows 只是**用浏览器访问**或作为 **Hub 中控机**去连别的 Linux/macOS 服务器，**不需要**配置 SSH Server。
+> 仅当你希望把这台 Windows 当作**被控工作节点**（让 Hub 远程调度它本机的 Agent 干活）时，按下方两种推荐方案任选其一即可：
+
+### 方案一：Windows 原生 OpenSSH Server + Git Bash（推荐用于纯 Windows 原生开发）
+
+无需安装任何第三方守护进程，直接开启 Windows 10/11 系统自带的 OpenSSH Server，并将默认 SSH Shell 设为 Git Bash（以兼容 AgentMesh 的单行 POSIX 探测、目录浏览与进程树终止命令）：
+
+1. **以管理员身份打开 PowerShell**，安装并启动 OpenSSH Server，同时放行 22 端口：
+   ```powershell
+   Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+   Start-Service sshd
+   Set-Service -Name sshd -StartupType Automatic
+   New-NetFirewallRule -Name "OpenSSH-Server-In-TCP" -DisplayName "OpenSSH Server (sshd)" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 -ErrorAction SilentlyContinue
+   ```
+2. **将 SSH 默认 Shell 设为 Git Bash**（需已安装 [Git for Windows](https://git-scm.com/download/win)）：
+   ```powershell
+   New-ItemProperty -Path "HKLM:\SOFTWARE\OpenSSH" -Name DefaultShell -Value "C:\Program Files\Git\bin\bash.exe" -PropertyType String -Force
+   Restart-Service sshd
+   ```
+3. **写入 Hub 公钥免密登录**：在 AgentMesh Web 界面点击「连接新设备 → 手动粘贴公钥授权命令 → Windows」，复制到 PowerShell 执行即可。
+   - **避坑提示**：如果登录账号属于 Windows `Administrators` 管理员组，Windows OpenSSH 会忽略 `~/.ssh/authorized_keys`，必须切换弹窗里的 **「管理员账号模式 (ProgramData)」** 命令（写入 `C:\ProgramData\ssh\administrators_authorized_keys` 并修正 `icacls` 权限）。
+
+### 方案二：WSL2 (Ubuntu) + SSH（最稳定、与所有 CLI Agent 100% 兼容）
+
+如果你主要使用 `claude` / `codex` / `agy` / `penguin` 做开发，推荐直接在 WSL2 的 Ubuntu 中运行 Agent（通过 `/mnt/c`、`/mnt/d` 同样可直接操作 Windows 本地磁盘文件，且避开所有 Windows 路径与终端转义差异）：
+
+1. 在 WSL2 Ubuntu 中安装并启动 `openssh-server`（例如监听 `2222` 端口避免与宿主机冲突）：
+   ```bash
+   sudo apt update && sudo apt install -y openssh-server
+   sudo sed -i 's/^#\?Port .*/Port 2222/' /etc/ssh/sshd_config
+   sudo service ssh start
+   ```
+2. 在 Windows 管理员 PowerShell 中转发端口（如启用了 WSL2 mirrored 网络模式可跳过此步）：
+   ```powershell
+   $wslIp = (wsl hostname -I).Trim().Split(" ")[0]
+   netsh interface portproxy add v4tov4 listenport=2222 listenaddress=0.0.0.0 connectport=2222 connectaddress=$wslIp
+   New-NetFirewallRule -DisplayName "WSL2 SSH 2222" -Direction Inbound -Protocol TCP -LocalPort 2222 -Action Allow
+   ```
+3. 在 AgentMesh 界面点击「连接新设备」，输入 `wsl用户@Windows的EasyTier_IP:2222` 即可一键接入。
+
+### 为什么不默认采用后台 Agent 客户端？
+
+- **零守护优先**：保持工作节点不装专有常驻服务，不额外吃内存（尤其是 <1GB RAM 边缘设备），排查与安全边界完全复用标准 SSH。
+- 如果处于严格禁用入站 22 端口的企业内网，后续规划中会提供可选的轻量出站反向隧道模式（见 `PROJECT_STATUS.md` Backlog）。
+
+---
+
 ## AI 协作与开发交接规范
 
 本仓库内置面向多 AI 协作的文档约定，任何新开对话的 Agent 在项目目录下工作时都会自动读取：
