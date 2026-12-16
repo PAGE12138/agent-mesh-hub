@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+packages/*/dist/
+
+# Runtime database, PID files & logs (NEVER commit user data)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.pid
+
+# Archives & local secrets/overrides
+*.tar.gz
+.env
+.env.*
+LOCAL_FLEET.md
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

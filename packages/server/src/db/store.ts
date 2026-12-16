@@ -1,0 +1,712 @@
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type {
+  AgentType,
+  ChatMessageRecord,
+  ChatStep,
+  ConversationRecord,
+  DelegationRecord,
+  MentionRef,
+  ModelOption,
+  NodeRecord,
+  NodeStatus,
+  WorkspaceRecord,
+} from '@agenthub/shared';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function parseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function rowToNode(row: Record<string, unknown>): NodeRecord {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    host: String(row.host),
+    port: Number(row.port),
+    username: String(row.username),
+    privateKeyPath: String(row.private_key_path || ''),
+    tags: parseJson<string[]>(row.tags_json, []),
+    agents: parseJson<string[]>(row.agents_json, ['agy']),
+    maxConcurrency: Number(row.max_concurrency),
+    minFreeMemMb: Number(row.min_free_mem_mb),
+    lowMemoryMode: Boolean(row.low_memory_mode),
+    worktreeRoot: String(row.worktree_root || '~/agenthub'),
+    status: String(row.status) as NodeStatus,
+    memTotalMb: row.mem_total_mb == null ? null : Number(row.mem_total_mb),
+    memAvailMb: row.mem_avail_mb == null ? null : Number(row.mem_avail_mb),
+    loadAvg: row.load_avg == null ? null : String(row.load_avg),
+    hasTmux: Boolean(row.has_tmux),
+    lastError: row.last_error == null ? null : String(row.last_error),
+    lastSeenAt: row.last_seen_at == null ? null : Number(row.last_seen_at),
+    createdAt: Number(row.created_at),
+  };
+}
+
+function rowToWorkspace(row: Record<string, unknown>): WorkspaceRecord {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    nodeId: String(row.node_id),
+    path: String(row.path),
+    defaultAgent: String(row.default_agent || 'agy') as AgentType,
+    createdAt: Number(row.created_at),
+  };
+}
+
+function rowToConv(row: Record<string, unknown>): ConversationRecord {
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    workspaceId: row.workspace_id == null ? null : String(row.workspace_id),
+    nodeId: String(row.node_id),
+    agent: String(row.agent) as AgentType,
+    model: String(row.model || ''),
+    cwd: String(row.cwd || '~'),
+    remoteSessionId: row.remote_session_id == null ? null : String(row.remote_session_id),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+function rowToMsg(row: Record<string, unknown>): ChatMessageRecord {
+  return {
+    id: String(row.id),
+    conversationId: String(row.conversation_id),
+    role: String(row.role) as 'user' | 'assistant',
+    content: String(row.content || ''),
+    mentions: parseJson<MentionRef[]>(row.mentions_json, []),
+    steps: parseJson<ChatStep[]>(row.steps_json, []),
+    status: String(row.status) as 'streaming' | 'done' | 'error',
+    nodeId: String(row.node_id),
+    agent: String(row.agent) as AgentType,
+    model: String(row.model || ''),
+    error: row.error == null ? null : String(row.error),
+    durationMs: row.duration_ms == null ? null : Number(row.duration_ms),
+    createdAt: Number(row.created_at),
+  };
+}
+
+function rowToDelegation(row: Record<string, unknown>): DelegationRecord {
+  return {
+    id: String(row.id),
+    conversationId: String(row.conversation_id),
+    parentMessageId: String(row.parent_message_id),
+    fromNodeId: String(row.from_node_id),
+    fromAgent: String(row.from_agent) as AgentType,
+    toNodeId: String(row.to_node_id),
+    toAgent: String(row.to_agent) as AgentType,
+    prompt: String(row.prompt),
+    cwd: String(row.cwd || '~'),
+    status: String(row.status) as 'running' | 'done' | 'error',
+    steps: parseJson<ChatStep[]>(row.steps_json, []),
+    resultText: String(row.result_text || ''),
+    error: row.error == null ? null : String(row.error),
+    startedAt: Number(row.started_at),
+    finishedAt: row.finished_at == null ? null : Number(row.finished_at),
+    durationMs: row.duration_ms == null ? null : Number(row.duration_ms),
+  };
+}
+
+export interface RunTokenContext {
+  token: string;
+  conversationId: string;
+  messageId: string;
+  nodeId: string;
+  agent: AgentType;
+  depth: number;
+}
+
+export class HubStore {
+  private readonly db: DatabaseSync;
+  private readonly runTokens = new Map<string, RunTokenContext>();
+
+  constructor(dbPath: string) {
+    this.db = new DatabaseSync(dbPath);
+    const schema = readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
+    this.db.exec(schema);
+    // Safe idempotent column migrations for existing databases
+    for (const ddl of [
+      "ALTER TABLE conversations ADD COLUMN model TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE chat_messages ADD COLUMN model TEXT NOT NULL DEFAULT ''",
+      'ALTER TABLE conversations ADD COLUMN workspace_id TEXT',
+    ]) {
+      try {
+        this.db.exec(ddl);
+      } catch {
+        // Column already exists
+      }
+    }
+    // Recover any orphaned streaming/running rows left over from a server restart
+    this.db.exec(
+      "UPDATE chat_messages SET status = 'error', error = COALESCE(error, '服务已重启，上一次运行已中断') WHERE status = 'streaming'",
+    );
+    this.db.exec(
+      "UPDATE delegations SET status = 'error', error = COALESCE(error, '服务已重启，任务已中断'), finished_at = COALESCE(finished_at, started_at) WHERE status = 'running'",
+    );
+  }
+
+  close() {
+    this.db.close();
+  }
+
+  // ---------- Ephemeral Run Tokens ----------
+  issueRunToken(ctx: Omit<RunTokenContext, 'token'>): string {
+    const token = randomBytes(24).toString('hex');
+    this.runTokens.set(token, { ...ctx, token });
+    return token;
+  }
+
+  resolveRunToken(token: string): RunTokenContext | null {
+    return this.runTokens.get(token) || null;
+  }
+
+  revokeRunToken(token: string) {
+    this.runTokens.delete(token);
+  }
+
+  // ---------- Nodes ----------
+  listNodes(): NodeRecord[] {
+    const rows = this.db.prepare('SELECT * FROM nodes ORDER BY created_at ASC').all() as Record<string, unknown>[];
+    return rows.map(rowToNode);
+  }
+
+  getNode(id: string): NodeRecord | null {
+    const row = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? rowToNode(row) : null;
+  }
+
+  upsertNode(input: {
+    id: string;
+    name: string;
+    host: string;
+    port?: number;
+    username: string;
+    privateKeyPath?: string;
+    tags?: string[];
+    agents?: string[];
+    maxConcurrency?: number;
+    minFreeMemMb?: number;
+    lowMemoryMode?: boolean;
+    worktreeRoot?: string;
+  }): NodeRecord {
+    const now = Date.now();
+    const existing = this.getNode(input.id);
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE nodes SET
+            name = ?, host = ?, port = ?, username = ?, private_key_path = ?,
+            tags_json = ?, agents_json = ?, max_concurrency = ?, min_free_mem_mb = ?,
+            low_memory_mode = ?, worktree_root = ?
+           WHERE id = ?`,
+        )
+        .run(
+          input.name,
+          input.host,
+          input.port ?? existing.port,
+          input.username,
+          input.privateKeyPath ?? existing.privateKeyPath,
+          JSON.stringify(input.tags ?? existing.tags),
+          JSON.stringify(input.agents ?? existing.agents),
+          input.maxConcurrency ?? existing.maxConcurrency,
+          input.minFreeMemMb ?? existing.minFreeMemMb,
+          (input.lowMemoryMode ?? existing.lowMemoryMode) ? 1 : 0,
+          input.worktreeRoot ?? existing.worktreeRoot,
+          input.id,
+        );
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO nodes (
+            id, name, host, port, username, private_key_path, tags_json, agents_json,
+            max_concurrency, min_free_mem_mb, low_memory_mode, worktree_root, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.id,
+          input.name,
+          input.host,
+          input.port ?? 22,
+          input.username,
+          input.privateKeyPath ?? '',
+          JSON.stringify(input.tags ?? []),
+          JSON.stringify(input.agents ?? ['agy']),
+          input.maxConcurrency ?? 1,
+          input.minFreeMemMb ?? 180,
+          input.lowMemoryMode ? 1 : 0,
+          input.worktreeRoot ?? '~/agenthub',
+          now,
+        );
+    }
+    return this.getNode(input.id)!;
+  }
+
+  patchNode(
+    id: string,
+    patch: Partial<{ name: string; tags: string[]; agents: string[]; maxConcurrency: number; lowMemoryMode: boolean }>,
+  ): NodeRecord | null {
+    const existing = this.getNode(id);
+    if (!existing) return null;
+    this.db
+      .prepare(
+        `UPDATE nodes SET name = ?, tags_json = ?, agents_json = ?, max_concurrency = ?, low_memory_mode = ? WHERE id = ?`,
+      )
+      .run(
+        patch.name ?? existing.name,
+        JSON.stringify(patch.tags ?? existing.tags),
+        JSON.stringify(patch.agents ?? existing.agents),
+        patch.maxConcurrency ?? existing.maxConcurrency,
+        (patch.lowMemoryMode ?? existing.lowMemoryMode) ? 1 : 0,
+        id,
+      );
+    return this.getNode(id);
+  }
+
+  deleteNode(id: string) {
+    this.db.prepare('DELETE FROM nodes WHERE id = ?').run(id);
+  }
+
+  updateNodeProbe(
+    id: string,
+    probe: {
+      status: NodeStatus;
+      memTotalMb?: number | null;
+      memAvailMb?: number | null;
+      loadAvg?: string | null;
+      hasTmux?: boolean;
+      lastError?: string | null;
+    },
+  ): NodeRecord | null {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE nodes SET
+          status = ?,
+          mem_total_mb = COALESCE(?, mem_total_mb),
+          mem_avail_mb = COALESCE(?, mem_avail_mb),
+          load_avg = COALESCE(?, load_avg),
+          has_tmux = COALESCE(?, has_tmux),
+          last_error = ?,
+          last_seen_at = CASE WHEN ? = 'online' THEN ? ELSE last_seen_at END
+         WHERE id = ?`,
+      )
+      .run(
+        probe.status,
+        probe.memTotalMb ?? null,
+        probe.memAvailMb ?? null,
+        probe.loadAvg ?? null,
+        probe.hasTmux === undefined ? null : probe.hasTmux ? 1 : 0,
+        probe.lastError ?? null,
+        probe.status,
+        now,
+        id,
+      );
+    return this.getNode(id);
+  }
+
+  // ---------- Workspaces (Per-Server Directories) ----------
+  listWorkspaces(): WorkspaceRecord[] {
+    const rows = this.db.prepare('SELECT * FROM workspaces ORDER BY created_at ASC').all() as Record<string, unknown>[];
+    return rows.map(rowToWorkspace);
+  }
+
+  getWorkspace(id: string): WorkspaceRecord | null {
+    const row = this.db.prepare('SELECT * FROM workspaces WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? rowToWorkspace(row) : null;
+  }
+
+  createWorkspace(input: { name: string; nodeId: string; path: string; defaultAgent?: AgentType }): WorkspaceRecord {
+    const id = `ws-${randomBytes(4).toString('hex')}`;
+    const now = Date.now();
+    this.db
+      .prepare('INSERT INTO workspaces (id, name, node_id, path, default_agent, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, input.name, input.nodeId, input.path, input.defaultAgent || 'agy', now);
+    return this.getWorkspace(id)!;
+  }
+
+  deleteWorkspace(id: string) {
+    this.db.prepare('UPDATE conversations SET workspace_id = NULL WHERE workspace_id = ?').run(id);
+    this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
+  }
+
+  // ---------- Conversations ----------
+  listConversations(): ConversationRecord[] {
+    const rows = this.db.prepare('SELECT * FROM conversations ORDER BY updated_at DESC').all() as Record<string, unknown>[];
+    return rows.map(rowToConv);
+  }
+
+  getConversation(id: string): ConversationRecord | null {
+    const row = this.db.prepare('SELECT * FROM conversations WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? rowToConv(row) : null;
+  }
+
+  createConversation(input: {
+    title?: string;
+    workspaceId?: string | null;
+    nodeId: string;
+    agent: AgentType;
+    model?: string;
+    cwd?: string;
+  }): ConversationRecord {
+    const id = `c-${randomBytes(5).toString('hex')}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO conversations (id, title, workspace_id, node_id, agent, model, cwd, remote_session_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+      )
+      .run(
+        id,
+        input.title || '新对话',
+        input.workspaceId ?? null,
+        input.nodeId,
+        input.agent,
+        input.model || '',
+        input.cwd || '~',
+        now,
+        now,
+      );
+    return this.getConversation(id)!;
+  }
+
+  updateConversation(
+    id: string,
+    patch: Partial<{
+      title: string;
+      workspaceId: string | null;
+      nodeId: string;
+      agent: AgentType;
+      model: string;
+      cwd: string;
+      remoteSessionId: string | null;
+    }>,
+  ): ConversationRecord | null {
+    const existing = this.getConversation(id);
+    if (!existing) return null;
+    const switchingNode = Boolean(patch.nodeId && patch.nodeId !== existing.nodeId);
+    const switchingTarget =
+      switchingNode || (patch.agent && patch.agent !== existing.agent);
+    const nextSessionId =
+      patch.remoteSessionId !== undefined
+        ? patch.remoteSessionId
+        : switchingTarget
+          ? null
+          : existing.remoteSessionId;
+    const nextModel =
+      patch.model !== undefined ? patch.model : switchingTarget ? '' : existing.model;
+    // When switching to another server without an explicit cwd, reset cwd to '~' so paths from server A don't break server B!
+    const nextCwd =
+      patch.cwd !== undefined ? patch.cwd : switchingNode ? '~' : existing.cwd;
+    const nextWorkspaceId =
+      patch.workspaceId !== undefined ? patch.workspaceId : switchingNode ? null : existing.workspaceId;
+
+    this.db
+      .prepare(
+        `UPDATE conversations SET title = ?, workspace_id = ?, node_id = ?, agent = ?, model = ?, cwd = ?, remote_session_id = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.title ?? existing.title,
+        nextWorkspaceId,
+        patch.nodeId ?? existing.nodeId,
+        patch.agent ?? existing.agent,
+        nextModel,
+        nextCwd,
+        nextSessionId,
+        Date.now(),
+        id,
+      );
+    return this.getConversation(id);
+  }
+
+  deleteConversation(id: string) {
+    this.db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
+  }
+
+  // ---------- Messages ----------
+  listMessages(conversationId: string): ChatMessageRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC')
+      .all(conversationId) as Record<string, unknown>[];
+    return rows.map(rowToMsg);
+  }
+
+  getMessage(id: string): ChatMessageRecord | null {
+    const row = this.db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? rowToMsg(row) : null;
+  }
+
+  createMessage(input: {
+    conversationId: string;
+    role: 'user' | 'assistant';
+    content: string;
+    mentions?: MentionRef[];
+    steps?: ChatStep[];
+    status?: 'streaming' | 'done' | 'error';
+    nodeId: string;
+    agent: AgentType;
+    model?: string;
+  }): ChatMessageRecord {
+    const id = `m-${randomBytes(5).toString('hex')}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO chat_messages (
+          id, conversation_id, role, content, mentions_json, steps_json, status, node_id, agent, model, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.conversationId,
+        input.role,
+        input.content,
+        JSON.stringify(input.mentions || []),
+        JSON.stringify(input.steps || []),
+        input.status || 'done',
+        input.nodeId,
+        input.agent,
+        input.model || '',
+        now,
+      );
+    this.db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, input.conversationId);
+    return this.getMessage(id)!;
+  }
+
+  updateMessage(
+    id: string,
+    patch: Partial<{
+      content: string;
+      steps: ChatStep[];
+      status: 'streaming' | 'done' | 'error';
+      error: string | null;
+      durationMs: number | null;
+    }>,
+  ): ChatMessageRecord | null {
+    const existing = this.getMessage(id);
+    if (!existing) return null;
+    this.db
+      .prepare(
+        `UPDATE chat_messages SET content = ?, steps_json = ?, status = ?, error = ?, duration_ms = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.content !== undefined ? patch.content : existing.content,
+        patch.steps !== undefined ? JSON.stringify(patch.steps) : JSON.stringify(existing.steps),
+        patch.status ?? existing.status,
+        patch.error !== undefined ? patch.error : existing.error,
+        patch.durationMs !== undefined ? patch.durationMs : existing.durationMs,
+        id,
+      );
+    return this.getMessage(id);
+  }
+
+  // ---------- Delegations ----------
+  listDelegations(limit = 60): DelegationRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM delegations ORDER BY started_at DESC LIMIT ?')
+      .all(limit) as Record<string, unknown>[];
+    return rows.map(rowToDelegation);
+  }
+
+  getDelegation(id: string): DelegationRecord | null {
+    const row = this.db.prepare('SELECT * FROM delegations WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? rowToDelegation(row) : null;
+  }
+
+  createDelegation(input: {
+    conversationId: string;
+    parentMessageId: string;
+    fromNodeId: string;
+    fromAgent: AgentType;
+    toNodeId: string;
+    toAgent: AgentType;
+    prompt: string;
+    cwd?: string;
+  }): DelegationRecord {
+    const id = `d-${randomBytes(4).toString('hex')}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO delegations (
+          id, conversation_id, parent_message_id, from_node_id, from_agent,
+          to_node_id, to_agent, prompt, cwd, status, steps_json, result_text, started_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', '[]', '', ?)`,
+      )
+      .run(
+        id,
+        input.conversationId,
+        input.parentMessageId,
+        input.fromNodeId,
+        input.fromAgent,
+        input.toNodeId,
+        input.toAgent,
+        input.prompt,
+        input.cwd || '~',
+        now,
+      );
+    return this.getDelegation(id)!;
+  }
+
+  updateDelegation(
+    id: string,
+    patch: Partial<{
+      status: 'running' | 'done' | 'error';
+      steps: ChatStep[];
+      resultText: string;
+      error: string | null;
+      finishedAt: number | null;
+      durationMs: number | null;
+    }>,
+  ): DelegationRecord | null {
+    const existing = this.getDelegation(id);
+    if (!existing) return null;
+    this.db
+      .prepare(
+        `UPDATE delegations SET status = ?, steps_json = ?, result_text = ?, error = ?, finished_at = ?, duration_ms = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.status ?? existing.status,
+        patch.steps !== undefined ? JSON.stringify(patch.steps) : JSON.stringify(existing.steps),
+        patch.resultText !== undefined ? patch.resultText : existing.resultText,
+        patch.error !== undefined ? patch.error : existing.error,
+        patch.finishedAt !== undefined ? patch.finishedAt : existing.finishedAt,
+        patch.durationMs !== undefined ? patch.durationMs : existing.durationMs,
+        id,
+      );
+    return this.getDelegation(id);
+  }
+
+  abortConversationRunningState(conversationId: string): {
+    messages: ChatMessageRecord[];
+    delegations: DelegationRecord[];
+  } {
+    const now = Date.now();
+    const msgs = this.listMessages(conversationId).filter((m) => m.status === 'streaming');
+    const updatedMsgs: ChatMessageRecord[] = [];
+    for (const m of msgs) {
+      const u = this.updateMessage(m.id, {
+        status: 'error',
+        error: m.content ? null : '已手动停止运行',
+        durationMs: now - m.createdAt,
+      });
+      if (u) updatedMsgs.push(u);
+    }
+    const dels = this.listDelegations(60).filter(
+      (d) => d.conversationId === conversationId && d.status === 'running',
+    );
+    const updatedDels: DelegationRecord[] = [];
+    for (const d of dels) {
+      const u = this.updateDelegation(d.id, {
+        status: 'error',
+        error: '已手动停止运行',
+        finishedAt: now,
+        durationMs: now - d.startedAt,
+      });
+      if (u) updatedDels.push(u);
+    }
+    return { messages: updatedMsgs, delegations: updatedDels };
+  }
+
+  rollbackToMessage(conversationId: string, messageId: string, keepTarget = true): ChatMessageRecord[] {
+    const all = this.listMessages(conversationId);
+    const idx = all.findIndex((m) => m.id === messageId);
+    if (idx === -1) return all;
+    const cutoff = keepTarget ? idx + 1 : idx;
+    const toDelete = all.slice(cutoff);
+    for (const m of toDelete) {
+      this.db.prepare('DELETE FROM chat_messages WHERE id = ?').run(m.id);
+    }
+    this.db
+      .prepare('UPDATE conversations SET remote_session_id = NULL, updated_at = ? WHERE id = ?')
+      .run(Date.now(), conversationId);
+    return this.listMessages(conversationId);
+  }
+
+  branchConversation(
+    sourceConversationId: string,
+    upToMessageId: string,
+    customTitle?: string,
+  ): { conversation: ConversationRecord; messages: ChatMessageRecord[] } | null {
+    const src = this.getConversation(sourceConversationId);
+    if (!src) return null;
+    const all = this.listMessages(sourceConversationId);
+    const idx = all.findIndex((m) => m.id === upToMessageId);
+    const slice = idx === -1 ? all : all.slice(0, idx + 1);
+
+    const baseTitle = src.title.replace(/\s*·\s*分支\d*$/, '');
+    const nextTitle = customTitle?.trim() || `${baseTitle} · 分支`;
+    const created = this.createConversation({
+      title: nextTitle,
+      workspaceId: src.workspaceId,
+      nodeId: src.nodeId,
+      agent: src.agent,
+      model: src.model,
+      cwd: src.cwd,
+    });
+
+    const baseTime = Date.now() - slice.length * 10;
+    for (let i = 0; i < slice.length; i++) {
+      const m = slice[i];
+      const newId = `m-${randomBytes(5).toString('hex')}`;
+      this.db
+        .prepare(
+          `INSERT INTO chat_messages (
+            id, conversation_id, role, content, mentions_json, steps_json, status, node_id, agent, model, error, duration_ms, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          newId,
+          created.id,
+          m.role,
+          m.content,
+          JSON.stringify(m.mentions),
+          JSON.stringify(m.steps),
+          m.status === 'streaming' ? 'done' : m.status,
+          m.nodeId,
+          m.agent,
+          m.model,
+          m.error,
+          m.durationMs,
+          baseTime + i * 10,
+        );
+    }
+    return { conversation: this.getConversation(created.id)!, messages: this.listMessages(created.id) };
+  }
+
+  // ---------- Persistent Model Cache ----------
+  getCachedModels(nodeId: string, agent: AgentType): { models: ModelOption[]; live: boolean; updatedAt: number } | null {
+    const key = `${nodeId}:${agent}`;
+    const row = this.db
+      .prepare('SELECT models_json, live, updated_at FROM model_cache WHERE cache_key = ?')
+      .get(key) as { models_json?: string; live?: number; updated_at?: number } | undefined;
+    if (!row) return null;
+    const models = parseJson<ModelOption[]>(row.models_json, []);
+    if (models.length === 0) return null;
+    return { models, live: Boolean(row.live), updatedAt: Number(row.updated_at || 0) };
+  }
+
+  setCachedModels(nodeId: string, agent: AgentType, models: ModelOption[], live: boolean) {
+    const key = `${nodeId}:${agent}`;
+    this.db
+      .prepare(
+        `INSERT INTO model_cache (cache_key, models_json, live, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(cache_key) DO UPDATE SET
+           models_json = excluded.models_json,
+           live = excluded.live,
+           updated_at = excluded.updated_at`,
+      )
+      .run(key, JSON.stringify(models), live ? 1 : 0, Date.now());
+  }
+}

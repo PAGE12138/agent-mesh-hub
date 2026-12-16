@@ -1,0 +1,1056 @@
+import { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  ArrowRight,
+  ArrowUp,
+  AtSign,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  GitBranch,
+  GitFork,
+  Loader2,
+  Network,
+  PanelRightClose,
+  PanelRightOpen,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Server,
+  Sparkles,
+  Square,
+  Wrench,
+  XCircle,
+} from 'lucide-react';
+import type { AgentType, ChatMessageRecord, DelegationRecord, MentionRef, NodeRecord } from '@agenthub/shared';
+import { api } from '../api';
+import { useAppStore } from '../store';
+import { AgentPickerPopover } from '../components/AgentPickerPopover';
+import { ModelPickerPopover } from '../components/ModelPickerPopover';
+import { FolderPickerPopover } from '../components/FolderPickerPopover';
+import { MarkdownView } from '../components/MarkdownView';
+import { ArtifactPreviewModal, type PreviewArtifact } from '../components/ArtifactPreviewModal';
+import { MentionCascadeMenu, type MentionSelection } from '../components/MentionCascadeMenu';
+import { Badge, Button, Card } from '../components/ui/primitives';
+import { copyToClipboard } from '../lib/clipboard';
+
+function hasRichMarkdown(text: string): boolean {
+  if (/```/.test(text)) return true;
+  if (/\|.+\|\s*\n\s*\|[\s:|-]+\|/.test(text)) return true;
+  if (/(?:^|\n)[^\n]*\t[^\n]*\n[^\n]*\t/.test(text)) return true;
+  if (/\\\(|\\\[|\$\$/.test(text)) return true;
+  if (/^#{1,3}\s/m.test(text)) return true;
+  return false;
+}
+
+function htmlTableToMarkdown(table: Element): string {
+  const trs = Array.from(table.querySelectorAll('tr'));
+  if (trs.length === 0) return '';
+  const rows = trs.map((tr) =>
+    Array.from(tr.querySelectorAll('th, td')).map((cell) =>
+      (cell.textContent || '').replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|'),
+    ),
+  );
+  const maxCols = Math.max(...rows.map((r) => r.length));
+  if (maxCols === 0) return '';
+  const normalized = rows.map((r, idx) => {
+    if (idx === 0 && r.length === maxCols - 1) return ['', ...r];
+    while (r.length < maxCols) r.push('');
+    return r;
+  });
+  const header = `| ${normalized[0].join(' | ')} |`;
+  const sep = `| ${Array(maxCols).fill('---').join(' | ')} |`;
+  const body = normalized.slice(1).map((r) => `| ${r.join(' | ')} |`);
+  return `\n${[header, sep, ...body].join('\n')}\n`;
+}
+
+function convertPastedHtmlWithTables(html: string): string | null {
+  if (!/<table[\s>]/i.test(html)) return null;
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const tables = Array.from(doc.body.querySelectorAll('table'));
+    if (tables.length === 0) return null;
+    for (const t of tables) {
+      const mdTable = htmlTableToMarkdown(t);
+      const pre = doc.createTextNode(`\n${mdTable}\n`);
+      t.replaceWith(pre);
+    }
+    const blockTags = new Set(['P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE']);
+    const walk = (node: Node): string => {
+      if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      const el = node as Element;
+      if (el.tagName === 'BR') return '\n';
+      const inner = Array.from(el.childNodes).map(walk).join('');
+      return blockTags.has(el.tagName) ? `${inner}\n\n` : inner;
+    };
+    return walk(doc.body)
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  } catch {
+    return null;
+  }
+}
+
+function renderUserTextWithMentions(text: string) {
+  const parts = text.split(/(@[a-zA-Z0-9._-]+(?:\/(?:agy|claude|codex|penguin))?(?:#[^\s，。！？,]+)?)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith('@') && part.length > 1) {
+      return (
+        <span
+          key={i}
+          className="font-mono-code mx-0.5 inline-flex items-center rounded-md border border-sky-400/30 bg-sky-400/15 px-1.5 py-0.5 text-[12px] font-medium text-sky-200"
+        >
+          {part}
+        </span>
+      );
+    }
+    return <span key={i}>{part}</span>;
+  });
+}
+
+function ActionIconBtn({
+  icon,
+  label,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <div className="group/tip relative inline-flex">
+      <button
+        type="button"
+        aria-label={label}
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onClick();
+        }}
+        className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/[0.07] hover:text-zinc-200 cursor-pointer outline-none"
+      >
+        {icon}
+      </button>
+      <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-white/[0.1] bg-[#141418]/95 px-2 py-0.5 text-[10.5px] font-medium text-zinc-200 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover/tip:opacity-100">
+        {label}
+      </span>
+    </div>
+  );
+}
+
+function InlineDelegationCard({
+  delegation,
+  nodes,
+  onInspect,
+}: {
+  delegation: DelegationRecord;
+  nodes: NodeRecord[];
+  onInspect: () => void;
+}) {
+  const [expanded, setExpanded] = useState(delegation.status === 'running');
+  const fromNode = nodes.find((n) => n.id === delegation.fromNodeId);
+  const toNode = nodes.find((n) => n.id === delegation.toNodeId);
+
+  return (
+    <div className="my-2.5 overflow-hidden rounded-xl border border-white/[0.09] bg-white/[0.025] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
+      <div
+        className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-white/[0.03]"
+        onClick={() => setExpanded((v) => !v)}
+      >
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          {delegation.status === 'running' ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
+          ) : delegation.status === 'done' ? (
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+          ) : (
+            <XCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />
+          )}
+          <span className="truncate font-medium text-zinc-300">
+            {fromNode?.name || delegation.fromNodeId}
+          </span>
+          <ArrowRight className="h-3 w-3 shrink-0 text-zinc-500" />
+          <span className="truncate font-semibold text-sky-300">
+            {toNode?.name || delegation.toNodeId} · {delegation.toAgent}
+          </span>
+          {delegation.durationMs != null && (
+            <span className="font-mono-code text-[11px] text-zinc-500 tabular-nums">
+              {(delegation.durationMs / 1000).toFixed(1)}s
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspect();
+            }}
+            className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] text-zinc-300 hover:bg-white/[0.09] cursor-pointer"
+          >
+            <GitBranch className="h-3 w-3" /> 协同脉络
+          </button>
+          {expanded ? <ChevronDown className="h-3.5 w-3.5 text-zinc-500" /> : <ChevronRight className="h-3.5 w-3.5 text-zinc-500" />}
+        </div>
+      </div>
+
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            className="overflow-hidden border-t border-white/[0.06] bg-black/25 px-3.5 py-3 text-xs space-y-2.5"
+          >
+            <div>
+              <div className="mb-1 text-[10.5px] uppercase tracking-wider text-zinc-500">SSH 派发任务</div>
+              <div className="text-zinc-300 whitespace-pre-wrap">{delegation.prompt}</div>
+            </div>
+
+            {delegation.steps.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[10.5px] uppercase tracking-wider text-zinc-500">远端执行轨迹</div>
+                {delegation.steps.slice(-5).map((st) => (
+                  <div key={st.id} className="flex items-center gap-2 font-mono-code text-[11px] text-zinc-400">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        st.status === 'running' ? 'bg-sky-400 animate-pulse' : st.status === 'error' ? 'bg-red-400' : 'bg-emerald-400'
+                      }`}
+                    />
+                    <span className="truncate">{st.title}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {delegation.resultText && (
+              <div>
+                <div className="mb-1 text-[10.5px] uppercase tracking-wider text-zinc-500">远端返回结果</div>
+                <div className="max-h-44 overflow-y-auto rounded-lg border border-white/[0.06] bg-black/35 p-2.5 text-zinc-200 whitespace-pre-wrap">
+                  {delegation.resultText.slice(0, 1200)}
+                </div>
+              </div>
+            )}
+
+            {delegation.error && <div className="text-red-300">{delegation.error}</div>}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function AssistantMessageBlock({
+  msg,
+  nodes,
+  delegations,
+  onInspectDelegation,
+  onCopy,
+  onRegenerate,
+  onBranch,
+  onRollback,
+  onOpenArtifact,
+}: {
+  msg: ChatMessageRecord;
+  nodes: NodeRecord[];
+  delegations: DelegationRecord[];
+  onInspectDelegation: (id: string) => void;
+  onCopy: () => void;
+  onRegenerate: () => void;
+  onBranch: () => void;
+  onRollback: () => void;
+  onOpenArtifact: (artifact: PreviewArtifact) => void;
+}) {
+  const [stepsOpen, setStepsOpen] = useState(msg.status === 'streaming');
+  const [copied, setCopied] = useState(false);
+  const node = nodes.find((n) => n.id === msg.nodeId);
+  const relatedDelegations = delegations.filter((d) => d.parentMessageId === msg.id);
+
+  const handleCopy = () => {
+    onCopy();
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  };
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2 }}
+      className="group space-y-2.5"
+    >
+      <div className="flex items-center gap-2 text-xs">
+        <div className="flex h-6 w-6 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.04]">
+          <Sparkles className="h-3.5 w-3.5 text-zinc-200" />
+        </div>
+        <span className="font-medium text-zinc-200">{node?.name || msg.nodeId}</span>
+        <span className="font-mono-code rounded border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[10.5px] text-zinc-400">
+          {msg.agent}
+          {msg.model ? ` · ${msg.model}` : ''}
+        </span>
+        {msg.status === 'streaming' && (
+          <span className="inline-flex items-center gap-1 text-[11px] text-sky-300">
+            <Loader2 className="h-3 w-3 animate-spin" /> 执行中
+          </span>
+        )}
+        {msg.durationMs != null && msg.status === 'done' && (
+          <span className="font-mono-code text-[11px] text-zinc-500 tabular-nums">
+            {(msg.durationMs / 1000).toFixed(1)}s
+          </span>
+        )}
+      </div>
+
+      {msg.steps.length > 0 && (
+        <div className="ml-8">
+          <button
+            type="button"
+            onClick={() => setStepsOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.02] px-2.5 py-1 text-[11.5px] text-zinc-400 transition-colors hover:border-white/[0.14] hover:text-zinc-200 cursor-pointer"
+          >
+            <Wrench className="h-3 w-3" />
+            <span>执行步骤 ({msg.steps.length})</span>
+            {stepsOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          </button>
+
+          <AnimatePresence initial={false}>
+            {stepsOpen && (
+              <motion.div
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.15 }}
+                className="mt-2 space-y-1.5 overflow-hidden border-l border-white/[0.08] pl-3"
+              >
+                {msg.steps.map((st) => (
+                  <div key={st.id} className="flex items-start gap-2 text-xs">
+                    {st.status === 'running' ? (
+                      <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-sky-400" />
+                    ) : st.status === 'error' ? (
+                      <XCircle className="mt-0.5 h-3 w-3 shrink-0 text-red-400" />
+                    ) : (
+                      <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-zinc-500" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-zinc-300">{st.title}</div>
+                      {st.detail && (
+                        <div className="font-mono-code truncate text-[11px] text-zinc-500">{st.detail}</div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
+
+      {relatedDelegations.length > 0 && (
+        <div className="ml-8">
+          {relatedDelegations.map((d) => (
+            <InlineDelegationCard
+              key={d.id}
+              delegation={d}
+              nodes={nodes}
+              onInspect={() => onInspectDelegation(d.id)}
+            />
+          ))}
+        </div>
+      )}
+
+      <div className="ml-8">
+        {msg.content ? (
+          <MarkdownView content={msg.content} nodeId={msg.nodeId} onOpenArtifact={onOpenArtifact} />
+        ) : msg.status === 'streaming' ? (
+          <div className="flex items-center gap-2 py-1 text-xs text-zinc-500">
+            <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 animate-pulse" />
+            <span>正在等待远端 Agent 返回内容...</span>
+          </div>
+        ) : null}
+
+        {msg.error && (
+          <div className="mt-2 rounded-xl border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+            {msg.error}
+          </div>
+        )}
+
+        {/* Assistant Action Toolbar: Copy / Regenerate / Branch / Rollback */}
+        {msg.status !== 'streaming' && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1 opacity-75 transition-opacity group-hover:opacity-100">
+            {msg.content && (
+              <ActionIconBtn
+                icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                label={copied ? '已复制' : '复制输出'}
+                onClick={handleCopy}
+              />
+            )}
+            <ActionIconBtn
+              icon={<RefreshCw className="h-3 w-3" />}
+              label="重新生成"
+              onClick={onRegenerate}
+            />
+            <ActionIconBtn
+              icon={<GitFork className="h-3 w-3" />}
+              label="新建分支"
+              onClick={onBranch}
+            />
+            <ActionIconBtn
+              icon={<RotateCcw className="h-3 w-3" />}
+              label="回滚到此"
+              onClick={onRollback}
+            />
+          </div>
+        )}
+      </div>
+    </motion.div>
+  );
+}
+
+function UserMessageBlock({
+  msg,
+  isStreaming,
+  onCopy,
+  onEditRerun,
+  onBranch,
+  onRollback,
+}: {
+  msg: ChatMessageRecord;
+  isStreaming: boolean;
+  onCopy: () => void;
+  onEditRerun: (nextText: string) => Promise<void>;
+  onBranch: () => void;
+  onRollback: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(msg.content);
+  const [copied, setCopied] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleCopy = () => {
+    onCopy();
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  };
+
+  const handleSave = async () => {
+    if (!draft.trim()) return;
+    setSubmitting(true);
+    try {
+      await onEditRerun(draft.trim());
+      setEditing(false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (editing) {
+    return (
+      <div className="flex justify-end">
+        <div className="w-full max-w-[90%] rounded-2xl border border-sky-400/35 bg-[#13141a]/95 p-3 shadow-[0_12px_40px_rgba(0,0,0,0.45)] space-y-2.5">
+          <textarea
+            autoFocus
+            rows={4}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                void handleSave();
+              }
+              if (e.key === 'Escape') setEditing(false);
+            }}
+            className="w-full resize-y rounded-lg border border-white/[0.08] bg-black/40 p-2.5 text-[13.5px] leading-relaxed text-zinc-100 outline-none focus:border-sky-400/50"
+          />
+          <div className="flex items-center justify-between text-[11px] text-zinc-500">
+            <span>保存后将从此处截断后续回复并重新运行</span>
+            <div className="flex items-center gap-1.5">
+              <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+                取消
+              </Button>
+              <Button size="sm" variant="primary" disabled={submitting || !draft.trim()} onClick={() => void handleSave()}>
+                保存并重跑
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="group flex flex-col items-end gap-1"
+    >
+      <div className="max-w-[88%] rounded-2xl border border-white/[0.09] bg-white/[0.055] px-4 py-3 text-[14px] leading-relaxed text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
+        {hasRichMarkdown(msg.content) ? (
+          <MarkdownView content={msg.content} />
+        ) : (
+          <div className="whitespace-pre-wrap">{renderUserTextWithMentions(msg.content)}</div>
+        )}
+      </div>
+
+      {/* User Action Toolbar: Copy / Edit & Re-run / Branch / Rollback */}
+      <div className="flex items-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100">
+        <ActionIconBtn
+          icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+          label={copied ? '已复制' : '复制'}
+          onClick={handleCopy}
+        />
+        {!isStreaming && (
+          <>
+            <ActionIconBtn
+              icon={<Pencil className="h-3 w-3" />}
+              label="编辑重跑"
+              onClick={() => {
+                setDraft(msg.content);
+                setEditing(true);
+              }}
+            />
+            <ActionIconBtn
+              icon={<GitFork className="h-3 w-3" />}
+              label="分支"
+              onClick={onBranch}
+            />
+            <ActionIconBtn
+              icon={<RotateCcw className="h-3 w-3" />}
+              label="回滚到此"
+              onClick={onRollback}
+            />
+          </>
+        )}
+      </div>
+    </motion.div>
+  );
+}
+
+export function ChatPage({ onOpenConnect }: { onOpenConnect: () => void }) {
+  const {
+    nodes,
+    workspaces,
+    conversations,
+    activeChatId,
+    messagesByChat,
+    delegations,
+    meshDrawerOpen,
+    setMeshDrawerOpen,
+    openDelegationDrawer,
+    createNewChat,
+    setActiveChatId,
+    setMessagesLocal,
+    upsertConversationLocal,
+    showToast,
+  } = useAppStore();
+
+  const activeConv = conversations.find((c) => c.id === activeChatId) || null;
+  const messages = activeChatId ? messagesByChat[activeChatId] || [] : [];
+  const isStreaming = messages.some((m) => m.status === 'streaming');
+
+  const defaultNode =
+    nodes.find((n) => n.status === 'online' && n.agents.includes('agy')) ||
+    nodes.find((n) => n.status === 'online') ||
+    nodes[0];
+
+  const [draftNodeId, setDraftNodeId] = useState(defaultNode?.id || '');
+  const [draftAgent, setDraftAgent] = useState<AgentType>((defaultNode?.agents[0] as AgentType) || 'agy');
+  const [draftModel, setDraftModel] = useState('');
+  const [draftCwd, setDraftCwd] = useState('~');
+  const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null);
+  const [previewArtifact, setPreviewArtifact] = useState<PreviewArtifact | null>(null);
+
+  const selectedNodeId = activeConv?.nodeId || draftNodeId || defaultNode?.id || '';
+  const selectedAgent = activeConv?.agent || draftAgent;
+  const selectedModel = activeConv ? activeConv.model : draftModel;
+  const selectedCwd = activeConv?.cwd || draftCwd;
+  const selectedWorkspaceId = activeConv ? activeConv.workspaceId : draftWorkspaceId;
+
+  const [input, setInput] = useState('');
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length, messages[messages.length - 1]?.content?.length]);
+
+  const handleSelectAgent = async (nodeId: string, agent: AgentType) => {
+    const switchingNode = nodeId !== selectedNodeId;
+    const nodeWs = workspaces.find((w) => w.nodeId === nodeId);
+    const nextCwd = switchingNode ? nodeWs?.path || '~' : selectedCwd;
+    const nextWsId = switchingNode ? nodeWs?.id || null : selectedWorkspaceId;
+
+    setDraftNodeId(nodeId);
+    setDraftAgent(agent);
+    setDraftModel('');
+    setDraftCwd(nextCwd);
+    setDraftWorkspaceId(nextWsId);
+
+    if (activeConv) {
+      await api.updateChat(activeConv.id, {
+        nodeId,
+        agent,
+        model: '',
+        ...(switchingNode ? { cwd: nextCwd, workspaceId: nextWsId } : {}),
+      });
+      showToast(`已切换 -> ${nodeId} / ${agent}（目录：${nextCwd}）`);
+    }
+  };
+
+  const handleSelectModel = async (model: string) => {
+    setDraftModel(model);
+    if (activeConv) await api.updateChat(activeConv.id, { model });
+    showToast(model ? `已切换模型：${model}` : '已恢复远端默认模型');
+  };
+
+  const handleSaveCwd = async (nextCwd: string) => {
+    const clean = nextCwd.trim() || '~';
+    setDraftCwd(clean);
+    setDraftWorkspaceId(null);
+    if (activeConv) await api.updateChat(activeConv.id, { cwd: clean, workspaceId: null });
+    showToast(`工作目录已更新为 ${clean}`);
+  };
+
+  const handleSelectWorkspace = async (ws: (typeof workspaces)[number]) => {
+    setDraftWorkspaceId(ws.id);
+    setDraftNodeId(ws.nodeId);
+    setDraftAgent(ws.defaultAgent);
+    setDraftCwd(ws.path);
+    setDraftModel('');
+    if (activeConv) {
+      await api.updateChat(activeConv.id, {
+        workspaceId: ws.id,
+        nodeId: ws.nodeId,
+        agent: ws.defaultAgent,
+        cwd: ws.path,
+        model: '',
+      });
+    }
+    showToast(`已切换工作区：${ws.name} (${ws.path})`);
+  };
+
+  const handleRollback = async (messageId: string, keepTarget = true) => {
+    if (!activeConv) return;
+    try {
+      const res = await api.rollbackChat(activeConv.id, messageId, keepTarget);
+      upsertConversationLocal(res.conversation);
+      setMessagesLocal(activeConv.id, res.messages);
+      showToast('已回滚历史对话到此处（后续对话将基于此上下文继续）');
+    } catch (err) {
+      showToast(`回滚失败: ${(err as Error).message}`);
+    }
+  };
+
+  const handleBranch = async (messageId: string) => {
+    if (!activeConv) return;
+    try {
+      const res = await api.branchChat(activeConv.id, messageId);
+      upsertConversationLocal(res.conversation);
+      setMessagesLocal(res.conversation.id, res.messages);
+      await setActiveChatId(res.conversation.id);
+      showToast(`已创建新对话分支：${res.conversation.title}`);
+    } catch (err) {
+      showToast(`分支创建失败: ${(err as Error).message}`);
+    }
+  };
+
+  const handleEditRerun = async (messageId: string, nextContent: string) => {
+    if (!activeConv) return;
+    try {
+      const res = await api.editRerunMessage(activeConv.id, messageId, nextContent);
+      upsertConversationLocal(res.conversation);
+      setMessagesLocal(activeConv.id, res.messages);
+      showToast('已更新该条消息并重新运行');
+    } catch (err) {
+      showToast(`重跑失败: ${(err as Error).message}`);
+    }
+  };
+
+  const handleRegenerate = async (messageId: string) => {
+    if (!activeConv) return;
+    try {
+      const res = await api.regenerateMessage(activeConv.id, messageId);
+      upsertConversationLocal(res.conversation);
+      setMessagesLocal(activeConv.id, res.messages);
+      showToast('正在重新生成回复...');
+    } catch (err) {
+      showToast(`重新生成失败: ${(err as Error).message}`);
+    }
+  };
+
+  const handleInputChange = (val: string) => {
+    setInput(val);
+    const cursor = textareaRef.current?.selectionStart ?? val.length;
+    const before = val.slice(0, cursor);
+    const m = before.match(/(?:^|\s)@([^\s]*)$/);
+    if (m) {
+      setMentionQuery(m[1]);
+    } else {
+      setMentionQuery(null);
+    }
+  };
+
+  const insertMention = (sel: MentionSelection) => {
+    const el = textareaRef.current;
+    const cursor = el?.selectionStart ?? input.length;
+    const before = input.slice(0, cursor);
+    const after = input.slice(cursor);
+    const replaced = before.replace(/@([^\s]*)$/, `${sel.token} `);
+    setInput(replaced + after);
+    setMentionQuery(null);
+    setTimeout(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(replaced.length, replaced.length);
+      }
+    }, 0);
+  };
+
+  const triggerAtButton = () => {
+    const needsSpace = input.length > 0 && !input.endsWith(' ');
+    const next = `${input}${needsSpace ? ' ' : ''}@`;
+    setInput(next);
+    setMentionQuery('');
+    setTimeout(() => textareaRef.current?.focus(), 0);
+  };
+
+  const handleSend = async () => {
+    const text = input.trim();
+    if (!text || isStreaming) return;
+    if (nodes.length === 0) {
+      onOpenConnect();
+      return;
+    }
+
+    let chatId = activeConv?.id;
+    if (!chatId) {
+      const created = await createNewChat({
+        workspaceId: selectedWorkspaceId,
+        nodeId: selectedNodeId,
+        agent: selectedAgent,
+        model: selectedModel,
+        cwd: selectedCwd,
+      });
+      if (!created) return;
+      chatId = created.id;
+    }
+
+    const mentions: MentionRef[] = [];
+    const mentionRegex = /@([a-zA-Z0-9._-]+)(?:\/(agy|claude|codex|penguin))?(?:#([^\s，。！？,]+))?/g;
+    for (const m of text.matchAll(mentionRegex)) {
+      const found = nodes.find((n) => n.id === m[1] || n.name === m[1]);
+      if (found) {
+        const ag = (m[2] as AgentType | undefined) || (found.agents[0] as AgentType) || 'agy';
+        const mod = m[3]?.trim() || undefined;
+        if (!mentions.some((x) => x.nodeId === found.id && x.agent === ag && (x.model || '') === (mod || ''))) {
+          mentions.push({
+            nodeId: found.id,
+            nodeName: found.name,
+            agent: ag,
+            ...(mod ? { model: mod } : {}),
+            token: m[0],
+          });
+        }
+      }
+    }
+
+    setInput('');
+    if (textareaRef.current) textareaRef.current.style.height = 'auto';
+    setMentionQuery(null);
+    try {
+      await api.sendMessage(chatId, {
+        content: text,
+        mentions,
+        nodeId: selectedNodeId,
+        agent: selectedAgent,
+        model: selectedModel,
+        cwd: selectedCwd,
+      });
+    } catch (err) {
+      showToast(`发送失败: ${(err as Error).message}`);
+    }
+  };
+
+  const handleAbort = async () => {
+    if (!activeConv) return;
+    try {
+      await api.abortChat(activeConv.id);
+      const { messages: fresh } = await api.getChatMessages(activeConv.id);
+      setMessagesLocal(activeConv.id, fresh);
+      showToast('已停止当前 Agent 及远端派发任务');
+    } catch (err) {
+      showToast(`停止失败: ${(err as Error).message}`);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionQuery !== null && e.key === 'Escape') {
+      e.preventDefault();
+      setMentionQuery(null);
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void handleSend();
+    }
+  };
+
+  const peerNode = nodes.find((n) => n.id !== selectedNodeId) || nodes[0];
+  const peerMention = peerNode ? `@${peerNode.id}/${peerNode.agents[0] || 'agy'}` : '@node/agy';
+  const starterCards = [
+    {
+      title: '跨设备联合巡检',
+      desc: `让当前 Agent 派发任务给 ${peerMention} 并汇总成 Markdown 对比表`,
+      prompt: `请先检查当前服务器状态，再通过 SSH 分派给 ${peerMention} 检查它的内存与系统负载，最后输出一张 Markdown 对比表。`,
+    },
+    {
+      title: '交互式 SVG / HTML 预览',
+      desc: '直接输出纯 SVG 动画或 HTML 交互页面并在聊天中实时预览',
+      prompt: '请用纯 SVG+CSS 动画写一段优雅的太阳系行星公转动画代码（直接用 ```svg 代码块输出），让我实时预览。',
+    },
+    {
+      title: '数学公式与推导',
+      desc: '支持完整 KaTeX 行内与块级公式渲染、表格与代码高亮',
+      prompt: '请推导标准 Attention 公式 $$\\text{Attention}(Q,K,V)=\\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V$$ 中除以 $\\sqrt{d_k}$ 的方差原因，并给一段 Python 示例。',
+    },
+  ];
+
+  const chatDelegations = activeChatId ? delegations.filter((d) => d.conversationId === activeChatId) : [];
+  const runningDelegations = delegations.filter((d) => d.status === 'running').length;
+  const hasAnyDelegation = chatDelegations.length > 0 || delegations.length > 0;
+
+  return (
+    <div className="flex h-full flex-col">
+      {/* Top Control Strip */}
+      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] px-6">
+        <div className="flex flex-wrap items-center gap-2">
+          <AgentPickerPopover
+            nodes={nodes}
+            selectedNodeId={selectedNodeId}
+            selectedAgent={selectedAgent}
+            onSelect={(nid, ag) => void handleSelectAgent(nid, ag)}
+          />
+
+          <ModelPickerPopover
+            nodeId={selectedNodeId}
+            agent={selectedAgent}
+            selectedModel={selectedModel}
+            onSelect={(m) => void handleSelectModel(m)}
+          />
+
+          <FolderPickerPopover
+            nodes={nodes}
+            workspaces={workspaces}
+            nodeId={selectedNodeId}
+            agent={selectedAgent}
+            cwd={selectedCwd}
+            workspaceId={selectedWorkspaceId}
+            onApplyDir={(dir) => void handleSaveCwd(dir)}
+            onSelectWorkspace={(ws) => void handleSelectWorkspace(ws)}
+          />
+        </div>
+
+        {hasAnyDelegation && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setMeshDrawerOpen(!meshDrawerOpen);
+            }}
+            className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors cursor-pointer outline-none ${
+              meshDrawerOpen
+                ? 'border-sky-400/35 bg-sky-400/12 text-sky-200'
+                : 'border-white/[0.08] bg-white/[0.025] text-zinc-300 hover:border-white/[0.16] hover:bg-white/[0.05]'
+            }`}
+          >
+            <Network className={`h-3.5 w-3.5 ${runningDelegations > 0 ? 'text-sky-400' : 'text-zinc-400'}`} />
+            <span>协同脉络</span>
+            {runningDelegations > 0 ? (
+              <span className="inline-flex items-center gap-1 font-mono-code text-[11px] text-sky-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-pulse" />
+                {runningDelegations}
+              </span>
+            ) : chatDelegations.length > 0 ? (
+              <span className="font-mono-code text-[11px] text-zinc-500">{chatDelegations.length}</span>
+            ) : null}
+            {meshDrawerOpen ? (
+              <PanelRightClose className="h-3.5 w-3.5 text-zinc-400" />
+            ) : (
+              <PanelRightOpen className="h-3.5 w-3.5 text-zinc-400" />
+            )}
+          </button>
+        )}
+      </div>
+
+      {/* Centered Editorial Chat Stream */}
+      <div className="flex-1 overflow-y-auto px-6 py-8">
+        <div className="mx-auto max-w-[780px]">
+          {messages.length === 0 ? (
+            <motion.div
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.28 }}
+              className="pt-10 pb-8"
+            >
+              <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 text-[11px] text-zinc-400">
+                <Server className="h-3 w-3 text-sky-400" />
+                <span>已连接 {nodes.filter((n) => n.status === 'online').length} 台 EasyTier 服务器</span>
+              </div>
+              <h1 className="mt-2 text-2xl font-semibold tracking-[-0.025em] text-zinc-100">
+                选择服务器、模型与目录，开始跨设备协作
+              </h1>
+              <p className="mt-2 text-[13.5px] leading-relaxed text-zinc-400">
+                输入 <span className="font-mono-code rounded border border-sky-400/25 bg-sky-400/10 px-1.5 py-0.5 text-xs text-sky-300">@</span> 即可通过 SSH 派发给其他服务器上的 Agent；支持表格、KaTeX 公式、代码高亮、HTML/SVG 实时预览、历史回滚、编辑重跑与对话分支。
+              </p>
+
+              <div className="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {starterCards.map((card, i) => (
+                  <motion.button
+                    key={card.title}
+                    type="button"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.24, delay: i * 0.05 }}
+                    onClick={() => {
+                      setInput(card.prompt);
+                      textareaRef.current?.focus();
+                    }}
+                    className="group rounded-2xl border border-white/[0.07] bg-white/[0.025] p-4 text-left transition-all hover:-translate-y-0.5 hover:border-white/[0.16] hover:bg-white/[0.045] cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
+                  >
+                    <div className="text-[13px] font-medium text-zinc-100 group-hover:text-white">{card.title}</div>
+                    <p className="mt-1.5 text-[11.5px] leading-relaxed text-zinc-500 group-hover:text-zinc-400">
+                      {card.desc}
+                    </p>
+                  </motion.button>
+                ))}
+              </div>
+            </motion.div>
+          ) : (
+            <div className="space-y-8 pb-6">
+              {messages.map((msg) =>
+                msg.role === 'user' ? (
+                  <UserMessageBlock
+                    key={msg.id}
+                    msg={msg}
+                    isStreaming={isStreaming}
+                    onCopy={() => {
+                      void copyToClipboard(msg.content).then((ok) =>
+                        showToast(ok ? '已复制该条消息' : '复制失败，请手动选中复制'),
+                      );
+                    }}
+                    onEditRerun={(nextText) => handleEditRerun(msg.id, nextText)}
+                    onBranch={() => void handleBranch(msg.id)}
+                    onRollback={() => void handleRollback(msg.id, true)}
+                  />
+                ) : (
+                  <AssistantMessageBlock
+                    key={msg.id}
+                    msg={msg}
+                    nodes={nodes}
+                    delegations={delegations}
+                    onInspectDelegation={(id) => openDelegationDrawer(id)}
+                    onCopy={() => {
+                      void copyToClipboard(msg.content).then((ok) =>
+                        showToast(ok ? '已复制完整 Markdown 输出' : '复制失败，请手动选中复制'),
+                      );
+                    }}
+                    onRegenerate={() => void handleRegenerate(msg.id)}
+                    onBranch={() => void handleBranch(msg.id)}
+                    onRollback={() => void handleRollback(msg.id, true)}
+                    onOpenArtifact={(art) => setPreviewArtifact(art)}
+                  />
+                ),
+              )}
+              <div ref={scrollEndRef} />
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Floating Glass Composer */}
+      <div className="shrink-0 px-6 pb-6 pt-2">
+        <div className="relative mx-auto max-w-[780px]">
+          <AnimatePresence>
+            {mentionQuery !== null && nodes.length > 0 && (
+              <MentionCascadeMenu
+                nodes={nodes}
+                query={mentionQuery}
+                onSelect={insertMention}
+                onClose={() => setMentionQuery(null)}
+              />
+            )}
+          </AnimatePresence>
+
+          <Card className="overflow-hidden border-white/[0.1] bg-[#121216]/90 p-3 shadow-[0_20px_60px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.06)] focus-within:border-white/[0.2]">
+            <textarea
+              ref={textareaRef}
+              rows={2}
+              value={input}
+              onChange={(e) => {
+                handleInputChange(e.target.value);
+                const el = e.target;
+                el.style.height = 'auto';
+                el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+              }}
+              onPaste={(e) => {
+                const html = e.clipboardData.getData('text/html');
+                const converted = html ? convertPastedHtmlWithTables(html) : null;
+                if (converted) {
+                  e.preventDefault();
+                  const el = e.currentTarget;
+                  const start = el.selectionStart ?? input.length;
+                  const end = el.selectionEnd ?? input.length;
+                  const next = `${input.slice(0, start)}${converted}${input.slice(end)}`;
+                  handleInputChange(next);
+                  setTimeout(() => {
+                    el.style.height = 'auto';
+                    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+                    const pos = start + converted.length;
+                    el.setSelectionRange(pos, pos);
+                  }, 0);
+                }
+              }}
+              onKeyDown={handleKeyDown}
+              placeholder={`向 ${nodes.find((n) => n.id === selectedNodeId)?.name || 'Agent'} (${selectedCwd}) 发送指令，支持粘贴表格与 Markdown，输入 @ 可派发给其他服务器...`}
+              className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
+            />
+
+            <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={triggerAtButton}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-sky-400/35 hover:bg-sky-400/10 hover:text-sky-200 cursor-pointer"
+                >
+                  <AtSign className="h-3.5 w-3.5" /> 协同派发
+                </button>
+                <Badge tone="neutral" className="font-mono-code hidden sm:inline-flex">
+                  Enter 发送 · Shift+Enter 换行
+                </Badge>
+              </div>
+
+              {isStreaming ? (
+                <Button size="sm" variant="danger" onClick={() => void handleAbort()}>
+                  <Square className="h-3 w-3" /> 停止
+                </Button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!input.trim()}
+                  onClick={() => void handleSend()}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-zinc-100 text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
+                >
+                  <ArrowUp className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          </Card>
+        </div>
+      </div>
+
+      <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />
+    </div>
+  );
+}

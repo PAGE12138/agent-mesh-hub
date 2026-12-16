@@ -1,0 +1,90 @@
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS nodes (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  host TEXT NOT NULL,
+  port INTEGER NOT NULL DEFAULT 22,
+  username TEXT NOT NULL,
+  private_key_path TEXT NOT NULL DEFAULT '',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  agents_json TEXT NOT NULL DEFAULT '["agy"]',
+  max_concurrency INTEGER NOT NULL DEFAULT 1,
+  min_free_mem_mb INTEGER NOT NULL DEFAULT 180,
+  low_memory_mode INTEGER NOT NULL DEFAULT 0,
+  worktree_root TEXT NOT NULL DEFAULT '~/agenthub',
+  status TEXT NOT NULL DEFAULT 'offline',
+  mem_total_mb INTEGER,
+  mem_avail_mb INTEGER,
+  load_avg TEXT,
+  tmux_sessions_json TEXT NOT NULL DEFAULT '[]',
+  has_tmux INTEGER NOT NULL DEFAULT 1,
+  last_error TEXT,
+  last_seen_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  default_agent TEXT NOT NULL DEFAULT 'agy',
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  workspace_id TEXT,
+  node_id TEXT NOT NULL,
+  agent TEXT NOT NULL DEFAULT 'agy',
+  model TEXT NOT NULL DEFAULT '',
+  cwd TEXT NOT NULL DEFAULT '~',
+  remote_session_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  mentions_json TEXT NOT NULL DEFAULT '[]',
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'done',
+  node_id TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT '',
+  error TEXT,
+  duration_ms INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS delegations (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  parent_message_id TEXT NOT NULL,
+  from_node_id TEXT NOT NULL,
+  from_agent TEXT NOT NULL,
+  to_node_id TEXT NOT NULL,
+  to_agent TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  cwd TEXT NOT NULL DEFAULT '~',
+  status TEXT NOT NULL DEFAULT 'running',
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  result_text TEXT NOT NULL DEFAULT '',
+  error TEXT,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  duration_ms INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS model_cache (
+  cache_key TEXT PRIMARY KEY,
+  models_json TEXT NOT NULL DEFAULT '[]',
+  live INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);

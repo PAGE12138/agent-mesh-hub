@@ -1,0 +1,654 @@
+import { randomBytes } from 'node:crypto';
+import type { AgentType, ChatStep, MentionRef, NodeRecord } from '@agenthub/shared';
+import type { HubStore } from '../db/store.js';
+import type { SshPoolManager } from '../ssh/node-pool.js';
+import { shellQuote } from '../ssh/node-pool.js';
+import { config } from '../config.js';
+
+export interface HeadlessRunCallbacks {
+  onSessionId?: (sid: string) => void;
+  onUpdate: (state: { content: string; steps: ChatStep[]; done?: boolean; durationMs?: number }) => void;
+}
+
+export interface HeadlessRunResult {
+  content: string;
+  steps: ChatStep[];
+  sessionId: string | null;
+  durationMs: number;
+  error: string | null;
+}
+
+function cleanStderr(raw: string): string {
+  return raw
+    .split('\n')
+    .filter((l) => !l.startsWith('[gpu-queue]'))
+    .join('\n')
+    .trim();
+}
+
+function summarizeToolInput(name: string, input: Record<string, unknown>): string {
+  if (name.includes('dispatch_to_agent')) {
+    return `-> ${String(input.target_node_id || '')}/${String(input.target_agent || 'agy')}: ${String(input.task_prompt || '').slice(0, 100)}`;
+  }
+  if (name.includes('remote_ssh_exec')) {
+    return `${String(input.target_node_id || '')}: ${String(input.command || '').slice(0, 120)}`;
+  }
+  if (name.includes('remote_file_write') || name.includes('remote_file_read')) {
+    return `${String(input.target_node_id || '')}:${String(input.remote_path || '')}`;
+  }
+  if (typeof input.command === 'string') return input.command.slice(0, 120);
+  if (typeof input.file_path === 'string') return input.file_path;
+  if (typeof input.path === 'string') return input.path;
+  return JSON.stringify(input).slice(0, 120);
+}
+
+function buildSystemPrompt(opts: {
+  node: NodeRecord;
+  agent: AgentType;
+  allNodes: NodeRecord[];
+  mentions: MentionRef[];
+  depth: number;
+}): string {
+  const fleetLines = opts.allNodes.map(
+    (n) =>
+      `- node_id="${n.id}" | name="${n.name}" | host=${n.host} | status=${n.status} | mem=${n.memAvailMb ?? '?'}MB/${n.memTotalMb ?? '?'}MB | agents=[${n.agents.join(',')}] | tags=[${n.tags.join(',')}]`,
+  );
+
+  const mentionInstructions =
+    opts.mentions.length > 0
+      ? [
+          '',
+          '## IMPORTANT: User explicitly @mentioned peer device agent(s) in this message!',
+          ...opts.mentions.map(
+            (m) =>
+              `- Mentioned ${m.token} => target_node_id="${m.nodeId}", target_agent="${m.agent}"${m.model ? `, model="${m.model}"` : ''} (${m.nodeName})`,
+          ),
+          'You MUST use the MCP tool `dispatch_to_agent(target_node_id, target_agent, task_prompt, cwd?, model?)` from MCP server `agenthub` to delegate the corresponding part of the task to each mentioned peer agent via SSH (pass `model` if specified above), wait for their returned result, and synthesize a clear final response for the user.',
+        ]
+      : [];
+
+  return [
+    `# AgentMesh Multi-Device Collaboration Context`,
+    `You are running as "${opts.agent}" on EasyTier server "${opts.node.name}" (node_id="${opts.node.id}", host=${opts.node.host}).`,
+    '',
+    '## Available EasyTier Fleet Nodes',
+    ...fleetLines,
+    '',
+    '## Cross-Device MCP Tools (MCP server: agenthub)',
+    '- `dispatch_to_agent(target_node_id, target_agent, task_prompt, cwd?)`: Delegate a task via SSH to another server\'s Agent and receive its full result. Note: each server has its OWN separate filesystem — keep `cwd` as `"~"` unless you know the directory exists on the TARGET server! If you need the remote agent to write a file back to YOUR server, tell it to either return the content or call `remote_file_write(target_node_id="' + opts.node.id + '", remote_path=..., content=...)`.',
+    '- `remote_ssh_exec(target_node_id, command, cwd?)`: Run shell commands directly on any EasyTier server.',
+    '- `remote_file_read(target_node_id, remote_path)` / `remote_file_write(target_node_id, remote_path, content)`: Read/write files directly on any EasyTier server.',
+    '- `fleet_nodes()`: Refresh current online nodes and available memory.',
+    opts.depth > 0
+      ? '\nNote: You are currently executing a delegated subtask. Focus concisely on completing your assigned task and return clear, verified results.'
+      : '',
+    ...mentionInstructions,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export async function runHeadlessAgent(opts: {
+  store: HubStore;
+  pools: SshPoolManager;
+  node: NodeRecord;
+  agent: AgentType;
+  model?: string;
+  cwd: string;
+  prompt: string;
+  mentions: MentionRef[];
+  conversationId: string;
+  messageId: string;
+  remoteSessionId?: string | null;
+  depth?: number;
+  signal?: AbortSignal;
+  callbacks: HeadlessRunCallbacks;
+}): Promise<HeadlessRunResult> {
+  const startedAt = Date.now();
+  const runId = randomBytes(5).toString('hex');
+  const tmpDir = `/tmp/agenthub-chat/${runId}`;
+  const depth = opts.depth ?? 0;
+  const model = (opts.model || '').trim();
+  const conn = opts.pools.get(opts.node);
+
+  const runToken = opts.store.issueRunToken({
+    conversationId: opts.conversationId,
+    messageId: opts.messageId,
+    nodeId: opts.node.id,
+    agent: opts.agent,
+    depth,
+  });
+
+  const mcpUrl = `${config.publicUrl}/mcp`;
+  const allNodes = opts.store.listNodes();
+  const sysPrompt = buildSystemPrompt({
+    node: opts.node,
+    agent: opts.agent,
+    allNodes,
+    mentions: opts.mentions,
+    depth,
+  });
+
+  const steps: ChatStep[] = [
+    {
+      id: 'ssh-init',
+      kind: 'info',
+      title: `SSH 已连接 ${opts.node.name}，正在启动 ${opts.agent}${model ? ` (${model})` : ''}`,
+      status: 'running',
+      ts: Date.now(),
+    },
+  ];
+  let content = '';
+  let sessionId: string | null = opts.remoteSessionId || null;
+
+  const emit = (done = false) => {
+    opts.callbacks.onUpdate({
+      content,
+      steps: [...steps],
+      ...(done ? { done: true, durationMs: Date.now() - startedAt } : {}),
+    });
+  };
+
+  let terminalReceived = false;
+  let graceTimer: NodeJS.Timeout | null = null;
+  const internalAbort = new AbortController();
+  const killRemoteProcess = () => {
+    const pidFile = shellQuote(`${tmpDir}/pid`);
+    void conn
+      .exec(
+        `PID=$(cat ${pidFile} 2>/dev/null || true); if [ -n "$PID" ]; then kill -TERM -- -"$PID" "$PID" 2>/dev/null || true; sleep 0.2; kill -KILL -- -"$PID" "$PID" 2>/dev/null || true; fi`,
+        { timeoutMs: 5000 },
+      )
+      .catch(() => {});
+  };
+  const onParentAbort = () => {
+    internalAbort.abort();
+    killRemoteProcess();
+  };
+  if (opts.signal) {
+    if (opts.signal.aborted) onParentAbort();
+    else opts.signal.addEventListener('abort', onParentAbort);
+  }
+
+  const markTurnComplete = () => {
+    for (let i = 0; i < steps.length; i++) {
+      if (steps[i].status === 'running') steps[i] = { ...steps[i], status: 'done' };
+    }
+    if (!terminalReceived) {
+      terminalReceived = true;
+      emit(true);
+      // Allow 500ms for remote CLI to flush session state, then release lingering MCP/wrapper teardown
+      graceTimer = setTimeout(() => {
+        internalAbort.abort();
+      }, 500);
+    } else {
+      emit(true);
+    }
+  };
+
+  try {
+    const safeCwd = opts.cwd && opts.cwd !== '~' ? shellQuote(opts.cwd) : '"$HOME"';
+    const cdSafe = `TARGET_CWD=${safeCwd}; [ -d "$TARGET_CWD" ] || TARGET_CWD="$HOME"; cd "$TARGET_CWD"`;
+    const pidWrap = `echo $$ > ${shellQuote(`${tmpDir}/pid`)}; `;
+    const memPrefix = opts.node.lowMemoryMode ? 'NODE_OPTIONS="--max-old-space-size=256" ' : '';
+    const envInit =
+      '[ -f "$HOME/.profile" ] && . "$HOME/.profile" 2>/dev/null || true; ' +
+      'export PATH="$HOME/.local/bin:$HOME/.local/node/bin:$HOME/.npm-global/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"; ' +
+      'for d in "$HOME"/.nvm/versions/node/*/bin; do [ -d "$d" ] && export PATH="$d:$PATH"; done; ';
+
+    let cmd = '';
+
+    if (opts.agent === 'agy') {
+      const combinedPrompt = opts.remoteSessionId
+        ? opts.mentions.length > 0
+          ? `${sysPrompt}\n\n---\n\n${opts.prompt}`
+          : opts.prompt
+        : `${sysPrompt}\n\n---\n\nUser Request:\n${opts.prompt}`;
+
+      // Single SSH roundtrip for prompt + MCP registration
+      const prepCmd =
+        `mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/agy-prompt.md`)} && ` +
+        `${envInit}agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} agenthub ${shellQuote(mcpUrl)} >/dev/null 2>&1 || true`;
+      await conn.exec(prepCmd, { stdin: combinedPrompt, timeoutMs: 10_000 });
+
+      const flags = ['--output-format=stream-json', '--dangerously-skip-permissions'];
+      if (model) flags.push(`--model=${shellQuote(model)}`);
+      if (opts.remoteSessionId) flags.push(`--resume=${shellQuote(opts.remoteSessionId)}`);
+
+      cmd = `${pidWrap}${envInit}${cdSafe} && exec agy ${flags.join(' ')} -p="$(cat ${shellQuote(`${tmpDir}/agy-prompt.md`)})" < /dev/null`;
+    } else if (opts.agent === 'claude') {
+      const mcpJson = JSON.stringify(
+        {
+          mcpServers: {
+            agenthub: {
+              type: 'http',
+              url: mcpUrl,
+              headers: { Authorization: `Bearer ${runToken}` },
+            },
+          },
+        },
+        null,
+        2,
+      );
+      const bundle = JSON.stringify({ sys: sysPrompt, prompt: opts.prompt, mcp: mcpJson });
+      await conn.exec(
+        `mkdir -p ${shellQuote(tmpDir)} && python3 -c 'import sys,json,os; d=json.load(sys.stdin); p=sys.argv[1]; open(p+"/sys.md","w").write(d["sys"]); open(p+"/prompt.md","w").write(d["prompt"]); open(p+"/mcp.json","w").write(d["mcp"])' ${shellQuote(tmpDir)}`,
+        { stdin: bundle, timeoutMs: 10_000 },
+      );
+
+      const flags = [
+        '-p',
+        '--output-format stream-json',
+        '--verbose',
+        '--dangerously-skip-permissions',
+        `--mcp-config ${shellQuote(`${tmpDir}/mcp.json`)}`,
+        `--append-system-prompt-file ${shellQuote(`${tmpDir}/sys.md`)}`,
+      ];
+      if (model) flags.push(`--model ${shellQuote(model)}`);
+      if (opts.node.lowMemoryMode) flags.push('--bare');
+      if (opts.remoteSessionId) flags.push(`--resume ${shellQuote(opts.remoteSessionId)}`);
+
+      cmd = `${pidWrap}${envInit}${cdSafe} && exec env ${memPrefix}claude ${flags.join(' ')} "$(cat ${shellQuote(`${tmpDir}/prompt.md`)})" < /dev/null`;
+    } else if (opts.agent === 'codex') {
+      const combinedPrompt = opts.remoteSessionId
+        ? opts.mentions.length > 0
+          ? `${sysPrompt}\n\n---\n\n${opts.prompt}`
+          : opts.prompt
+        : `${sysPrompt}\n\n---\n\nUser Request:\n${opts.prompt}`;
+
+      // Pipe prompt directly over execStream stdin — ZERO extra setup SSH roundtrips!
+      const mcpUrlCfg = shellQuote(`mcp_servers.agenthub.url="${mcpUrl}"`);
+      const mcpHdrCfg = shellQuote(`mcp_servers.agenthub.http_headers={Authorization="Bearer ${runToken}"}`);
+      const mcpTimeoutCfg = shellQuote('mcp_servers.agenthub.startup_timeout_sec=5');
+      const modelFlag = model ? `-m ${shellQuote(model)}` : '';
+
+      const codexArgs = [
+        '--json',
+        '--skip-git-repo-check',
+        '--dangerously-bypass-approvals-and-sandbox',
+        modelFlag,
+        `-c ${mcpUrlCfg}`,
+        `-c ${mcpHdrCfg}`,
+        `-c ${mcpTimeoutCfg}`,
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      if (opts.remoteSessionId) {
+        cmd = `${pidWrap}${envInit}${cdSafe} && exec env ${memPrefix}codex exec resume ${codexArgs} ${shellQuote(opts.remoteSessionId)} -`;
+      } else {
+        cmd = `${pidWrap}${envInit}${cdSafe} && exec env ${memPrefix}codex exec ${codexArgs} -`;
+      }
+      // Attach combinedPrompt via stdin below
+      await conn.exec(`mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/codex-prompt.md`)}`, {
+        stdin: combinedPrompt,
+        timeoutMs: 8000,
+      });
+      cmd = `${cmd} < ${shellQuote(`${tmpDir}/codex-prompt.md`)}`;
+    } else {
+      const combinedPrompt = `${sysPrompt}\n\n---\n\nUser Request:\n${opts.prompt}`;
+      await conn.exec(`mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/penguin-prompt.md`)}`, {
+        stdin: combinedPrompt,
+        timeoutMs: 8000,
+      });
+      const sessFlag = opts.remoteSessionId ? `--session ${shellQuote(opts.remoteSessionId)}` : '';
+      let penguinModelFlags = '';
+      if (model) {
+        const sepIdx = model.indexOf('::');
+        if (sepIdx > 0) {
+          const provider = model.slice(0, sepIdx);
+          const modelId = model.slice(sepIdx + 2);
+          penguinModelFlags = `--provider ${shellQuote(provider)} --model-id ${shellQuote(modelId)}`;
+        } else {
+          penguinModelFlags = `--model-id ${shellQuote(model)}`;
+        }
+      }
+      // Prefer the machine's own local penguin server (auto-reads ~/.penguin/data/api-token);
+      // if SSH user (e.g. root) lacks ~/.penguin/data/api-token, fall back to a readable /home/*/.penguin/data/api-token.
+      const penguinTokenInit =
+        'if [ ! -f "$HOME/.penguin/data/api-token" ]; then ' +
+        'for tf in /home/*/.penguin/data/api-token; do ' +
+        'if [ -r "$tf" ]; then export PENGUIN_API_TOKEN="$(cat "$tf")"; export PENGUIN_API_URL="http://127.0.0.1:7364"; break; fi; ' +
+        'done; fi; ';
+      cmd = `${pidWrap}${envInit}${penguinTokenInit}${cdSafe} && exec env ${memPrefix}penguin run --workspace "$TARGET_CWD" --approve allow-all --json ${penguinModelFlags} ${sessFlag} -m "$(cat ${shellQuote(`${tmpDir}/penguin-prompt.md`)})" < /dev/null`;
+    }
+
+    const toolStepMap = new Map<string, number>();
+    const rawFallbackLines: string[] = [];
+
+    const markInitDone = (nextTitle?: string) => {
+      if (steps[0]?.id === 'ssh-init') {
+        steps[0] = { ...steps[0], status: 'done', title: nextTitle || steps[0].title };
+      }
+    };
+
+    const res = await conn.execStream(cmd, {
+      signal: internalAbort.signal,
+      onStdoutLine: (line) => {
+        let obj: Record<string, unknown> | null = null;
+        try {
+          obj = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          rawFallbackLines.push(line);
+          return;
+        }
+        if (!obj) return;
+
+        // ---- 1. Antigravity (agy) ----
+        if (obj.event === 'init' && typeof obj.conversation_id === 'string') {
+          sessionId = obj.conversation_id;
+          opts.callbacks.onSessionId?.(sessionId);
+          markInitDone(`已接入 ${opts.node.name} (agy)`);
+          emit();
+          return;
+        }
+
+        if (obj.event === 'step_update' && obj.step_update && typeof obj.step_update === 'object') {
+          const su = obj.step_update as Record<string, unknown>;
+          if (typeof su.conversation_id === 'string' && !sessionId) {
+            sessionId = su.conversation_id;
+            opts.callbacks.onSessionId?.(sessionId);
+          }
+          const stepType = String(su.step_type || '');
+          const state = String(su.state || '');
+          const stepKey = `agy-${String(su.step_index ?? steps.length)}`;
+
+          if (stepType === 'agent_response') {
+            if (typeof su.text_delta === 'string') {
+              content += su.text_delta;
+              emit();
+            } else if (typeof su.text === 'string' && su.text) {
+              content = su.text;
+              emit();
+            }
+            return;
+          }
+
+          if (stepType === 'user_input') return;
+
+          const status: ChatStep['status'] =
+            state === 'DONE' ? 'done' : state === 'ERROR' || state === 'FAILED' ? 'error' : 'running';
+          const isDelegation = stepType.includes('mcp') || String(su.tool_name || '').includes('dispatch');
+          const stepTitle = su.tool_name
+            ? `调用工具: ${String(su.tool_name)}`
+            : stepType === 'thought' || stepType === 'thinking'
+              ? '思考推理'
+              : `执行步骤: ${stepType || 'action'}`;
+
+          const detailRaw =
+            typeof su.command === 'string'
+              ? su.command
+              : typeof su.file_path === 'string'
+                ? su.file_path
+                : typeof su.path === 'string'
+                  ? su.path
+                  : typeof su.summary === 'string'
+                    ? su.summary
+                    : typeof su.thought === 'string'
+                      ? su.thought
+                      : typeof su.text === 'string'
+                        ? su.text
+                        : su.tool_input && typeof su.tool_input === 'object'
+                          ? summarizeToolInput(String(su.tool_name || ''), su.tool_input as Record<string, unknown>)
+                          : undefined;
+
+          const st: ChatStep = {
+            id: stepKey,
+            kind: isDelegation ? 'delegation' : stepType.includes('thought') ? 'thinking' : 'tool',
+            title: stepTitle,
+            detail: detailRaw ? detailRaw.slice(0, 220) : undefined,
+            status,
+            ts: Date.now(),
+          };
+          const existingIdx = toolStepMap.get(stepKey);
+          if (existingIdx !== undefined) steps[existingIdx] = st;
+          else {
+            toolStepMap.set(stepKey, steps.length);
+            steps.push(st);
+          }
+          emit();
+          return;
+        }
+
+        if (obj.event === 'result' && obj.result && typeof obj.result === 'object') {
+          const r = obj.result as Record<string, unknown>;
+          if (typeof r.conversation_id === 'string') {
+            sessionId = r.conversation_id;
+            opts.callbacks.onSessionId?.(sessionId);
+          }
+          if (typeof r.response === 'string' && r.response.trim()) {
+            content = r.response.trim();
+          }
+          markTurnComplete();
+          return;
+        }
+
+        // ---- 2. Claude Code ----
+        if (obj.type === 'system' && typeof obj.session_id === 'string') {
+          sessionId = obj.session_id;
+          opts.callbacks.onSessionId?.(sessionId);
+          markInitDone(`已接入 ${opts.node.name} (claude)`);
+          emit();
+          return;
+        }
+
+        if (obj.type === 'assistant' && obj.message && typeof obj.message === 'object') {
+          const msg = obj.message as { content?: Array<Record<string, unknown>> };
+          if (Array.isArray(msg.content)) {
+            for (const block of msg.content) {
+              if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+                content = content ? `${content}\n\n${block.text}` : block.text;
+              } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+                steps.push({
+                  id: `th-${steps.length}`,
+                  kind: 'thinking',
+                  title: '思考推理',
+                  detail: block.thinking.slice(0, 240),
+                  status: 'done',
+                  ts: Date.now(),
+                });
+              } else if (block.type === 'tool_use') {
+                const toolId = String(block.id || `t-${steps.length}`);
+                const rawName = String(block.name || 'tool');
+                const cleanName = rawName.replace(/^mcp__agenthub__/, '');
+                const input = (block.input && typeof block.input === 'object' ? block.input : {}) as Record<string, unknown>;
+                const isDelegation = cleanName === 'dispatch_to_agent';
+                const isSsh = cleanName.startsWith('remote_');
+                const step: ChatStep = {
+                  id: toolId,
+                  kind: isDelegation ? 'delegation' : isSsh ? 'ssh' : 'tool',
+                  title: isDelegation
+                    ? `SSH 派发任务给 ${String(input.target_node_id || '远端节点')}/${String(input.target_agent || 'agy')}`
+                    : isSsh
+                      ? `跨机 SSH: ${cleanName}`
+                      : `调用工具: ${cleanName}`,
+                  detail: summarizeToolInput(cleanName, input),
+                  targetNodeId: typeof input.target_node_id === 'string' ? input.target_node_id : undefined,
+                  status: 'running',
+                  ts: Date.now(),
+                };
+                toolStepMap.set(toolId, steps.length);
+                steps.push(step);
+              }
+            }
+            emit();
+          }
+          return;
+        }
+
+        if (obj.type === 'user' && obj.message && typeof obj.message === 'object') {
+          const msg = obj.message as { content?: Array<Record<string, unknown>> };
+          if (Array.isArray(msg.content)) {
+            for (const block of msg.content) {
+              if (block.type === 'tool_result') {
+                const tid = String(block.tool_use_id || '');
+                const idx = toolStepMap.get(tid);
+                if (idx !== undefined && steps[idx]) {
+                  steps[idx] = { ...steps[idx], status: block.is_error ? 'error' : 'done' };
+                }
+              }
+            }
+            emit();
+          }
+          return;
+        }
+
+        if (obj.type === 'result') {
+          if (typeof obj.session_id === 'string') {
+            sessionId = obj.session_id;
+            opts.callbacks.onSessionId?.(sessionId);
+          }
+          if (typeof obj.result === 'string' && obj.result.trim()) {
+            content = obj.result;
+          }
+          markTurnComplete();
+          return;
+        }
+
+        // ---- 3. Codex JSONL ----
+        if (obj.type === 'thread.started' && typeof obj.thread_id === 'string') {
+          sessionId = obj.thread_id;
+          opts.callbacks.onSessionId?.(sessionId);
+          markInitDone(`已接入 ${opts.node.name} (codex)`);
+          emit();
+          return;
+        }
+
+        if (obj.type === 'turn.started') {
+          const waitId = 'codex-turn';
+          if (!toolStepMap.has(waitId)) {
+            toolStepMap.set(waitId, steps.length);
+            steps.push({
+              id: waitId,
+              kind: 'thinking',
+              title: '等待上游模型响应与推理...',
+              status: 'running',
+              ts: Date.now(),
+            });
+            emit();
+          }
+          return;
+        }
+
+        if (obj.type === 'turn.completed') {
+          markTurnComplete();
+          return;
+        }
+
+        if ((obj.type === 'item.completed' || obj.type === 'item.started') && obj.item && typeof obj.item === 'object') {
+          const item = obj.item as Record<string, unknown>;
+          const turnIdx = toolStepMap.get('codex-turn');
+          if (turnIdx !== undefined && steps[turnIdx]?.status === 'running') {
+            steps[turnIdx] = { ...steps[turnIdx], status: 'done' };
+          }
+
+          if (item.type === 'agent_message' && typeof item.text === 'string') {
+            content = content ? `${content}\n\n${item.text}` : item.text;
+            emit();
+          } else if (item.type === 'reasoning' && typeof item.text === 'string') {
+            const id = String(item.id || `rs-${steps.length}`);
+            const st: ChatStep = {
+              id,
+              kind: 'thinking',
+              title: '推理思考',
+              detail: item.text.slice(0, 220),
+              status: obj.type === 'item.completed' ? 'done' : 'running',
+              ts: Date.now(),
+            };
+            const existingIdx = toolStepMap.get(id);
+            if (existingIdx !== undefined) steps[existingIdx] = st;
+            else {
+              toolStepMap.set(id, steps.length);
+              steps.push(st);
+            }
+            emit();
+          } else if (item.type === 'command_execution' || item.type === 'mcp_tool_call') {
+            const id = String(item.id || `cx-${steps.length}`);
+            const existingIdx = toolStepMap.get(id);
+            const title =
+              item.type === 'mcp_tool_call'
+                ? `MCP: ${String(item.tool || item.name || 'tool')}`
+                : `命令: ${String(item.command || '').slice(0, 90)}`;
+            const st: ChatStep = {
+              id,
+              kind: String(item.tool || '').includes('dispatch') ? 'delegation' : 'tool',
+              title,
+              detail: typeof item.aggregated_output === 'string' ? item.aggregated_output.slice(0, 180) : undefined,
+              status: obj.type === 'item.completed' ? 'done' : 'running',
+              ts: Date.now(),
+            };
+            if (existingIdx !== undefined) steps[existingIdx] = st;
+            else {
+              toolStepMap.set(id, steps.length);
+              steps.push(st);
+            }
+            emit();
+          }
+          return;
+        }
+
+        // ---- 4. Penguin JSON & Generic fallback ----
+        if (typeof obj.sessionId === 'string') {
+          sessionId = obj.sessionId;
+          opts.callbacks.onSessionId?.(sessionId);
+          markInitDone(`已接入 ${opts.node.name} (penguin)`);
+        }
+        if (typeof obj.content === 'string' && obj.content.trim()) {
+          content = obj.content;
+          emit();
+        } else if (typeof obj.text === 'string' && obj.text.trim()) {
+          content = obj.status === 'completed' ? obj.text : content ? `${content}\n${obj.text}` : obj.text;
+          emit();
+        }
+        if (obj.status === 'completed' || obj.status === 'done') {
+          markTurnComplete();
+        }
+      },
+    });
+
+    if (graceTimer) clearTimeout(graceTimer);
+    if (!content && rawFallbackLines.length > 0) {
+      content = rawFallbackLines.join('\n').trim();
+    }
+
+    const durationMs = Date.now() - startedAt;
+    const cleanedErr = cleanStderr(res.stderr);
+    let err: string | null = null;
+    if (!terminalReceived) {
+      if (res.code === 130 && !content) {
+        err = '已手动停止生成（若长时间无响应，请检查该服务器 Codex/Claude 的 API 代理与模型配置）';
+      } else if (res.code !== 0 && !content) {
+        err = `远端 Agent 退出码 ${res.code}${res.code === 137 ? ' (OOM 内存不足)' : ''}${cleanedErr ? `: ${cleanedErr.slice(0, 400)}` : ''}`;
+      }
+    }
+
+    for (let i = 0; i < steps.length; i++) {
+      if (steps[i].status === 'running') steps[i] = { ...steps[i], status: err ? 'error' : 'done' };
+    }
+    emit(true);
+
+    return { content, steps, sessionId, durationMs, error: err };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return {
+      content,
+      steps,
+      sessionId,
+      durationMs: Date.now() - startedAt,
+      error: terminalReceived ? null : msg,
+    };
+  } finally {
+    if (graceTimer) clearTimeout(graceTimer);
+    if (opts.signal) opts.signal.removeEventListener('abort', onParentAbort);
+    opts.store.revokeRunToken(runToken);
+    if (opts.agent === 'agy') {
+      // Remove ephemeral token from agy mcp config so future idle sessions don't spam 401
+      void conn
+        .exec('export PATH="$HOME/.local/bin:$PATH"; agy mcp remove agenthub >/dev/null 2>&1 || true', {
+          timeoutMs: 5000,
+        })
+        .catch(() => {});
+    }
+    void conn.exec(`rm -rf ${shellQuote(tmpDir)}`, { timeoutMs: 5000 }).catch(() => {});
+  }
+}

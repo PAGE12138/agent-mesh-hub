@@ -1,0 +1,138 @@
+import type {
+  AgentType,
+  ChatMessageRecord,
+  ConversationRecord,
+  DelegationRecord,
+  MentionRef,
+  ModelOption,
+  NodeRecord,
+  RemoteDirEntry,
+  WorkspaceRecord,
+} from '@agenthub/shared';
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init?.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const res = await fetch(url, {
+    ...init,
+    headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+export const api = {
+  getHubPubkey: () =>
+    req<{
+      pubKey: string;
+      oneLiner: string;
+      commands?: { linux: string; macos: string; windows: string; windowsAdmin: string };
+    }>('/api/hub/pubkey'),
+  quickConnectNode: (body: { target: string; password?: string; name?: string; tags?: string[] }) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25_000);
+    return req<{
+      node: NodeRecord;
+      discovered: {
+        hostname?: string;
+        memTotalMb?: number;
+        cores?: number;
+        hasGpu?: boolean;
+        agents?: string[];
+      };
+    }>('/api/nodes/quick-connect', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+  },
+
+  listNodes: () => req<{ nodes: NodeRecord[] }>('/api/nodes'),
+  patchNode: (id: string, body: { name?: string; tags?: string[]; agents?: string[]; maxConcurrency?: number; lowMemoryMode?: boolean }) =>
+    req<{ node: NodeRecord }>(`/api/nodes/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  discoverNode: (id: string) =>
+    req<{ node: NodeRecord; discovered: { agents: string[]; memTotalMb: number } }>(
+      `/api/nodes/${encodeURIComponent(id)}/discover`,
+      { method: 'POST' },
+    ),
+  probeNode: (id: string) => req<{ node: NodeRecord }>(`/api/nodes/${encodeURIComponent(id)}/probe`, { method: 'POST' }),
+  listNodeModels: (id: string, agent: AgentType, refresh = false) =>
+    req<{ models: ModelOption[]; live: boolean; cached?: boolean }>(
+      `/api/nodes/${encodeURIComponent(id)}/models?agent=${encodeURIComponent(agent)}${refresh ? '&refresh=1' : ''}`,
+    ),
+  listRemoteDir: (nodeId: string, dirPath = '~') =>
+    req<{ current: string; parent: string; entries: RemoteDirEntry[] }>(
+      `/api/nodes/${encodeURIComponent(nodeId)}/ls?path=${encodeURIComponent(dirPath)}`,
+    ),
+  readRemoteFile: (nodeId: string, filePath: string) =>
+    req<{ path: string; content: string }>(
+      `/api/nodes/${encodeURIComponent(nodeId)}/file?path=${encodeURIComponent(filePath)}`,
+    ),
+  deleteNode: (id: string) => req<{ ok: boolean }>(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listWorkspaces: () => req<{ workspaces: WorkspaceRecord[] }>('/api/workspaces'),
+  createWorkspace: (body: { name?: string; nodeId: string; path: string; defaultAgent?: AgentType }) =>
+    req<{ workspace: WorkspaceRecord }>('/api/workspaces', { method: 'POST', body: JSON.stringify(body) }),
+  deleteWorkspace: (id: string) =>
+    req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listChats: () => req<{ conversations: ConversationRecord[] }>('/api/chats'),
+  createChat: (body: { title?: string; workspaceId?: string | null; nodeId?: string; agent?: AgentType; model?: string; cwd?: string }) =>
+    req<{ conversation: ConversationRecord }>('/api/chats', { method: 'POST', body: JSON.stringify(body) }),
+  updateChat: (
+    id: string,
+    body: { title?: string; workspaceId?: string | null; nodeId?: string; agent?: AgentType; model?: string; cwd?: string },
+  ) =>
+    req<{ conversation: ConversationRecord }>(`/api/chats/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteChat: (id: string) => req<{ ok: boolean }>(`/api/chats/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getChatMessages: (id: string) =>
+    req<{ conversation: ConversationRecord; messages: ChatMessageRecord[] }>(
+      `/api/chats/${encodeURIComponent(id)}/messages`,
+    ),
+  sendMessage: (
+    id: string,
+    body: { content: string; mentions?: MentionRef[]; nodeId?: string; agent?: AgentType; model?: string; cwd?: string },
+  ) =>
+    req<{ userMessage: ChatMessageRecord; assistantMessage: ChatMessageRecord }>(
+      `/api/chats/${encodeURIComponent(id)}/messages`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  abortChat: (id: string) => req<{ ok: boolean }>(`/api/chats/${encodeURIComponent(id)}/abort`, { method: 'POST' }),
+  rollbackChat: (id: string, messageId: string, keepTarget = true) =>
+    req<{ conversation: ConversationRecord; messages: ChatMessageRecord[] }>(
+      `/api/chats/${encodeURIComponent(id)}/rollback`,
+      { method: 'POST', body: JSON.stringify({ messageId, keepTarget }) },
+    ),
+  branchChat: (id: string, messageId: string, title?: string) =>
+    req<{ conversation: ConversationRecord; messages: ChatMessageRecord[] }>(
+      `/api/chats/${encodeURIComponent(id)}/branch`,
+      { method: 'POST', body: JSON.stringify({ messageId, title }) },
+    ),
+  editRerunMessage: (id: string, msgId: string, content: string) =>
+    req<{ conversation: ConversationRecord; messages: ChatMessageRecord[] }>(
+      `/api/chats/${encodeURIComponent(id)}/messages/${encodeURIComponent(msgId)}/edit-rerun`,
+      { method: 'POST', body: JSON.stringify({ content }) },
+    ),
+  regenerateMessage: (id: string, msgId: string) =>
+    req<{ conversation: ConversationRecord; messages: ChatMessageRecord[] }>(
+      `/api/chats/${encodeURIComponent(id)}/messages/${encodeURIComponent(msgId)}/regenerate`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+
+  listDelegations: () => req<{ delegations: DelegationRecord[] }>('/api/delegations'),
+  stopDelegation: (id: string) =>
+    req<{ ok: boolean; delegation: DelegationRecord }>(`/api/delegations/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+    }),
+};

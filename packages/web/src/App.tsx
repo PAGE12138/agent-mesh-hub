@@ -1,0 +1,530 @@
+import { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderPlus,
+  MessageSquare,
+  Moon,
+  Network,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
+  PlugZap,
+  Plus,
+  Server,
+  Sun,
+  Trash2,
+} from 'lucide-react';
+import type { ChatMessageRecord, ConversationRecord, DelegationRecord, NodeRecord } from '@agenthub/shared';
+import { api } from './api';
+import { useAppStore, type NavTab } from './store';
+import { AmbientField3D } from './components/AmbientField3D';
+import { MeshDrawer } from './components/MeshDrawer';
+import { QuickConnectModal } from './components/QuickConnectModal';
+import { WorkspaceModal } from './components/WorkspaceModal';
+import { Button, ToastBanner } from './components/ui/primitives';
+import { ChatPage } from './pages/ChatPage';
+import { FleetPage } from './pages/FleetPage';
+
+const NAV_ITEMS: { key: NavTab; label: string; icon: typeof MessageSquare }[] = [
+  { key: 'chat', label: '对话', icon: MessageSquare },
+  { key: 'fleet', label: '设备管理', icon: Server },
+];
+
+export function App() {
+  const {
+    tab,
+    setTab,
+    theme,
+    toggleTheme,
+    sidebarCollapsed,
+    toggleSidebar,
+    nodes,
+    workspaces,
+    conversations,
+    activeChatId,
+    setActiveChatId,
+    createNewChat,
+    toast,
+    refreshAll,
+    upsertNodeLocal,
+    removeWorkspaceLocal,
+    upsertConversationLocal,
+    removeConversationLocal,
+    upsertMessageLocal,
+    upsertDelegationLocal,
+    showToast,
+  } = useAppStore();
+
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [collapsedWs, setCollapsedWs] = useState<Record<string, boolean>>({});
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  useEffect(() => {
+    void refreshAll();
+    const es = new EventSource('/api/events');
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data) as { type: string; payload: unknown };
+        if (msg.type === 'node.updated') upsertNodeLocal(msg.payload as NodeRecord);
+        if (msg.type === 'conversation.updated') upsertConversationLocal(msg.payload as ConversationRecord);
+        if (msg.type === 'message.updated') upsertMessageLocal(msg.payload as ChatMessageRecord);
+        if (msg.type === 'delegation.updated') upsertDelegationLocal(msg.payload as DelegationRecord);
+      } catch {}
+    };
+    return () => es.close();
+  }, [refreshAll, upsertNodeLocal, upsertConversationLocal, upsertMessageLocal, upsertDelegationLocal]);
+
+  const commitRename = async (chatId: string) => {
+    const clean = renameDraft.trim();
+    setRenamingId(null);
+    if (!clean) return;
+    try {
+      const { conversation } = await api.updateChat(chatId, { title: clean });
+      upsertConversationLocal(conversation);
+      showToast('已重命名对话');
+    } catch (err) {
+      showToast(`重命名失败: ${(err as Error).message}`);
+    }
+  };
+
+  const renderConversationRow = (c: ConversationRecord) => {
+    const active = tab === 'chat' && activeChatId === c.id;
+    const node = nodes.find((n) => n.id === c.nodeId);
+    const isRenaming = renamingId === c.id;
+
+    return (
+      <div
+        key={c.id}
+        onClick={() => {
+          if (isRenaming) return;
+          setTab('chat');
+          void setActiveChatId(c.id);
+        }}
+        onDoubleClick={() => {
+          setRenamingId(c.id);
+          setRenameDraft(c.title);
+        }}
+        className={`group flex cursor-pointer items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 transition-colors ${
+          active ? 'bg-white/[0.085] text-zinc-100' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200'
+        }`}
+      >
+        <div className="min-w-0 flex-1">
+          {isRenaming ? (
+            <input
+              autoFocus
+              className="w-full rounded-md border border-sky-400/50 bg-black/60 px-1.5 py-0.5 text-[12px] text-zinc-100 outline-none select-text caret-auto"
+              value={renameDraft}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onBlur={() => void commitRename(c.id)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void commitRename(c.id);
+                if (e.key === 'Escape') setRenamingId(null);
+              }}
+            />
+          ) : (
+            <>
+              <div className="truncate text-[12.5px] font-medium">{c.title}</div>
+              <div className="font-mono-code mt-0.5 truncate text-[10px] text-zinc-500">
+                {node?.name || c.nodeId} · {c.agent}
+              </div>
+            </>
+          )}
+        </div>
+
+        {!isRenaming && (
+          <div className="flex shrink-0 items-center gap-0.5 opacity-60 group-hover:opacity-100">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setRenamingId(c.id);
+                setRenameDraft(c.title);
+              }}
+              className="rounded p-1 text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
+              title="重命名对话"
+            >
+              <Pencil className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={async (e) => {
+                e.stopPropagation();
+                try {
+                  await api.deleteChat(c.id);
+                  removeConversationLocal(c.id);
+                  showToast('已删除对话');
+                } catch (err) {
+                  showToast(`删除失败: ${(err as Error).message}`);
+                }
+              }}
+              className="rounded p-1 text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-red-400 cursor-pointer"
+              title="删除对话"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const ungroupedChats = conversations.filter(
+    (c) => !c.workspaceId || !workspaces.some((w) => w.id === c.workspaceId),
+  );
+
+  return (
+    <div className="ambient-mesh relative flex h-screen w-screen overflow-hidden bg-[#09090b] text-zinc-100">
+      <AmbientField3D />
+      <div className="noise-layer pointer-events-none fixed inset-0 z-0 opacity-[0.022]" aria-hidden="true" />
+
+      {/* Collapsible Frosted Left Rail */}
+      <aside
+        className={`relative z-10 flex shrink-0 flex-col border-r border-white/[0.06] bg-[#0c0c0f]/82 backdrop-blur-2xl transition-[width] duration-200 ease-out select-none caret-transparent ${
+          sidebarCollapsed ? 'w-[64px] items-center px-2 py-4' : 'w-[276px] px-3 py-4'
+        }`}
+      >
+        {sidebarCollapsed ? (
+          /* Compact Collapsed Icon Rail */
+          <div className="flex h-full w-full flex-col items-center justify-between">
+            <div className="flex flex-col items-center gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  toggleSidebar();
+                }}
+                title="展开侧边栏"
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.09] bg-white/[0.04] text-zinc-200 transition-colors hover:border-white/[0.18] hover:bg-white/[0.09] cursor-pointer outline-none"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  void createNewChat();
+                }}
+                title="新建对话"
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+
+              <div className="my-1.5 h-px w-6 bg-white/[0.08]" />
+
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setTab(item.key);
+                    }}
+                    title={item.label}
+                    className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-colors cursor-pointer outline-none ${
+                      active
+                        ? 'border border-white/[0.12] bg-white/[0.1] text-zinc-100'
+                        : 'text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-col items-center gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  toggleTheme();
+                }}
+                title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] cursor-pointer outline-none"
+              >
+                {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setConnectOpen(true);
+                }}
+                title="连接新设备"
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-sky-400 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] cursor-pointer outline-none"
+              >
+                <PlugZap className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Brand + Controls */}
+            <div className="mb-4 flex items-center justify-between px-1.5">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.05]">
+                  <Network className="h-3.5 w-3.5 text-zinc-100" />
+                </div>
+                <span className="text-[14px] font-semibold tracking-[-0.02em] text-zinc-100">AgentMesh</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    toggleTheme();
+                  }}
+                  title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
+                >
+                  {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setWorkspaceModalOpen(true);
+                  }}
+                  title="添加服务器工作区"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    void createNewChat();
+                  }}
+                  title="新建对话"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    toggleSidebar();
+                  }}
+                  title="收起侧边栏"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-400 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
+                >
+                  <PanelLeftClose className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+        {/* Segmented Top Navigation (2 Tabs: 对话 / 设备管理) */}
+        <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl border border-white/[0.07] bg-black/30 p-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setTab(item.key);
+                }}
+                className={`relative flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11.5px] font-medium transition-colors cursor-pointer outline-none ${
+                  active ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="sidebar-seg-pill"
+                    transition={{ type: 'spring', stiffness: 440, damping: 34 }}
+                    className="absolute inset-0 rounded-lg border border-white/[0.1] bg-white/[0.08]"
+                  />
+                )}
+                <Icon className="relative z-10 h-3.5 w-3.5" />
+                <span className="relative z-10">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Workspaces & Grouped Conversations */}
+        <div className="flex-1 space-y-4 overflow-y-auto pr-0.5">
+          {/* Workspaces Section */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between px-2">
+              <span className="text-[10.5px] font-medium uppercase tracking-wider text-zinc-500">工作区</span>
+              <button
+                type="button"
+                onClick={() => setWorkspaceModalOpen(true)}
+                className="text-[11px] text-zinc-400 hover:text-zinc-100 cursor-pointer"
+              >
+                + 添加
+              </button>
+            </div>
+
+            {workspaces.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => setWorkspaceModalOpen(true)}
+                className="flex w-full items-center gap-2 rounded-xl border border-dashed border-white/[0.1] px-3 py-2.5 text-left text-xs text-zinc-500 transition-colors hover:border-white/[0.2] hover:text-zinc-300 cursor-pointer"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+                <span>添加任意服务器的项目目录</span>
+              </button>
+            ) : (
+              <div className="space-y-2">
+                {workspaces.map((ws) => {
+                  const wsChats = conversations.filter((c) => c.workspaceId === ws.id);
+                  const wsNode = nodes.find((n) => n.id === ws.nodeId);
+                  const collapsed = Boolean(collapsedWs[ws.id]);
+                  return (
+                    <div key={ws.id} className="space-y-0.5">
+                      <div
+                        className="group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/[0.04]"
+                        title={`${wsNode?.name || ws.nodeId}:${ws.path}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setCollapsedWs((s) => ({ ...s, [ws.id]: !s[ws.id] }))}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
+                        >
+                          {collapsed ? (
+                            <ChevronRight className="h-3 w-3 shrink-0 text-zinc-500" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3 shrink-0 text-zinc-500" />
+                          )}
+                          <Folder className="h-3.5 w-3.5 shrink-0 text-sky-400/80" />
+                          <span className="truncate font-medium">{ws.name}</span>
+                          <span className="font-mono-code truncate text-[10px] text-zinc-500">
+                            {wsNode?.id || ws.nodeId}
+                          </span>
+                        </button>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => void createNewChat({ workspaceId: ws.id })}
+                            title={`在 ${ws.name} (${ws.path}) 新建对话`}
+                            className="rounded p-1 text-zinc-400 transition-colors hover:bg-white/[0.1] hover:text-zinc-100 cursor-pointer"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await api.deleteWorkspace(ws.id);
+                                removeWorkspaceLocal(ws.id);
+                                showToast(`已移除工作区 ${ws.name}`);
+                              } catch (err) {
+                                showToast(`移除失败: ${(err as Error).message}`);
+                              }
+                            }}
+                            title="移除工作区"
+                            className="rounded p-1 text-zinc-600 opacity-0 transition-opacity hover:text-red-400 group-hover:opacity-100 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {!collapsed && (
+                        <div className="ml-3 space-y-0.5 border-l border-white/[0.06] pl-2">
+                          {wsChats.length === 0 ? (
+                            <div className="px-2 py-1 text-[11px] text-zinc-600">点击右侧 + 新建该目录对话</div>
+                          ) : (
+                            wsChats.map(renderConversationRow)
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Ungrouped Conversations */}
+          <div>
+            <div className="mb-1.5 px-2 text-[10.5px] font-medium uppercase tracking-wider text-zinc-500">
+              {workspaces.length > 0 ? '未归类对话' : '最近对话'}
+            </div>
+            {ungroupedChats.length === 0 ? (
+              <div className="px-2 py-2 text-xs text-zinc-600">暂无对话</div>
+            ) : (
+              <div className="space-y-0.5">{ungroupedChats.map(renderConversationRow)}</div>
+            )}
+          </div>
+        </div>
+
+        {/* Bottom Live EasyTier Nodes Tray */}
+        <div className="mt-3 space-y-2 border-t border-white/[0.06] pt-3">
+          <div className="flex items-center justify-between px-1 text-[10.5px] text-zinc-500">
+            <span>EasyTier 在线设备</span>
+            <span className="font-mono-code tabular-nums">
+              {nodes.filter((n) => n.status === 'online').length}/{nodes.length}
+            </span>
+          </div>
+          <div className="max-h-28 space-y-1 overflow-y-auto">
+            {nodes.map((n) => (
+              <div
+                key={n.id}
+                onClick={() => setTab('fleet')}
+                className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1 text-[11.5px] text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-200"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      n.status === 'online' ? 'bg-emerald-400' : 'bg-zinc-600'
+                    }`}
+                  />
+                  <span className="truncate">{n.name}</span>
+                </div>
+                <span className="font-mono-code text-[10px] text-zinc-500">
+                  {n.memAvailMb != null ? `${n.memAvailMb}M` : '--'}
+                </span>
+              </div>
+            ))}
+          </div>
+          <Button variant="secondary" size="sm" className="w-full" onClick={() => setConnectOpen(true)}>
+            <PlugZap className="h-3.5 w-3.5 text-sky-400" /> 连接新设备
+          </Button>
+        </div>
+          </>
+        )}
+      </aside>
+
+      {/* Main Stage */}
+      <main className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={tab}
+            initial={{ opacity: 0, y: 5 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            className="h-full w-full"
+          >
+            {tab === 'chat' && <ChatPage onOpenConnect={() => setConnectOpen(true)} />}
+            {tab === 'fleet' && <FleetPage onOpenConnect={() => setConnectOpen(true)} />}
+          </motion.div>
+        </AnimatePresence>
+      </main>
+
+      {tab === 'chat' && <MeshDrawer />}
+
+      <QuickConnectModal open={connectOpen} onClose={() => setConnectOpen(false)} />
+      <WorkspaceModal open={workspaceModalOpen} onClose={() => setWorkspaceModalOpen(false)} />
+      <ToastBanner message={toast} />
+    </div>
+  );
+}

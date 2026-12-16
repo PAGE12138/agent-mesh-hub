@@ -1,0 +1,112 @@
+export type NodeStatus = 'online' | 'offline' | 'degraded';
+export type AgentType = 'agy' | 'claude' | 'codex' | 'penguin';
+
+export interface ModelOption {
+  id: string;
+  label: string;
+}
+
+export interface NodeRecord {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  privateKeyPath: string;
+  tags: string[];
+  agents: string[];
+  maxConcurrency: number;
+  minFreeMemMb: number;
+  lowMemoryMode: boolean;
+  worktreeRoot: string;
+  status: NodeStatus;
+  memTotalMb: number | null;
+  memAvailMb: number | null;
+  loadAvg: string | null;
+  hasTmux: boolean;
+  lastError: string | null;
+  lastSeenAt: number | null;
+  createdAt: number;
+}
+
+export interface MentionRef {
+  nodeId: string;
+  nodeName: string;
+  agent: AgentType;
+  model?: string;
+  token: string;
+}
+
+export interface ChatStep {
+  id: string;
+  kind: 'thinking' | 'tool' | 'delegation' | 'ssh' | 'info';
+  title: string;
+  detail?: string;
+  status: 'running' | 'done' | 'error';
+  delegationId?: string;
+  targetNodeId?: string;
+  ts: number;
+}
+
+export interface WorkspaceRecord {
+  id: string;
+  name: string;
+  nodeId: string;
+  path: string;
+  defaultAgent: AgentType;
+  createdAt: number;
+}
+
+export interface RemoteDirEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+}
+
+export interface ConversationRecord {
+  id: string;
+  title: string;
+  workspaceId: string | null;
+  nodeId: string;
+  agent: AgentType;
+  model: string;
+  cwd: string;
+  remoteSessionId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  conversationId: string;
+  role: 'user' | 'assistant';
+  content: string;
+  mentions: MentionRef[];
+  steps: ChatStep[];
+  status: 'streaming' | 'done' | 'error';
+  nodeId: string;
+  agent: AgentType;
+  model: string;
+  error: string | null;
+  durationMs: number | null;
+  createdAt: number;
+}
+
+export interface DelegationRecord {
+  id: string;
+  conversationId: string;
+  parentMessageId: string;
+  fromNodeId: string;
+  fromAgent: AgentType;
+  toNodeId: string;
+  toAgent: AgentType;
+  prompt: string;
+  cwd: string;
+  status: 'running' | 'done' | 'error';
+  steps: ChatStep[];
+  resultText: string;
+  error: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+  durationMs: number | null;
+}

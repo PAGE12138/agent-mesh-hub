@@ -1,0 +1,410 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+@import "highlight.js/styles/github-dark-dimmed.min.css";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html[data-theme="light"] {
+    color-scheme: light;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #09090b;
+    color: #f4f4f5;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    transition: background-color 0.18s ease, color 0.18s ease;
+  }
+
+  html[data-theme="light"],
+  html[data-theme="light"] body,
+  html[data-theme="light"] #root {
+    background-color: #ffffff;
+    color: #18181b;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+  }
+
+  html[data-theme="light"] * {
+    scrollbar-color: rgba(24, 24, 27, 0.14) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.12);
+    border-radius: 999px;
+  }
+
+  html[data-theme="light"] *::-webkit-scrollbar-thumb {
+    background: rgba(24, 24, 27, 0.14);
+  }
+}
+
+/* Pure obsidian ambient mesh — dark mode */
+.ambient-mesh {
+  background-image:
+    radial-gradient(ellipse 65% 45% at 50% -10%, rgba(255, 255, 255, 0.048), transparent 70%),
+    radial-gradient(ellipse 38% 34% at 85% 12%, rgba(56, 189, 248, 0.04), transparent 65%),
+    radial-gradient(ellipse 42% 38% at 15% 88%, rgba(161, 161, 170, 0.03), transparent 70%);
+}
+
+/* Studio Paper Light — crisp white main stage, zero muddy color blotches */
+html[data-theme="light"] .ambient-mesh {
+  background-color: #ffffff !important;
+  color: #18181b !important;
+  background-image: radial-gradient(ellipse 70% 35% at 50% -12%, rgba(24, 24, 27, 0.022), transparent 70%);
+}
+
+/* Micro film grain texture (dark mode only) */
+.noise-layer {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 240 240' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+}
+
+html[data-theme="light"] .noise-layer {
+  opacity: 0 !important;
+}
+
+/* Architectural dot canvas */
+.dot-canvas {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.085) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+html[data-theme="light"] .dot-canvas {
+  background-color: #fafafa !important;
+  background-image: radial-gradient(rgba(24, 24, 27, 0.1) 1px, transparent 1px);
+}
+
+.font-mono-code {
+  font-family: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Refined Markdown typography */
+.prose-chat {
+  color: #e4e4e7;
+  font-size: 14px;
+  line-height: 1.75;
+  word-break: break-word;
+}
+.prose-chat p { margin: 0 0 0.85em 0; }
+.prose-chat p:last-child { margin-bottom: 0; }
+.prose-chat h1, .prose-chat h2, .prose-chat h3 {
+  color: #fafafa;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin: 1.25em 0 0.5em 0;
+}
+.prose-chat h1 { font-size: 1.25em; }
+.prose-chat h2 { font-size: 1.12em; }
+.prose-chat h3 { font-size: 1.02em; }
+.prose-chat ul, .prose-chat ol {
+  margin: 0.4em 0 0.9em 0;
+  padding-left: 1.35em;
+}
+.prose-chat ul { list-style-type: disc; }
+.prose-chat ol { list-style-type: decimal; }
+.prose-chat li { margin: 0.28em 0; }
+.prose-chat blockquote {
+  border-left: 2px solid rgba(255, 255, 255, 0.16);
+  padding-left: 0.9rem;
+  color: #a1a1aa;
+  margin: 0.75em 0;
+}
+.prose-chat table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.prose-chat th, .prose-chat td {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 9px 12px;
+  text-align: left;
+}
+.prose-chat th {
+  background: rgba(255, 255, 255, 0.04);
+  color: #fafafa;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.prose-chat tbody tr:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+.prose-chat .katex-display {
+  margin: 1em 0;
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.02);
+}
+.prose-chat .hljs {
+  background: transparent !important;
+  padding: 0 !important;
+}
+.preview-checkerboard {
+  background-color: #141418;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.035) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.035) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.035) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.035) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+.prose-chat a {
+  color: #7dd3fc;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ============================================================================
+   Studio Paper Light Mode — Warm Neutral Hierarchy (Linear / Claude / Apple)
+   Main Stage: #ffffff  |  Sidebars: #f7f7f8  |  Surface: #ffffff  |  Ink: #18181b
+   ============================================================================ */
+
+/* Markdown & KaTeX */
+html[data-theme="light"] .prose-chat {
+  color: #27272a;
+}
+html[data-theme="light"] .prose-chat h1,
+html[data-theme="light"] .prose-chat h2,
+html[data-theme="light"] .prose-chat h3 {
+  color: #09090b;
+}
+html[data-theme="light"] .prose-chat blockquote {
+  border-left-color: #d4d4d8;
+  color: #52525b;
+}
+html[data-theme="light"] .prose-chat th,
+html[data-theme="light"] .prose-chat td {
+  border-bottom-color: #ececef;
+}
+html[data-theme="light"] .prose-chat th {
+  background: #f7f7f8;
+  color: #18181b;
+}
+html[data-theme="light"] .prose-chat tbody tr:hover {
+  background: #fafafa;
+}
+html[data-theme="light"] .prose-chat .katex-display {
+  border-color: #e4e4e7;
+  background: #fafafa;
+}
+html[data-theme="light"] .prose-chat a {
+  color: #2563eb;
+}
+html[data-theme="light"] .preview-checkerboard {
+  background-color: #fafafa;
+  background-image:
+    linear-gradient(45deg, rgba(24, 24, 27, 0.035) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(24, 24, 27, 0.035) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(24, 24, 27, 0.035) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(24, 24, 27, 0.035) 75%);
+}
+
+/* Clean GitHub-Light Syntax Highlighting */
+html[data-theme="light"] .prose-chat pre code,
+html[data-theme="light"] .prose-chat .hljs {
+  color: #24292f !important;
+}
+html[data-theme="light"] .hljs-keyword,
+html[data-theme="light"] .hljs-selector-tag,
+html[data-theme="light"] .hljs-doctag { color: #cf222e !important; }
+html[data-theme="light"] .hljs-string,
+html[data-theme="light"] .hljs-attr,
+html[data-theme="light"] .hljs-template-tag { color: #0a3069 !important; }
+html[data-theme="light"] .hljs-title,
+html[data-theme="light"] .hljs-section,
+html[data-theme="light"] .hljs-title\.function_ { color: #8250df !important; }
+html[data-theme="light"] .hljs-number,
+html[data-theme="light"] .hljs-literal,
+html[data-theme="light"] .hljs-variable,
+html[data-theme="light"] .hljs-built_in { color: #0550ae !important; }
+html[data-theme="light"] .hljs-comment,
+html[data-theme="light"] .hljs-quote { color: #6e7781 !important; }
+
+/* 1. Sidebars (Left Rail & Right Mesh Drawer): quiet warm neutral #f7f7f8 */
+html[data-theme="light"] aside {
+  background-color: #f7f7f8 !important;
+  border-color: #e6e6e9 !important;
+  box-shadow: none !important;
+}
+
+/* 2. Remove dark smudgy drop-shadows in light mode */
+html[data-theme="light"] [class*="shadow-["] {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04) !important;
+}
+
+/* 3. Main Canvas, Code Containers & Floating Popovers/Modals */
+html[data-theme="light"] [class*="bg-[#09090b]"] {
+  background-color: #ffffff !important;
+}
+html[data-theme="light"] [class*="bg-[#0a0a0d]"],
+html[data-theme="light"] [class*="bg-[#0b0b0e]"],
+html[data-theme="light"] [class*="bg-[#0b0b0f]"] {
+  background-color: #f7f7f9 !important;
+  color: #18181b !important;
+  box-shadow: none !important;
+}
+html[data-theme="light"] [class*="bg-[#0b0b0e]"] code,
+html[data-theme="light"] [class*="bg-[#0b0b0f]"] code {
+  color: #18181b !important;
+}
+html[data-theme="light"] [class*="bg-[#0c0c0f]"],
+html[data-theme="light"] [class*="bg-[#0c0c10]"] {
+  background-color: #f7f7f8 !important;
+}
+html[data-theme="light"] [class*="bg-[#111114]"],
+html[data-theme="light"] [class*="bg-[#111115]"],
+html[data-theme="light"] [class*="bg-[#111116]"],
+html[data-theme="light"] [class*="bg-[#121216]"],
+html[data-theme="light"] [class*="bg-[#131317]"],
+html[data-theme="light"] [class*="bg-[#13141a]"],
+html[data-theme="light"] [class*="bg-[#141418]"] {
+  background-color: #ffffff !important;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04) !important;
+}
+html[data-theme="light"] [class*="bg-[#12161f]"] {
+  background-color: #eff6ff !important;
+}
+
+/* 4. Layered Neutral Surfaces (Cards, User Bubble, Segmented Controls, Inputs) */
+html[data-theme="light"] [class*="bg-white/[0.015]"],
+html[data-theme="light"] [class*="bg-white/[0.02]"],
+html[data-theme="light"] [class*="bg-white/[0.025]"] {
+  background-color: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03) !important;
+}
+html[data-theme="light"] [class*="bg-white/[0.03]"],
+html[data-theme="light"] [class*="bg-white/[0.04]"],
+html[data-theme="light"] [class*="bg-white/[0.05]"] {
+  background-color: #f4f4f6 !important;
+}
+/* User chat bubble: soft warm stone pill */
+html[data-theme="light"] [class*="bg-white/[0.055]"] {
+  background-color: #f2f2f5 !important;
+  border-color: #e6e6eb !important;
+}
+/* Active navigation pill & selected list item */
+html[data-theme="light"] [class*="bg-white/[0.06]"],
+html[data-theme="light"] [class*="bg-white/[0.08]"],
+html[data-theme="light"] [class*="bg-white/[0.085]"],
+html[data-theme="light"] [class*="bg-white/[0.09]"],
+html[data-theme="light"] [class*="bg-white/[0.1]"],
+html[data-theme="light"] [class*="bg-white/[0.12]"] {
+  background-color: #ffffff !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06) !important;
+}
+/* Recessed tracks & input wells */
+html[data-theme="light"] [class*="bg-black/25"],
+html[data-theme="light"] [class*="bg-black/30"],
+html[data-theme="light"] [class*="bg-black/35"],
+html[data-theme="light"] [class*="bg-black/40"],
+html[data-theme="light"] [class*="bg-black/50"],
+html[data-theme="light"] [class*="bg-black/60"] {
+  background-color: #ededf0 !important;
+}
+html[data-theme="light"] input[class*="bg-black/"],
+html[data-theme="light"] textarea[class*="bg-black/"] {
+  background-color: #ffffff !important;
+  border-color: #dcdce0 !important;
+}
+html[data-theme="light"] input[class*="bg-black/"]:focus,
+html[data-theme="light"] textarea[class*="bg-black/"]:focus {
+  border-color: #2563eb !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1) !important;
+}
+html[data-theme="light"] [class*="bg-black/75"] {
+  background-color: rgba(24, 24, 27, 0.28) !important;
+}
+
+/* 5. Primary Buttons (Crisp Charcoal Ink #18181b with pure white text) */
+html[data-theme="light"] button[class*="bg-zinc-100"] {
+  background-color: #18181b !important;
+  color: #ffffff !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14) !important;
+}
+html[data-theme="light"] button[class*="bg-zinc-100"]:hover {
+  background-color: #27272a !important;
+}
+html[data-theme="light"] button[class*="bg-zinc-100"] * {
+  color: #ffffff !important;
+}
+
+/* 6. Crisp Neutral Hairline Borders */
+html[data-theme="light"] [class*="border-white/"] {
+  border-color: #e4e4e7 !important;
+}
+html[data-theme="light"] [class*="divide-white/"] > :not([hidden]) ~ :not([hidden]) {
+  border-color: #ececef !important;
+}
+
+/* 7. Clean Neutral Ink Typography */
+html[data-theme="light"] .text-white,
+html[data-theme="light"] .text-zinc-100 { color: #18181b !important; }
+html[data-theme="light"] .text-zinc-200 { color: #27272a !important; }
+html[data-theme="light"] .text-zinc-300 { color: #3f3f46 !important; }
+html[data-theme="light"] .text-zinc-400 { color: #63636e !important; }
+html[data-theme="light"] .text-zinc-500 { color: #71717a !important; }
+html[data-theme="light"] .text-zinc-600 { color: #a1a1aa !important; }
+
+/* 8. Harmonized Accents (Refined Cobalt Blue instead of neon cyan on white) */
+html[data-theme="light"] [class*="bg-sky-400/"] {
+  background-color: #eff6ff !important;
+}
+html[data-theme="light"] [class*="border-sky-400/"] {
+  border-color: #bfdbfe !important;
+}
+html[data-theme="light"] .text-sky-200,
+html[data-theme="light"] .text-sky-300,
+html[data-theme="light"] .text-sky-400 { color: #1d4ed8 !important; }
+html[data-theme="light"] .bg-sky-400 { background-color: #2563eb !important; }
+
+html[data-theme="light"] [class*="bg-emerald-400/"] { background-color: #ecfdf5 !important; }
+html[data-theme="light"] [class*="border-emerald-400/"] { border-color: #a7f3d0 !important; }
+html[data-theme="light"] .text-emerald-300,
+html[data-theme="light"] .text-emerald-400 { color: #047857 !important; }
+
+html[data-theme="light"] [class*="bg-amber-400/"] { background-color: #fffbeb !important; }
+html[data-theme="light"] [class*="border-amber-400/"] { border-color: #fde68a !important; }
+html[data-theme="light"] .text-amber-300 { color: #b45309 !important; }
+
+html[data-theme="light"] [class*="bg-red-500/"] { background-color: #fef2f2 !important; }
+html[data-theme="light"] [class*="border-red-500/"] { border-color: #fecaca !important; }
+html[data-theme="light"] .text-red-200,
+html[data-theme="light"] .text-red-300,
+html[data-theme="light"] .text-red-400 { color: #dc2626 !important; }
+
+/* 9. Subtle Hover States */
+html[data-theme="light"] [class*="hover:bg-white/"]:hover {
+  background-color: #ededf0 !important;
+}
+html[data-theme="light"] [class*="hover:border-white/"]:hover {
+  border-color: #d4d4d8 !important;
+}
+html[data-theme="light"] .hover\:text-white:hover,
+html[data-theme="light"] .hover\:text-zinc-100:hover,
+html[data-theme="light"] .hover\:text-zinc-200:hover {
+  color: #09090b !important;
+}

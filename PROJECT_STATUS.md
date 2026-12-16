@@ -1,0 +1,115 @@
+# AgentMesh Hub — Project Status & AI Handoff Ledger
+
+> This document is the **Single Source of Truth** for humans and AI agents working on **AgentMesh Hub**.
+> Every AI agent entering this repository should read this file first and append a short worklog entry when finishing a task.
+
+---
+
+## 1. What This Project Does
+
+**AgentMesh Hub** unifies AI coding agents installed across multiple heterogeneous machines (low-memory edge boards, laptops, Linux/macOS/Windows workstations, GPU servers) over SSH (typically networked via EasyTier / Tailscale / LAN) into a single modern Web chat workspace:
+
+- **One Hub, Zero Worker Daemons**: Only the central Hub runs a single Node 22 process (Fastify + `node:sqlite` + built React SPA). Worker devices only need `sshd` + their native CLI agent (`agy`, `claude`, `codex`, or `penguin`).
+- **In-Chat Cross-Device `@` Delegation**: Type `@` to open a 3-column cascade menu (**Device → Agent → Model**) and insert `@node/agent` or `@node/agent#model`. The primary agent automatically calls Hub's Stateless Streamable HTTP MCP (`POST /mcp` -> `dispatch_to_agent`) to delegate subtasks over SSH to peer machines.
+- **Collapsible "协同脉络" Right Drawer**: Appears when cross-device tasks exist; visualizes the live node graph, elapsed timers, real-time remote step logs, streaming results, and supports per-delegation **Stop** (kills remote SSH PID tree).
+
+---
+
+## 2. Repository Structure
+
+```text
+agent-mesh-hub/
+├── AGENTS.md                        # Mandatory AI working rules (symlinked by CLAUDE.md)
+├── CLAUDE.md -> AGENTS.md
+├── PROJECT_STATUS.md                # This living architecture, status & worklog file
+├── README.md                        # Public docs + Linux/macOS/Windows 1-line installers
+├── scripts/
+│   ├── install.sh                   # One-line deploy script for Linux & macOS
+│   └── install.ps1                  # One-line deploy script for Windows PowerShell
+├── packages/
+│   ├── shared/src/index.ts          # Shared TypeScript contracts (Node, Workspace, Chat, Mention, Delegation)
+│   ├── server/src/
+│   │   ├── index.ts                 # Fastify server, static SPA (no-cache index.html), graceful SIGTERM abort
+│   │   ├── config.ts                # Auto-detects EasyTier/LAN IP or uses HUB_PUBLIC_HOST/HUB_PORT
+│   │   ├── db/schema.sql            # SQLite tables: nodes, workspaces, conversations, chat_messages, delegations, model_cache
+│   │   ├── db/store.ts              # WAL SQLite store, rollback, branch, startup stale-run recovery, model cache
+│   │   ├── ssh/node-pool.ts         # Dual SSH pool: ControlQueue (exec) + dedicated StreamPool (execStream)
+│   │   ├── ssh/quick-connect.ts     # 1-step SSH key auth + auto hardware/agent discovery
+│   │   ├── ssh/agent-comms.ts       # Fast remote exec / read / write over pooled SSH
+│   │   ├── chat/agent-runner.ts     # Unified headless JSON stream runner for agy / claude / codex / penguin
+│   │   ├── chat/run-registry.ts     # Active AbortController registry by conversationId & delegationId
+│   │   ├── mcp/server.ts            # Stateless Streamable HTTP MCP (/mcp) with ephemeral Bearer runToken
+│   │   └── routes/api.ts            # REST API + SSE (/api/events) + /ls + /file + /models + /rollback + /branch
+│   └── web/src/
+│       ├── App.tsx                  # Collapsible sidebar (276px <-> 64px), 2-tab nav, theme toggle, MeshDrawer mount
+│       ├── store.ts                 # Zustand state, shared modelsCache, theme & sidebar persistence
+│       ├── index.css                # Tailwind v4 + Obsidian Dark & Studio Paper Light palettes + KaTeX/hljs
+│       ├── lib/clipboard.ts         # HTTP-safe clipboard copy (Clipboard API + execCommand fallback)
+│       ├── pages/ChatPage.tsx       # Chat stream, icon-only hover toolbars, HTML/TSV table paste, composer
+│       ├── pages/FleetPage.tsx      # EasyTier server cards, live probe, agent discovery, inline delete
+│       └── components/
+│           ├── MentionCascadeMenu.tsx  # Fixed-height 3-column @ menu (Device -> Agent -> Model)
+│           ├── MeshDrawer.tsx          # Collapsible right-side "协同脉络" live link graph & delegation inspector
+│           ├── MarkdownView.tsx        # GFM tables, TSV auto-table, KaTeX ($, $$, \(, \[), hljs, inline & remote HTML/SVG preview
+│           ├── ArtifactPreviewModal.tsx # Fullscreen sandboxed HTML/SVG preview + light/dark readable source code
+│           ├── ModelPickerPopover.tsx  # Persistent cached model picker with search & manual Refresh
+│           ├── FolderPickerPopover.tsx # Live multi-server SSH directory browser + workspace pin
+│           ├── QuickConnectModal.tsx   # 1-step connect + Linux/macOS/Windows PowerShell pubkey commands
+│           └── AmbientField3D.tsx      # Subtle Three.js spatial particle horizon (adapts to Dark & Light)
+└── data/                            # Gitignored runtime directory (agenthub.db, hub.pid, logs/)
+```
+
+---
+
+## 3. Completed Milestones (v0.1 – v0.6.5)
+
+- [x] **Core Hub & Zero-Daemon SSH Pool**: Single-process Node 22 + Fastify + `node:sqlite` + dual `ssh2` pools + SSE live sync.
+- [x] **Multi-Agent Headless Runners**: Full streaming JSON adapters for `agy`, `claude`, `codex`, and `penguin` (including local `penguin` server auto-detection, PID-file remote process tree termination on Stop, and instant completion upon terminal JSON events).
+- [x] **Cross-Device MCP Collaboration**: Stateless Streamable HTTP `/mcp` with per-run Bearer tokens, `dispatch_to_agent(target_node_id, target_agent, task_prompt, cwd?, model?)`, `remote_ssh_exec`, `remote_file_read`, `remote_file_write`.
+- [x] **Persistent Real Model Discovery & Caching**: Reads real config files & upstream `/models` endpoints per device (`agy models`, `~/.codex/config.toml` + `/models`, `~/.claude/settings.json` + `/v1/models`, `penguin config model list`), persisted in SQLite `model_cache` + shared Zustand cache (only refreshes on manual Refresh).
+- [x] **Multi-Server Workspaces & Chat History Controls**: Pin directories from any server via SSH browser; create chats bound to workspace; inline rename; **Rollback**, **Edit & Re-run**, **Regenerate**, **Branch/Fork** (with `<prior_conversation_history>` context replay), and HTTP-safe **Copy**.
+- [x] **Rich Output Rendering & Live Preview**: GFM tables, pasted HTML/TSV table auto-conversion, KaTeX math (`$`, `$$`, `\(`, `\[`, CJK-safe), `highlight.js` code highlighting, inline & fullscreen sandboxed **HTML/SVG preview** (for both code blocks and remote `.svg`/`.html` paths).
+- [x] **Modern UI & UX Polish**: Collapsible left sidebar (276px ↔ 64px), Obsidian Dark & Studio Paper Light dual themes, fixed-height click-to-select 3-column `@` cascade menu, icon-only hover-tooltip message toolbars, collapsible right-side **「协同脉络」** drawer, and Linux/macOS/Windows SSH onboarding commands.
+- [x] **Public Release Packaging**: Sanitized repo config (auto-detecting LAN/EasyTier IP), MIT license, Linux/macOS/Windows one-line installer scripts (`scripts/install.sh` & `scripts/install.ps1`), comprehensive `README.md`.
+
+---
+
+## 4. Known Pitfalls & Engineering Notes (Read Before Editing!)
+
+1. **`agy` CLI Flag Syntax**: Must use attached value `-p="..."` (`agy --output-format=stream-json --dangerously-skip-permissions -p="..." < /dev/null`). Separating `-p` from its argument causes `-p` to eat the next flag.
+2. **Remote `[gpu-queue]` SSH Wrappers**: Some GPU servers inject `[gpu-queue] no GPU allocation for: ...` on `stderr` and hang on multiline `python3 <<'PY'` heredocs. Always filter `[gpu-queue]` lines from `stderr` and keep `/ls` & `/models` SSH probes as single-line POSIX/curl commands.
+3. **Fastify v5 Empty `DELETE`**: Do NOT send `Content-Type: application/json` when `body === undefined` or Fastify v5 returns HTTP 400.
+4. **Non-HTTPS Clipboard**: LAN/EasyTier deployments run on `http://<ip>:8787` where `navigator.clipboard` is undefined. Always use `copyToClipboard()` in `packages/web/src/lib/clipboard.ts`.
+5. **Codex Reasoning Speed**: If a server's `~/.codex/config.toml` sets `model_reasoning_effort = "xhigh"`, Codex will think 40–100s per turn even though SSH connects in ~0.1s.
+6. **Penguin Server Locality**: Never hardcode `--server http://<remote-ip>:7364`; omit `--server` so `penguin run` uses that node's local `penguin server` (`127.0.0.1:7364`) and local `api-token` (falling back to `/home/*/.penguin/data/api-token` if running as `root`).
+
+---
+
+## 5. Active Backlog / Future Ideas
+
+- [ ] Optional per-conversation Codex reasoning effort override (`low` / `medium` / `high` / `xhigh`) in the chat toolbar.
+- [ ] Optional `HUB_ADMIN_TOKEN` login gate UI for public-facing deployments.
+- [ ] Export conversation as Markdown / HTML report.
+- [ ] Native Windows worker agent discovery (`where.exe` / PowerShell path fallback in `quick-connect.ts`).
+
+---
+
+## 6. AI Worklog (开发交接日志)
+
+> **Entry Format**:
+> `### YYYY-MM-DD | <Agent / Model> | <Summary>`
+> - **Changes**: key files modified
+> - **Verification**: build / test checks performed
+> - **Notes / Next**: anything the next AI should know
+
+### 2026-12-16 | Antigravity (`agy`) | Initial Architecture through v0.6.5 & Public GitHub Packaging
+- **Changes**:
+  - Built full monorepo (`packages/shared`, `packages/server`, `packages/web`) from scratch with zero-daemon SSH orchestration, Streamable HTTP MCP cross-device delegation, SQLite WAL persistence, and React 19 + Tailwind v4 + Motion + Three.js frontend.
+  - Delivered v0.6.x upgrades: persistent SQLite + Zustand model cache (`agy`/`codex`/`claude`/`penguin`), 3-column fixed-height `@` cascade menu (`@node/agent#model`), collapsible right-side **「协同脉络」** drawer with per-delegation Stop, rollback/branch/edit-rerun, HTML/TSV table paste + KaTeX + live HTML/SVG preview, collapsible left sidebar, Studio Paper Light & Obsidian Dark themes, and Linux/macOS/Windows SSH commands.
+  - Sanitized hardcoded personal IPs/usernames (auto-detect EasyTier/LAN IP in `config.ts`), added `AGENTS.md`, `CLAUDE.md`, `PROJECT_STATUS.md`, `scripts/install.sh`, `scripts/install.ps1`, `LICENSE`, and `README.md`.
+- **Verification**:
+  - `npm run build` (`shared` + `server` + `web`) passed cleanly with zero TypeScript errors.
+  - Verified live `/api/health`, `/api/nodes/:id/ls` (<0.25s across Linux/gpu-queue nodes), `/api/nodes/:id/models` (live discovery + SQLite cache hit across all 4 agent types), `/api/nodes/:id/file`, workspace & chat lifecycle APIs, and `ReactMarkdown` KaTeX + GFM table rendering.
+- **Notes / Next**:
+  - Runtime SQLite DB (`data/agenthub.db`), PID files, and logs are gitignored and preserved across upgrades.
+  - Any frontend-only tweak only needs `npm run build -w packages/web` (no server restart needed).

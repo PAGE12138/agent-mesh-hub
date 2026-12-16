@@ -1,0 +1,20 @@
+[Unit]
+Description=AgentMesh Hub (Web + SSH Orchestrator + Coordination MCP)
+After=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_LINUX_USER
+WorkingDirectory=/path/to/agent-mesh-hub
+Environment=NODE_ENV=production
+Environment=HUB_HOST=0.0.0.0
+Environment=HUB_PORT=8787
+# Optional: override auto-detected EasyTier/LAN IP
+# Environment=HUB_PUBLIC_HOST=10.0.0.1
+Environment=HUB_DATA_DIR=/path/to/agent-mesh-hub/data
+ExecStart=/usr/bin/node packages/server/dist/index.js
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
