@@ -974,10 +974,15 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
   app.post('/api/delegations/:id/stop', async (request, reply) => {
     const { id } = request.params as { id: string };
     runRegistry.abortDelegation(id);
+    const existing = store.getDelegation(id);
+    if (!existing) return reply.code(404).send({ error: 'Delegation not found' });
+    const stoppedSteps = existing.steps.map((st) => (st.status === 'running' ? { ...st, status: 'error' as const } : st));
     const updated = store.updateDelegation(id, {
       status: 'error',
+      steps: stoppedSteps,
       error: '已手动停止该跨机任务',
       finishedAt: Date.now(),
+      durationMs: Date.now() - existing.startedAt,
     });
     if (!updated) return reply.code(404).send({ error: 'Delegation not found' });
     hubEvents.broadcast('delegation.updated', updated);

@@ -170,7 +170,7 @@ if (Test-Path $pf) {
     const pidFile = shellQuote(`${tmpDir}/pid`);
     void conn
       .exec(
-        `PID=$(cat ${pidFile} 2>/dev/null || true); if [ -n "$PID" ]; then kill -TERM -- -"$PID" "$PID" 2>/dev/null || true; sleep 0.2; kill -KILL -- -"$PID" "$PID" 2>/dev/null || true; fi`,
+        `PID=$(cat ${pidFile} 2>/dev/null || true); if [ -n "$PID" ]; then pkill -TERM -P "$PID" 2>/dev/null || true; kill -TERM -- -"$PID" "$PID" 2>/dev/null || true; sleep 0.2; pkill -KILL -P "$PID" 2>/dev/null || true; kill -KILL -- -"$PID" "$PID" 2>/dev/null || true; fi`,
         { timeoutMs: 5000 },
       )
       .catch(() => {});

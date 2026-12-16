@@ -592,11 +592,15 @@ export class HubStore {
     delegations: DelegationRecord[];
   } {
     const now = Date.now();
+    const stopSteps = (steps: ChatStep[]): ChatStep[] =>
+      steps.map((st) => (st.status === 'running' ? { ...st, status: 'error' } : st));
+
     const msgs = this.listMessages(conversationId).filter((m) => m.status === 'streaming');
     const updatedMsgs: ChatMessageRecord[] = [];
     for (const m of msgs) {
       const u = this.updateMessage(m.id, {
         status: 'error',
+        steps: stopSteps(m.steps),
         error: m.content ? null : '已手动停止运行',
         durationMs: now - m.createdAt,
       });
@@ -609,6 +613,7 @@ export class HubStore {
     for (const d of dels) {
       const u = this.updateDelegation(d.id, {
         status: 'error',
+        steps: stopSteps(d.steps),
         error: '已手动停止运行',
         finishedAt: now,
         durationMs: now - d.startedAt,
