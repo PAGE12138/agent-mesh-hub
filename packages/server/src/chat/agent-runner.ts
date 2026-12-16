@@ -3,6 +3,7 @@ import type { AgentType, ChatStep, MentionRef, NodeRecord } from '@agenthub/shar
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { shellQuote } from '../ssh/node-pool.js';
+import { encodePowerShell, isWindowsNode, psSingleQuote } from '../ssh/windows-ps.js';
 import { config } from '../config.js';
 
 export interface HeadlessRunCallbacks {
@@ -151,8 +152,20 @@ export async function runHeadlessAgent(opts: {
 
   let terminalReceived = false;
   let graceTimer: NodeJS.Timeout | null = null;
+  const winNode = isWindowsNode(opts.node);
   const internalAbort = new AbortController();
   const killRemoteProcess = () => {
+    if (winNode) {
+      const psKill = `
+$pf = Join-Path $env:TEMP ${psSingleQuote(`agenthub-chat\\${runId}\\pid`)}
+if (Test-Path $pf) {
+  $p = (Get-Content $pf -Raw).Trim()
+  if ($p) { & taskkill /PID $p /T /F 2>$null | Out-Null }
+}
+`;
+      void conn.exec(encodePowerShell(psKill, false), { timeoutMs: 5000 }).catch(() => {});
+      return;
+    }
     const pidFile = shellQuote(`${tmpDir}/pid`);
     void conn
       .exec(
@@ -198,7 +211,124 @@ export async function runHeadlessAgent(opts: {
 
     let cmd = '';
 
-    if (opts.agent === 'agy') {
+    if (winNode) {
+      const combinedPrompt = opts.remoteSessionId
+        ? opts.mentions.length > 0
+          ? `${sysPrompt}\n\n---\n\n${opts.prompt}`
+          : opts.prompt
+        : `${sysPrompt}\n\n---\n\nUser Request:\n${opts.prompt}`;
+
+      const mcpJson = JSON.stringify(
+        {
+          mcpServers: {
+            agenthub: {
+              type: 'http',
+              url: mcpUrl,
+              headers: { Authorization: `Bearer ${runToken}` },
+            },
+          },
+        },
+        null,
+        2,
+      );
+
+      // Write prompt / sys / mcp files as UTF-8 (no BOM) into %TEMP%\agenthub-chat\<runId>
+      const bundleB64 = Buffer.from(
+        JSON.stringify({ sys: sysPrompt, prompt: opts.prompt, combined: combinedPrompt, mcp: mcpJson }),
+        'utf8',
+      ).toString('base64');
+
+      const prepPs = `
+$dir = Join-Path $env:TEMP ${psSingleQuote(`agenthub-chat\\${runId}`)}
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$raw = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(${psSingleQuote(bundleB64)}))
+$b = $raw | ConvertFrom-Json
+[System.IO.File]::WriteAllText((Join-Path $dir 'sys.md'), [string]$b.sys, $utf8)
+[System.IO.File]::WriteAllText((Join-Path $dir 'prompt.md'), [string]$b.prompt, $utf8)
+[System.IO.File]::WriteAllText((Join-Path $dir 'combined.md'), [string]$b.combined, $utf8)
+[System.IO.File]::WriteAllText((Join-Path $dir 'mcp.json'), [string]$b.mcp, $utf8)
+${opts.agent === 'agy' ? `try { & agy mcp add --type http --header ${psSingleQuote(`Authorization: Bearer ${runToken}`)} agenthub ${psSingleQuote(mcpUrl)} *> $null } catch {}` : ''}
+`;
+      await conn.exec(encodePowerShell(prepPs), { timeoutMs: 12_000 });
+
+      const winCwdInit = [
+        `$dir = Join-Path $env:TEMP ${psSingleQuote(`agenthub-chat\\${runId}`)}`,
+        `[System.IO.File]::WriteAllText((Join-Path $dir 'pid'), [string]$PID)`,
+        `$reqCwd = ${psSingleQuote(opts.cwd || '~')}`,
+        `if ($reqCwd -eq '~' -or [string]::IsNullOrWhiteSpace($reqCwd)) { $targetCwd = $env:USERPROFILE } elseif ($reqCwd.StartsWith('~/') -or $reqCwd.StartsWith('~\\')) { $targetCwd = Join-Path $env:USERPROFILE $reqCwd.Substring(2) } else { $targetCwd = $reqCwd }`,
+        `if (-not (Test-Path -LiteralPath $targetCwd -PathType Container)) { $targetCwd = $env:USERPROFILE }`,
+        `Set-Location -LiteralPath $targetCwd`,
+      ].join('\n');
+
+      if (opts.agent === 'agy') {
+        const argParts = [`'--output-format=stream-json'`, `'--dangerously-skip-permissions'`];
+        if (model) argParts.push(psSingleQuote(`--model=${model}`));
+        if (opts.remoteSessionId) argParts.push(psSingleQuote(`--resume=${opts.remoteSessionId}`));
+        cmd = encodePowerShell(`
+${winCwdInit}
+$promptText = [System.IO.File]::ReadAllText((Join-Path $dir 'combined.md'), [System.Text.Encoding]::UTF8)
+& agy ${argParts.join(' ')} "-p=$promptText"
+exit $LASTEXITCODE
+`);
+      } else if (opts.agent === 'claude') {
+        const argParts = [
+          `'-p'`,
+          `'--output-format'`, `'stream-json'`,
+          `'--verbose'`,
+          `'--dangerously-skip-permissions'`,
+          `'--mcp-config'`, `(Join-Path $dir 'mcp.json')`,
+          `'--append-system-prompt-file'`, `(Join-Path $dir 'sys.md')`,
+        ];
+        if (model) argParts.push(`'--model'`, psSingleQuote(model));
+        if (opts.remoteSessionId) argParts.push(`'--resume'`, psSingleQuote(opts.remoteSessionId));
+        cmd = encodePowerShell(`
+${winCwdInit}
+$promptText = [System.IO.File]::ReadAllText((Join-Path $dir 'prompt.md'), [System.Text.Encoding]::UTF8)
+& claude ${argParts.join(' ')} $promptText
+exit $LASTEXITCODE
+`);
+      } else if (opts.agent === 'codex') {
+        const mcpUrlCfg = psSingleQuote(`mcp_servers.agenthub.url="${mcpUrl}"`);
+        const mcpHdrCfg = psSingleQuote(`mcp_servers.agenthub.http_headers={Authorization="Bearer ${runToken}"}`);
+        const mcpTimeoutCfg = psSingleQuote('mcp_servers.agenthub.startup_timeout_sec=5');
+        const baseArgs = [
+          `'--json'`,
+          `'--skip-git-repo-check'`,
+          `'--dangerously-bypass-approvals-and-sandbox'`,
+          ...(model ? [`'-m'`, psSingleQuote(model)] : []),
+          `'-c'`, mcpUrlCfg,
+          `'-c'`, mcpHdrCfg,
+          `'-c'`, mcpTimeoutCfg,
+        ];
+        const subCmd = opts.remoteSessionId
+          ? `exec resume ${baseArgs.join(' ')} ${psSingleQuote(opts.remoteSessionId)} '-'`
+          : `exec ${baseArgs.join(' ')} '-'`;
+        cmd = encodePowerShell(`
+${winCwdInit}
+$promptText = [System.IO.File]::ReadAllText((Join-Path $dir 'combined.md'), [System.Text.Encoding]::UTF8)
+$promptText | & codex ${subCmd}
+exit $LASTEXITCODE
+`);
+      } else {
+        const extraArgs: string[] = [];
+        if (model) {
+          const sepIdx = model.indexOf('::');
+          if (sepIdx > 0) {
+            extraArgs.push(`'--provider'`, psSingleQuote(model.slice(0, sepIdx)), `'--model-id'`, psSingleQuote(model.slice(sepIdx + 2)));
+          } else {
+            extraArgs.push(`'--model-id'`, psSingleQuote(model));
+          }
+        }
+        if (opts.remoteSessionId) extraArgs.push(`'--session'`, psSingleQuote(opts.remoteSessionId));
+        cmd = encodePowerShell(`
+${winCwdInit}
+$promptText = [System.IO.File]::ReadAllText((Join-Path $dir 'combined.md'), [System.Text.Encoding]::UTF8)
+& penguin run --workspace $targetCwd --approve allow-all --json ${extraArgs.join(' ')} -m $promptText
+exit $LASTEXITCODE
+`);
+      }
+    } else if (opts.agent === 'agy') {
       const combinedPrompt = opts.remoteSessionId
         ? opts.mentions.length > 0
           ? `${sysPrompt}\n\n---\n\n${opts.prompt}`
@@ -641,14 +771,26 @@ export async function runHeadlessAgent(opts: {
     if (graceTimer) clearTimeout(graceTimer);
     if (opts.signal) opts.signal.removeEventListener('abort', onParentAbort);
     opts.store.revokeRunToken(runToken);
-    if (opts.agent === 'agy') {
-      // Remove ephemeral token from agy mcp config so future idle sessions don't spam 401
+    if (winNode) {
+      if (opts.agent === 'agy') {
+        void conn.exec(encodePowerShell(`try { & agy mcp remove agenthub *> $null } catch {}`), { timeoutMs: 5000 }).catch(() => {});
+      }
       void conn
-        .exec('export PATH="$HOME/.local/bin:$PATH"; agy mcp remove agenthub >/dev/null 2>&1 || true', {
-          timeoutMs: 5000,
-        })
+        .exec(
+          encodePowerShell(`Remove-Item -LiteralPath (Join-Path $env:TEMP ${psSingleQuote(`agenthub-chat\\${runId}`)}) -Recurse -Force -ErrorAction SilentlyContinue`, false),
+          { timeoutMs: 5000 },
+        )
         .catch(() => {});
+    } else {
+      if (opts.agent === 'agy') {
+        // Remove ephemeral token from agy mcp config so future idle sessions don't spam 401
+        void conn
+          .exec('export PATH="$HOME/.local/bin:$PATH"; agy mcp remove agenthub >/dev/null 2>&1 || true', {
+            timeoutMs: 5000,
+          })
+          .catch(() => {});
+      }
+      void conn.exec(`rm -rf ${shellQuote(tmpDir)}`, { timeoutMs: 5000 }).catch(() => {});
     }
-    void conn.exec(`rm -rf ${shellQuote(tmpDir)}`, { timeoutMs: 5000 }).catch(() => {});
   }
 }

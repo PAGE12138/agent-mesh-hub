@@ -90,7 +90,7 @@ agent-mesh-hub/
 - [ ] Optional per-conversation Codex reasoning effort override (`low` / `medium` / `high` / `xhigh`) in the chat toolbar.
 - [ ] Optional `HUB_ADMIN_TOKEN` login gate UI for public-facing deployments.
 - [ ] Export conversation as Markdown / HTML report.
-- [ ] Native Windows worker agent discovery (`where.exe` / PowerShell path fallback in `quick-connect.ts`).
+- [x] Native Windows worker agent discovery, health probe, directory browsing, model discovery, and headless agent execution via UTF-8 PowerShell `-EncodedCommand`.
 
 ---
 
@@ -113,3 +113,12 @@ agent-mesh-hub/
 - **Notes / Next**:
   - Runtime SQLite DB (`data/agenthub.db`), PID files, and logs are gitignored and preserved across upgrades.
   - Any frontend-only tweak only needs `npm run build -w packages/web` (no server restart needed).
+
+### 2026-12-16 | Antigravity (`agy`) | Native Windows Worker Node Support (v0.6.6)
+- **Changes**:
+  - Added `packages/server/src/ssh/windows-ps.ts` (UTF-16LE `-EncodedCommand` PowerShell runner with UTF-8 console encoding, `$ProgressPreference = 'SilentlyContinue'`, and Windows npm/local/scoop/pnpm/bun PATH injection).
+  - Upgraded `quick-connect.ts`, `health-probe.ts`, `routes/api.ts` (`/discover`, `/models`, `/file`, `/ls`), and `chat/agent-runner.ts` to natively support Windows OpenSSH Server nodes without requiring Git Bash or WSL2.
+  - Updated `README.md` with zero-config Windows OpenSSH Server & WSL2 setup guides.
+- **Verification**:
+  - `npm run build -w packages/server` passed cleanly.
+  - Live-verified against Windows 11 OpenSSH node: discovered hostname, 15.8 GB RAM, GPU, `["claude","codex"]`, listed 33 directories under `C:\Users\...`, and fetched live `codex` (6 models) and `claude` (11 models) into SQLite cache.

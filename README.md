@@ -86,24 +86,20 @@ irm https://raw.githubusercontent.com/PAGE12138/agent-mesh-hub/main/scripts/inst
 > 如果 Windows 只是**用浏览器访问**或作为 **Hub 中控机**去连别的 Linux/macOS 服务器，**不需要**配置 SSH Server。
 > 仅当你希望把这台 Windows 当作**被控工作节点**（让 Hub 远程调度它本机的 Agent 干活）时，按下方两种推荐方案任选其一即可：
 
-### 方案一：Windows 原生 OpenSSH Server + Git Bash（推荐用于纯 Windows 原生开发）
+### 方案一：Windows 原生 OpenSSH Server（开箱即用，无需 WSL2 或修改默认 Shell）
 
-无需安装任何第三方守护进程，直接开启 Windows 10/11 系统自带的 OpenSSH Server，并将默认 SSH Shell 设为 Git Bash（以兼容 AgentMesh 的单行 POSIX 探测、目录浏览与进程树终止命令）：
+AgentMesh Hub 内置原生 **PowerShell UTF-8 (`-EncodedCommand`)** 适配层：自动识别 Windows 节点硬件/GPU/内存与已装 Agent（扫描 `PATH`、`%APPDATA%\npm`、`%USERPROFILE%\.local\bin`、`scoop`、`pnpm`、`bun` 等），原生支持 Windows 盘符与目录浏览、模型读取、`agy`/`claude`/`codex`/`penguin` 流式对话与 `taskkill` 进程树终止：
 
-1. **以管理员身份打开 PowerShell**，安装并启动 OpenSSH Server，同时放行 22 端口：
+1. **以管理员身份打开 PowerShell**，启用系统自带 OpenSSH Server 并放行 22 端口：
    ```powershell
    Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
    Start-Service sshd
    Set-Service -Name sshd -StartupType Automatic
    New-NetFirewallRule -Name "OpenSSH-Server-In-TCP" -DisplayName "OpenSSH Server (sshd)" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 -ErrorAction SilentlyContinue
    ```
-2. **将 SSH 默认 Shell 设为 Git Bash**（需已安装 [Git for Windows](https://git-scm.com/download/win)）：
-   ```powershell
-   New-ItemProperty -Path "HKLM:\SOFTWARE\OpenSSH" -Name DefaultShell -Value "C:\Program Files\Git\bin\bash.exe" -PropertyType String -Force
-   Restart-Service sshd
-   ```
-3. **写入 Hub 公钥免密登录**：在 AgentMesh Web 界面点击「连接新设备 → 手动粘贴公钥授权命令 → Windows」，复制到 PowerShell 执行即可。
+2. **写入 Hub 公钥免密登录**：在 AgentMesh Web 界面点击「连接新设备 → 手动粘贴公钥授权命令 → Windows」，复制到 PowerShell 执行即可。
    - **避坑提示**：如果登录账号属于 Windows `Administrators` 管理员组，Windows OpenSSH 会忽略 `~/.ssh/authorized_keys`，必须切换弹窗里的 **「管理员账号模式 (ProgramData)」** 命令（写入 `C:\ProgramData\ssh\administrators_authorized_keys` 并修正 `icacls` 权限）。
+3. 回到 AgentMesh 点击「连接新设备」，输入 `Windows用户名@EasyTier_IP` 即可直接接入。
 
 ### 方案二：WSL2 (Ubuntu) + SSH（最稳定、与所有 CLI Agent 100% 兼容）
 

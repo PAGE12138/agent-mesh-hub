@@ -6,6 +6,7 @@ import { shellQuote } from '../ssh/node-pool.js';
 import { ensureHubPublicKey, quickConnectNode, runDiscoveryOnConn } from '../ssh/quick-connect.js';
 import { fastRemoteReadFile } from '../ssh/agent-comms.js';
 import { probeNode } from '../ssh/health-probe.js';
+import { encodePowerShell, extractMarkedJson, isWindowsNode, psSingleQuote } from '../ssh/windows-ps.js';
 import { runHeadlessAgent } from '../chat/agent-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
 import { config } from '../config.js';
@@ -130,9 +131,18 @@ export function registerApiRoutes(app: FastifyInstance, store: HubStore, pools: 
     if (!node) return reply.code(404).send({ error: 'Node not found' });
     try {
       const info = await runDiscoveryOnConn(pools.get(node));
-      if (info.agents.length > 0) {
-        store.patchNode(id, { agents: info.agents });
+      const nextTags = new Set(node.tags);
+      if (info.os === 'windows') nextTags.add('windows');
+      if (info.os === 'macos') nextTags.add('macos');
+      if (info.hasGpu) nextTags.add('gpu');
+      const patch: { agents?: string[]; tags?: string[]; name?: string } = {
+        tags: Array.from(nextTags),
+      };
+      if (info.agents.length > 0) patch.agents = info.agents;
+      if (info.hostname && (node.name.includes('(0M)') || node.name.includes('@'))) {
+        patch.name = `${info.hostname} (${info.memTotalMb >= 1024 ? `${Math.round(info.memTotalMb / 1024)}G` : `${info.memTotalMb}M`})`;
       }
+      store.patchNode(id, patch);
       const updated = store.updateNodeProbe(id, {
         status: 'online',
         memTotalMb: info.memTotalMb,
@@ -178,6 +188,126 @@ export function registerApiRoutes(app: FastifyInstance, store: HubStore, pools: 
       }
       return { models, live, cached: false, updatedAt: Date.now() };
     };
+
+    if (isWindowsNode(node)) {
+      try {
+        if (agent === 'agy') {
+          const res = await pools.get(node).exec(encodePowerShell(`agy models`), { timeoutMs: 12_000 });
+          const parsed: ModelOption[] = [];
+          for (const line of res.stdout.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith('Fetching')) continue;
+            const parts = trimmed.split('\t');
+            if (parts.length >= 2) parsed.push({ id: parts[0].trim(), label: parts.slice(1).join(' ').trim() });
+            else if (/^[a-z0-9._/-]+$/i.test(trimmed)) parsed.push({ id: trimmed, label: trimmed });
+          }
+          if (parsed.length > 0) return saveAndReturn(parsed, true);
+        } else if (agent === 'codex') {
+          const ps = `
+$cfgPath = Join-Path $env:USERPROFILE '.codex\\config.toml'
+$authPath = Join-Path $env:USERPROFILE '.codex\\auth.json'
+$cfg = if (Test-Path $cfgPath) { Get-Content -Raw -Encoding UTF8 $cfgPath } else { '' }
+$auth = if (Test-Path $authPath) { try { Get-Content -Raw -Encoding UTF8 $authPath | ConvertFrom-Json } catch { $null } } else { $null }
+$cur = if ($cfg -match '(?m)^model\\s*=\\s*"([^"]+)"') { $Matches[1].Trim() } else { '' }
+$baseUrl = if ($cfg -match '(?m)^base_url\\s*=\\s*"([^"]+)"') { $Matches[1].Trim().TrimEnd('/') } else { '' }
+$tok = ''
+if ($auth) {
+  if ($auth.OPENAI_API_KEY) { $tok = [string]$auth.OPENAI_API_KEY }
+  elseif ($auth.tokens -and $auth.tokens.access_token) { $tok = [string]$auth.tokens.access_token }
+}
+$seen = @{}
+$out = New-Object System.Collections.ArrayList
+function Add-M($mid, $lbl) {
+  if (-not $mid -or $seen.ContainsKey($mid)) { return }
+  $seen[$mid] = $true
+  [void]$out.Add(@{ id = $mid; label = $(if ($lbl) { $lbl } else { $mid }) })
+}
+if ($cur) { Add-M $cur "$cur (当前配置)" }
+if ($baseUrl) {
+  try {
+    $u = if ($baseUrl.EndsWith('/v1')) { "$baseUrl/models" } else { "$baseUrl/v1/models" }
+    $hdrs = @{ Accept = 'application/json' }
+    if ($tok) { $hdrs['Authorization'] = "Bearer $tok" }
+    $resp = Invoke-RestMethod -Uri $u -Headers $hdrs -TimeoutSec 4
+    foreach ($item in ($resp.data | ForEach-Object { $_ })) {
+      $mid = [string]$item.id
+      $dn = [string]$item.display_name
+      if ($mid) { Add-M $mid $(if ($dn -and $dn -ne $mid) { $dn } else { $mid }) }
+    }
+  } catch {}
+}
+Write-Output ('AGENTHUB_JSON:' + (ConvertTo-Json -InputObject @($out) -Compress))
+`;
+          const res = await pools.get(node).exec(encodePowerShell(ps), { timeoutMs: 10_000 });
+          const list = extractMarkedJson<ModelOption[]>(res.stdout);
+          if (Array.isArray(list) && list.length > 0) return saveAndReturn(list, true);
+        } else if (agent === 'claude') {
+          const ps = `
+$p = Join-Path $env:USERPROFILE '.claude\\settings.json'
+$s = if (Test-Path $p) { try { Get-Content -Raw -Encoding UTF8 $p | ConvertFrom-Json } catch { $null } } else { $null }
+$seen = @{}
+$out = New-Object System.Collections.ArrayList
+function Add-M($mid, $lbl) {
+  if (-not $mid -or $seen.ContainsKey($mid)) { return }
+  $seen[$mid] = $true
+  [void]$out.Add(@{ id = $mid; label = $(if ($lbl) { $lbl } else { $mid }) })
+}
+if ($s -and $s.env) {
+  foreach ($pair in @(@('ANTHROPIC_MODEL','当前默认'),@('ANTHROPIC_DEFAULT_SONNET_MODEL','Sonnet 默认'),@('ANTHROPIC_DEFAULT_OPUS_MODEL','Opus 默认'),@('ANTHROPIC_DEFAULT_HAIKU_MODEL','Haiku 默认'))) {
+    $val = $s.env.($pair[0])
+    if ($val) { Add-M ([string]$val) "$val ($($pair[1]))" }
+  }
+}
+if ($s -and $s.modelSettings) {
+  foreach ($prop in $s.modelSettings.PSObject.Properties) {
+    Add-M $prop.Name "$($prop.Name) (已配置)"
+  }
+}
+$baseUrl = if ($s -and $s.env -and $s.env.ANTHROPIC_BASE_URL) { ([string]$s.env.ANTHROPIC_BASE_URL).Trim().TrimEnd('/') } else { '' }
+$tok = if ($s -and $s.env -and $s.env.ANTHROPIC_AUTH_TOKEN) { [string]$s.env.ANTHROPIC_AUTH_TOKEN } elseif ($s -and $s.env -and $s.env.ANTHROPIC_API_KEY) { [string]$s.env.ANTHROPIC_API_KEY } else { '' }
+if ($baseUrl) {
+  try {
+    $u = if ($baseUrl.EndsWith('/v1')) { "$baseUrl/models" } else { "$baseUrl/v1/models" }
+    $hdrs = @{ Accept = 'application/json' }
+    if ($tok) { $hdrs['Authorization'] = "Bearer $tok"; $hdrs['x-api-key'] = $tok }
+    $resp = Invoke-RestMethod -Uri $u -Headers $hdrs -TimeoutSec 4
+    foreach ($item in ($resp.data | ForEach-Object { $_ })) {
+      $mid = [string]$item.id
+      $dn = [string]($item.display_name)
+      if ($mid) { Add-M $mid $(if ($dn -and $dn -ne $mid) { "$dn · $mid" } else { $mid }) }
+    }
+  } catch {}
+}
+Write-Output ('AGENTHUB_JSON:' + (ConvertTo-Json -InputObject @($out) -Compress))
+`;
+          const res = await pools.get(node).exec(encodePowerShell(ps), { timeoutMs: 10_000 });
+          const list = extractMarkedJson<ModelOption[]>(res.stdout);
+          if (Array.isArray(list) && list.length > 0) return saveAndReturn(list, true);
+        } else if (agent === 'penguin') {
+          const res = await pools.get(node).exec(encodePowerShell(`penguin config model list`), { timeoutMs: 10_000 });
+          const configured: ModelOption[] = [];
+          const seen = new Set<string>();
+          let inModels = false;
+          for (const rawLine of res.stdout.split(/\r?\n/)) {
+            if (rawLine.trim() === 'Models:') { inModels = true; continue; }
+            if (!inModels || !rawLine.trim()) continue;
+            const isDefault = rawLine.trimStart().startsWith('*');
+            const cols = rawLine.replace(/^\s*\*?\s*/, '').split(/\s+/);
+            if (cols.length < 2) continue;
+            const compositeId = `${cols[0]}::${cols[1]}`;
+            if (seen.has(compositeId) || rawLine.includes('api_key=-')) continue;
+            seen.add(compositeId);
+            const opt = { id: compositeId, label: `${cols[1]} (${cols[0]}${isDefault ? ' · 默认' : ''})` };
+            if (isDefault) configured.unshift(opt);
+            else configured.push(opt);
+          }
+          if (configured.length > 0) return saveAndReturn(configured, true);
+        }
+      } catch {
+        // Fallback to presets
+      }
+      return { models: PRESET_MODELS[agent] || [], live: false, cached: false };
+    }
 
     const envInit =
       'export PATH="$HOME/.local/bin:$HOME/.local/node/bin:$HOME/.npm-global/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"; ' +
@@ -387,6 +517,19 @@ export function registerApiRoutes(app: FastifyInstance, store: HubStore, pools: 
     const filePath = String(q.path || '').trim();
     if (!filePath) return reply.code(400).send({ error: 'path is required' });
     try {
+      if (isWindowsNode(node)) {
+        const ps = `
+$p = ${psSingleQuote(filePath)}
+if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "File not found: $p" }
+$raw = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
+if ($raw.Length -gt 512000) { $raw = $raw.Substring(0, 512000) }
+Write-Output ('AGENTHUB_JSON:' + (@{ content = $raw } | ConvertTo-Json -Compress))
+`;
+        const res = await pools.get(node).exec(encodePowerShell(ps), { timeoutMs: 10_000 });
+        const parsed = extractMarkedJson<{ content: string }>(res.stdout);
+        if (!parsed) throw new Error(res.stderr || 'Failed to read remote file');
+        return { path: filePath, content: parsed.content };
+      }
       const content = await fastRemoteReadFile(pools.get(node), filePath, 512_000);
       return { path: filePath, content };
     } catch (err) {
@@ -402,6 +545,34 @@ export function registerApiRoutes(app: FastifyInstance, store: HubStore, pools: 
     if (!node) return reply.code(404).send({ error: 'Node not found' });
 
     const reqPath = (q.path || '~').trim() || '~';
+    if (isWindowsNode(node)) {
+      const ps = `
+$req = ${psSingleQuote(reqPath)}
+if ($req -eq 'DRIVES') {
+  $drives = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root } | ForEach-Object { @{ name = $_.Root; path = $_.Root; isDir = $true } }
+  Write-Output ('AGENTHUB_JSON:' + (@{ current = 'DRIVES'; parent = 'DRIVES'; entries = @($drives) } | ConvertTo-Json -Compress -Depth 4))
+  exit 0
+}
+if ($req -eq '~' -or [string]::IsNullOrWhiteSpace($req)) { $target = $env:USERPROFILE }
+elseif ($req.StartsWith('~/') -or $req.StartsWith('~\\')) { $target = Join-Path $env:USERPROFILE $req.Substring(2) }
+else { $target = $req }
+if (-not (Test-Path -LiteralPath $target -PathType Container)) { $target = $env:USERPROFILE }
+$real = (Get-Item -LiteralPath $target).FullName
+$parentObj = Split-Path -Parent $real
+$parent = if ($parentObj) { $parentObj } else { 'DRIVES' }
+$entries = Get-ChildItem -LiteralPath $real -Directory -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('.') } | Sort-Object Name | Select-Object -First 120 | ForEach-Object { @{ name = $_.Name; path = $_.FullName; isDir = $true } }
+Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries = @($entries) } | ConvertTo-Json -Compress -Depth 4))
+`;
+      try {
+        const res = await pools.get(node).exec(encodePowerShell(ps), { timeoutMs: 10_000 });
+        const parsed = extractMarkedJson<{ current: string; parent: string; entries: RemoteDirEntry[] }>(res.stdout);
+        if (!parsed) throw new Error(res.stderr || 'Directory listing failed');
+        return parsed;
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+
     const targetExpr =
       reqPath === '~'
         ? '"$HOME"'

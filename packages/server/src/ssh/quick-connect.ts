@@ -7,6 +7,7 @@ import type { HubStore } from '../db/store.js';
 import type { SshNodeConnection, SshPoolManager } from './node-pool.js';
 import { hubEvents } from '../events.js';
 import { config } from '../config.js';
+import { extractMarkedJson, WINDOWS_DISCOVERY_CMD } from './windows-ps.js';
 
 export function ensureHubPublicKey(): { keyPath: string; pubKey: string } {
   const sshDir = path.join(os.homedir(), '.ssh');
@@ -109,18 +110,23 @@ function authorizeKeyWithPassword(opts: {
   });
 }
 
-// Fast single-roundtrip discovery covering login PATHs, nvm, ~/.local/bin, homebrew, etc.
+// Fast single-roundtrip POSIX discovery covering Linux, macOS, WSL2, and Git Bash.
 export const DISCOVERY_SCRIPT = `
 [ -f "$HOME/.profile" ] && . "$HOME/.profile" 2>/dev/null || true
 export PATH="$HOME/.local/bin:$HOME/.local/node/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:$HOME/.cargo/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:$PATH"
-for d in "$HOME"/.nvm/versions/node/*/bin; do
+for d in "$HOME"/.nvm/versions/node/*/bin /home/*/.local/bin "$APPDATA/npm" "$USERPROFILE/.local/bin" "$USERPROFILE/scoop/shims" "/c/Program Files/nodejs"; do
   [ -d "$d" ] && export PATH="$d:$PATH"
 done
-HOST_NAME=$(hostname -s 2>/dev/null || hostname)
-MEM_TOTAL=$(awk '/MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
-MEM_AVAIL=$(awk '/MemAvailable:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
+HOST_NAME=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo host)
+MEM_TOTAL=$(awk '/MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null)
+[ -z "$MEM_TOTAL" ] && command -v sysctl >/dev/null 2>&1 && MEM_TOTAL=$(sysctl -n hw.memsize 2>/dev/null | awk '{print int($1/1048576)}')
+MEM_AVAIL=$(awk '/MemAvailable:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null)
+[ -z "$MEM_AVAIL" ] && MEM_AVAIL=$(awk '/MemFree:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null)
+MEM_TOTAL=\${MEM_TOTAL:-0}
+MEM_AVAIL=\${MEM_AVAIL:-$MEM_TOTAL}
 LOAD=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || echo "0 0 0")
-CORES=$(nproc 2>/dev/null || echo 1)
+CORES=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
+CORES=\${CORES:-1}
 HAS_TMUX=0
 command -v tmux >/dev/null 2>&1 && HAS_TMUX=1
 HAS_GPU=0
@@ -129,27 +135,33 @@ if command -v nvidia-smi >/dev/null 2>&1; then
 fi
 AGENTS=""
 for a in agy claude codex penguin; do
-  if command -v "$a" >/dev/null 2>&1; then
+  if command -v "$a" >/dev/null 2>&1 || command -v "$a.cmd" >/dev/null 2>&1 || command -v "$a.exe" >/dev/null 2>&1; then
     AGENTS="\${AGENTS}\${AGENTS:+,}\$a"
   fi
 done
-printf '{"hostname":"%s","memTotalMb":%s,"memAvailMb":%s,"load":"%s","cores":%s,"hasTmux":%s,"hasGpu":%s,"agents":"%s"}\n' \
-  "$HOST_NAME" "$MEM_TOTAL" "$MEM_AVAIL" "$LOAD" "$CORES" "$HAS_TMUX" "$HAS_GPU" "$AGENTS"
+OS_KIND="linux"
+UNAME_S=$(uname -s 2>/dev/null || echo "")
+case "$UNAME_S" in
+  Darwin*) OS_KIND="macos" ;;
+  MINGW*|MSYS*|CYGWIN*) OS_KIND="windows" ;;
+esac
+printf 'AGENTHUB_JSON:{"hostname":"%s","memTotalMb":%s,"memAvailMb":%s,"load":"%s","cores":%s,"hasTmux":%s,"hasGpu":%s,"agents":"%s","os":"%s"}\n' \
+  "$HOST_NAME" "$MEM_TOTAL" "$MEM_AVAIL" "$LOAD" "$CORES" "$HAS_TMUX" "$HAS_GPU" "$AGENTS" "$OS_KIND"
 `;
 
-export async function runDiscoveryOnConn(conn: SshNodeConnection) {
-  const res = await conn.exec(DISCOVERY_SCRIPT, { timeoutMs: 12_000 });
-  const line = res.stdout.trim().split('\n').pop() || '{}';
-  const info = JSON.parse(line) as {
-    hostname?: string;
-    memTotalMb?: number;
-    memAvailMb?: number;
-    load?: string;
-    cores?: number;
-    hasTmux?: number;
-    hasGpu?: number;
-    agents?: string;
-  };
+interface RawDiscoveryPayload {
+  hostname?: string;
+  memTotalMb?: number;
+  memAvailMb?: number;
+  load?: string;
+  cores?: number;
+  hasTmux?: number;
+  hasGpu?: number;
+  agents?: string;
+  os?: string;
+}
+
+function normalizeDiscovery(info: RawDiscoveryPayload) {
   const detectedAgents = (info.agents || '')
     .split(',')
     .map((s) => s.trim())
@@ -162,8 +174,29 @@ export async function runDiscoveryOnConn(conn: SshNodeConnection) {
     cores: Number(info.cores || 1),
     hasTmux: Boolean(info.hasTmux),
     hasGpu: Boolean(info.hasGpu),
+    os: (info.os || 'linux') as 'linux' | 'macos' | 'windows',
     agents: detectedAgents,
   };
+}
+
+export async function runDiscoveryOnConn(conn: SshNodeConnection) {
+  // 1. Try fast POSIX discovery (Linux / macOS / WSL2 / Git Bash)
+  try {
+    const res = await conn.exec(DISCOVERY_SCRIPT, { timeoutMs: 12_000 });
+    const parsed = extractMarkedJson<RawDiscoveryPayload>(res.stdout);
+    if (parsed) return normalizeDiscovery(parsed);
+  } catch {
+    // Fall through to native Windows PowerShell discovery
+  }
+
+  // 2. Fallback to native Windows PowerShell (-EncodedCommand, UTF-8 safe)
+  const winRes = await conn.exec(WINDOWS_DISCOVERY_CMD, { timeoutMs: 14_000 });
+  const winParsed = extractMarkedJson<RawDiscoveryPayload>(winRes.stdout);
+  if (winParsed) return normalizeDiscovery({ ...winParsed, os: 'windows' });
+
+  throw new Error(
+    `远端节点探测返回非预期格式 (exit=${winRes.code}): ${(winRes.stderr || winRes.stdout).slice(0, 200)}`,
+  );
 }
 
 export async function quickConnectNode(
@@ -240,6 +273,8 @@ export async function quickConnectNode(
     autoTags.add('high-mem');
   }
   if (info.hasGpu) autoTags.add('gpu');
+  if (info.os === 'windows') autoTags.add('windows');
+  if (info.os === 'macos') autoTags.add('macos');
   if (host === '127.0.0.1' || host === config.publicHost) autoTags.add('hub');
 
   const displayName =
