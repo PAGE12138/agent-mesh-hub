@@ -396,10 +396,16 @@ export class HubStore {
     const switchingNode = Boolean(patch.nodeId && patch.nodeId !== existing.nodeId);
     const switchingTarget =
       switchingNode || (patch.agent && patch.agent !== existing.agent);
+    const nextAgent = patch.agent ?? existing.agent;
+    // penguin locks workspace & model onto its session; reset remote_session_id when model or cwd changes
+    const penguinReset =
+      nextAgent === 'penguin' &&
+      ((patch.model !== undefined && patch.model !== existing.model) ||
+        (patch.cwd !== undefined && patch.cwd !== existing.cwd));
     const nextSessionId =
       patch.remoteSessionId !== undefined
         ? patch.remoteSessionId
-        : switchingTarget
+        : switchingTarget || penguinReset
           ? null
           : existing.remoteSessionId;
     const nextModel =

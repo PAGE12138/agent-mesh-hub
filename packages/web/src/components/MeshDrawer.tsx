@@ -376,9 +376,9 @@ export function MeshDrawer() {
                                   <div key={st.id} className="space-y-0.5">
                                     <div className="flex items-center justify-between gap-2">
                                       <div className="flex min-w-0 items-center gap-1.5">
-                                        {st.status === 'running' ? (
+                                        {selected.status === 'running' && st.status === 'running' ? (
                                           <Loader2 className="h-3 w-3 shrink-0 animate-spin text-sky-400" />
-                                        ) : st.status === 'error' ? (
+                                        ) : st.status === 'error' || (selected.status === 'error' && st.status === 'running') ? (
                                           <XCircle className="h-3 w-3 shrink-0 text-red-400" />
                                         ) : (
                                           <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />

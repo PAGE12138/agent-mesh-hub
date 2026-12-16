@@ -321,20 +321,30 @@ $promptText | & codex ${subCmd}
 exit $LASTEXITCODE
 `);
       } else {
-        const extraArgs: string[] = [];
-        if (model) {
-          const sepIdx = model.indexOf('::');
-          if (sepIdx > 0) {
-            extraArgs.push(`'--provider'`, psSingleQuote(model.slice(0, sepIdx)), `'--model-id'`, psSingleQuote(model.slice(sepIdx + 2)));
-          } else {
-            extraArgs.push(`'--model-id'`, psSingleQuote(model));
-          }
-        }
-        if (opts.remoteSessionId) extraArgs.push(`'--session'`, psSingleQuote(opts.remoteSessionId));
+        // penguin forbids combining --session with --workspace / --model-id / --provider
+        const penguinArgs = opts.remoteSessionId
+          ? [`'--approve'`, `'allow-all'`, `'--json'`, `'--session'`, psSingleQuote(opts.remoteSessionId)]
+          : [
+              `'--workspace'`,
+              `$targetCwd`,
+              `'--approve'`,
+              `'allow-all'`,
+              `'--json'`,
+              ...(model
+                ? model.indexOf('::') > 0
+                  ? [
+                      `'--provider'`,
+                      psSingleQuote(model.slice(0, model.indexOf('::'))),
+                      `'--model-id'`,
+                      psSingleQuote(model.slice(model.indexOf('::') + 2)),
+                    ]
+                  : [`'--model-id'`, psSingleQuote(model)]
+                : []),
+            ];
         cmd = encodePowerShell(`
 ${winCwdInit}
 $promptText = [System.IO.File]::ReadAllText((Join-Path $dir 'combined.md'), [System.Text.Encoding]::UTF8)
-& penguin run --workspace $targetCwd --approve allow-all --json ${extraArgs.join(' ')} -m $promptText
+& penguin run ${penguinArgs.join(' ')} -m $promptText
 exit $LASTEXITCODE
 `);
       }
@@ -431,17 +441,21 @@ exit $LASTEXITCODE
         stdin: combinedPrompt,
         timeoutMs: 8000,
       });
-      const sessFlag = opts.remoteSessionId ? `--session ${shellQuote(opts.remoteSessionId)}` : '';
-      let penguinModelFlags = '';
-      if (model) {
-        const sepIdx = model.indexOf('::');
-        if (sepIdx > 0) {
-          const provider = model.slice(0, sepIdx);
-          const modelId = model.slice(sepIdx + 2);
-          penguinModelFlags = `--provider ${shellQuote(provider)} --model-id ${shellQuote(modelId)}`;
-        } else {
-          penguinModelFlags = `--model-id ${shellQuote(model)}`;
+      // penguin forbids combining --session with --workspace / --model-id / --provider
+      let penguinRunFlags = '';
+      if (opts.remoteSessionId) {
+        penguinRunFlags = `--approve allow-all --json --session ${shellQuote(opts.remoteSessionId)}`;
+      } else {
+        let modelFlags = '';
+        if (model) {
+          const sepIdx = model.indexOf('::');
+          if (sepIdx > 0) {
+            modelFlags = `--provider ${shellQuote(model.slice(0, sepIdx))} --model-id ${shellQuote(model.slice(sepIdx + 2))}`;
+          } else {
+            modelFlags = `--model-id ${shellQuote(model)}`;
+          }
         }
+        penguinRunFlags = `--workspace "$TARGET_CWD" --approve allow-all --json ${modelFlags}`.trim();
       }
       // Prefer the machine's own local penguin server (auto-reads ~/.penguin/data/api-token);
       // if SSH user (e.g. root) lacks ~/.penguin/data/api-token, fall back to a readable /home/*/.penguin/data/api-token.
@@ -450,7 +464,11 @@ exit $LASTEXITCODE
         'for tf in /home/*/.penguin/data/api-token; do ' +
         'if [ -r "$tf" ]; then export PENGUIN_API_TOKEN="$(cat "$tf")"; export PENGUIN_API_URL="http://127.0.0.1:7364"; break; fi; ' +
         'done; fi; ';
-      cmd = `${pidWrap}${envInit}${penguinTokenInit}${cdSafe} && exec env ${memPrefix}penguin run --workspace "$TARGET_CWD" --approve allow-all --json ${penguinModelFlags} ${sessFlag} -m "$(cat ${shellQuote(`${tmpDir}/penguin-prompt.md`)})" < /dev/null`;
+      cmd = `${pidWrap}${envInit}${penguinTokenInit}${cdSafe} && exec env ${memPrefix}penguin run ${penguinRunFlags} -m "$(cat ${shellQuote(`${tmpDir}/penguin-prompt.md`)})" < /dev/null`;
+    }
+
+    if (internalAbort.signal.aborted || opts.signal?.aborted) {
+      return { content, steps, sessionId, durationMs: Date.now() - startedAt, error: '已手动停止运行' };
     }
 
     const toolStepMap = new Map<string, number>();

@@ -326,9 +326,9 @@ function AssistantMessageBlock({
               >
                 {msg.steps.map((st) => (
                   <div key={st.id} className="flex items-start gap-2 text-xs">
-                    {st.status === 'running' ? (
+                    {msg.status === 'streaming' && st.status === 'running' ? (
                       <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-sky-400" />
-                    ) : st.status === 'error' ? (
+                    ) : st.status === 'error' || (msg.status === 'error' && st.status === 'running') ? (
                       <XCircle className="mt-0.5 h-3 w-3 shrink-0 text-red-400" />
                     ) : (
                       <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-zinc-500" />
@@ -775,6 +775,21 @@ export function ChatPage({ onOpenConnect }: { onOpenConnect: () => void }) {
 
   const handleAbort = async () => {
     if (!activeConv) return;
+    // Optimistically stop spinner immediately before server roundtrip returns
+    const curMsgs = messagesByChat[activeConv.id] || [];
+    setMessagesLocal(
+      activeConv.id,
+      curMsgs.map((m) =>
+        m.status === 'streaming'
+          ? {
+              ...m,
+              status: 'error',
+              error: m.content ? null : '已手动停止运行',
+              steps: m.steps.map((st) => (st.status === 'running' ? { ...st, status: 'error' } : st)),
+            }
+          : m,
+      ),
+    );
     try {
       await api.abortChat(activeConv.id);
       const { messages: fresh } = await api.getChatMessages(activeConv.id);
