@@ -21,8 +21,9 @@ export interface HeadlessRunResult {
 
 function cleanStderr(raw: string): string {
   return raw
+    .replace(/#< CLIXML[\s\S]*?<\/Objs>/g, '')
     .split('\n')
-    .filter((l) => !l.startsWith('[gpu-queue]'))
+    .filter((l) => !l.startsWith('[gpu-queue]') && !l.startsWith('** WARNING:'))
     .join('\n')
     .trim();
 }
@@ -232,17 +233,19 @@ if (Test-Path $pf) {
         2,
       );
 
-      // Write prompt / sys / mcp files as UTF-8 (no BOM) into %TEMP%\agenthub-chat\<runId>
-      const bundleB64 = Buffer.from(
-        JSON.stringify({ sys: sysPrompt, prompt: opts.prompt, combined: combinedPrompt, mcp: mcpJson }),
-        'utf8',
-      ).toString('base64');
+      // Stream JSON bundle via stdin (avoids Windows cmd.exe 8191-char command line limit!)
+      const bundleJson = JSON.stringify({
+        sys: sysPrompt,
+        prompt: opts.prompt,
+        combined: combinedPrompt,
+        mcp: mcpJson,
+      });
 
       const prepPs = `
 $dir = Join-Path $env:TEMP ${psSingleQuote(`agenthub-chat\\${runId}`)}
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $utf8 = New-Object System.Text.UTF8Encoding($false)
-$raw = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(${psSingleQuote(bundleB64)}))
+$raw = [Console]::In.ReadToEnd()
 $b = $raw | ConvertFrom-Json
 [System.IO.File]::WriteAllText((Join-Path $dir 'sys.md'), [string]$b.sys, $utf8)
 [System.IO.File]::WriteAllText((Join-Path $dir 'prompt.md'), [string]$b.prompt, $utf8)
@@ -250,10 +253,14 @@ $b = $raw | ConvertFrom-Json
 [System.IO.File]::WriteAllText((Join-Path $dir 'mcp.json'), [string]$b.mcp, $utf8)
 ${opts.agent === 'agy' ? `try { & agy mcp add --type http --header ${psSingleQuote(`Authorization: Bearer ${runToken}`)} agenthub ${psSingleQuote(mcpUrl)} *> $null } catch {}` : ''}
 `;
-      await conn.exec(encodePowerShell(prepPs), { timeoutMs: 12_000 });
+      const prepRes = await conn.exec(encodePowerShell(prepPs), { stdin: bundleJson, timeoutMs: 12_000 });
+      if (prepRes.code !== 0) {
+        throw new Error(`Windows 临时任务准备失败 (exit ${prepRes.code}): ${cleanStderr(prepRes.stderr).slice(0, 300)}`);
+      }
 
       const winCwdInit = [
         `$dir = Join-Path $env:TEMP ${psSingleQuote(`agenthub-chat\\${runId}`)}`,
+        `New-Item -ItemType Directory -Force -Path $dir | Out-Null`,
         `[System.IO.File]::WriteAllText((Join-Path $dir 'pid'), [string]$PID)`,
         `$reqCwd = ${psSingleQuote(opts.cwd || '~')}`,
         `if ($reqCwd -eq '~' -or [string]::IsNullOrWhiteSpace($reqCwd)) { $targetCwd = $env:USERPROFILE } elseif ($reqCwd.StartsWith('~/') -or $reqCwd.StartsWith('~\\')) { $targetCwd = Join-Path $env:USERPROFILE $reqCwd.Substring(2) } else { $targetCwd = $reqCwd }`,
@@ -289,8 +296,10 @@ $promptText = [System.IO.File]::ReadAllText((Join-Path $dir 'prompt.md'), [Syste
 exit $LASTEXITCODE
 `);
       } else if (opts.agent === 'codex') {
-        const mcpUrlCfg = psSingleQuote(`mcp_servers.agenthub.url="${mcpUrl}"`);
-        const mcpHdrCfg = psSingleQuote(`mcp_servers.agenthub.http_headers={Authorization="Bearer ${runToken}"}`);
+        // PowerShell 5.1 strips bare inner quotes when passing args to external executables;
+        // use backslash-escaped \" and env_http_headers so TOML parses cleanly as a map.
+        const mcpUrlCfg = psSingleQuote(`mcp_servers.agenthub.url=\\"${mcpUrl}\\"`);
+        const mcpHdrCfg = psSingleQuote(`mcp_servers.agenthub.env_http_headers.Authorization=\\"AGENTHUB_AUTH\\"`);
         const mcpTimeoutCfg = psSingleQuote('mcp_servers.agenthub.startup_timeout_sec=5');
         const baseArgs = [
           `'--json'`,
@@ -306,6 +315,7 @@ exit $LASTEXITCODE
           : `exec ${baseArgs.join(' ')} '-'`;
         cmd = encodePowerShell(`
 ${winCwdInit}
+$env:AGENTHUB_AUTH = ${psSingleQuote(`Bearer ${runToken}`)}
 $promptText = [System.IO.File]::ReadAllText((Join-Path $dir 'combined.md'), [System.Text.Encoding]::UTF8)
 $promptText | & codex ${subCmd}
 exit $LASTEXITCODE
