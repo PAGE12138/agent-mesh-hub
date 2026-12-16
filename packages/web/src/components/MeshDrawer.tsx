@@ -4,7 +4,6 @@ import {
   ArrowRight,
   CheckCircle2,
   Loader2,
-  MessageSquare,
   Network,
   PanelRightClose,
   Square,
@@ -27,12 +26,9 @@ export function MeshDrawer() {
     meshDrawerOpen,
     setMeshDrawerOpen,
     upsertDelegationLocal,
-    setActiveChatId,
-    setTab,
     showToast,
   } = useAppStore();
 
-  const [scope, setScope] = useState<'chat' | 'all'>('chat');
   const [stoppingIds, setStoppingIds] = useState<Record<string, boolean>>({});
   const [previewArtifact, setPreviewArtifact] = useState<PreviewArtifact | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -42,24 +38,23 @@ export function MeshDrawer() {
     [delegations, activeChatId],
   );
 
-  // Automatically fall back to 'all' if current chat has none when drawer is opened
-  const visibleDelegations = scope === 'chat' && chatDelegations.length > 0 ? chatDelegations : delegations;
-  const effectiveScope = scope === 'chat' && chatDelegations.length > 0 ? 'chat' : 'all';
+  // Strictly scoped to the active conversation
+  const visibleDelegations = chatDelegations;
+  const shouldShow = meshDrawerOpen && visibleDelegations.length > 0;
 
   const selected =
     visibleDelegations.find((d) => d.id === selectedDelegationId) ||
-    delegations.find((d) => d.id === selectedDelegationId) ||
     visibleDelegations[0] ||
     null;
 
   const runningCount = visibleDelegations.filter((d) => d.status === 'running').length;
 
   useEffect(() => {
-    if (!meshDrawerOpen || runningCount === 0) return;
+    if (!shouldShow || runningCount === 0) return;
     setNowMs(Date.now());
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [meshDrawerOpen, runningCount]);
+  }, [shouldShow, runningCount]);
 
   const handleStop = async (id: string) => {
     setStoppingIds((s) => ({ ...s, [id]: true }));
@@ -138,7 +133,7 @@ export function MeshDrawer() {
   return (
     <>
       <AnimatePresence initial={false}>
-        {meshDrawerOpen && (
+        {shouldShow && (
           <motion.aside
             initial={{ width: 0, opacity: 0 }}
             animate={{ width: 420, opacity: 1 }}
@@ -160,28 +155,6 @@ export function MeshDrawer() {
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  {chatDelegations.length > 0 && delegations.length > chatDelegations.length && (
-                    <div className="inline-flex rounded-lg border border-white/[0.08] bg-black/30 p-0.5 text-[10.5px]">
-                      <button
-                        type="button"
-                        onClick={() => setScope('chat')}
-                        className={`rounded-md px-2 py-0.5 cursor-pointer ${
-                          effectiveScope === 'chat' ? 'bg-white/[0.1] text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
-                        }`}
-                      >
-                        当前
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setScope('all')}
-                        className={`rounded-md px-2 py-0.5 cursor-pointer ${
-                          effectiveScope === 'all' ? 'bg-white/[0.1] text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
-                        }`}
-                      >
-                        全部 ({delegations.length})
-                      </button>
-                    </div>
-                  )}
                   <button
                     type="button"
                     onClick={(e) => {
@@ -374,19 +347,6 @@ export function MeshDrawer() {
                               >
                                 <Square className="h-2.5 w-2.5 fill-current" />
                                 {stoppingIds[selected.id] ? '停止中...' : '停止任务'}
-                              </Button>
-                            )}
-                            {selected.conversationId !== activeChatId && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => {
-                                  setTab('chat');
-                                  void setActiveChatId(selected.conversationId);
-                                }}
-                                className="h-6 px-2 text-[11px]"
-                              >
-                                <MessageSquare className="h-3 w-3" /> 对应对话
                               </Button>
                             )}
                           </div>

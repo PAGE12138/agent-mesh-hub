@@ -466,35 +466,8 @@ export function App() {
           </div>
         </div>
 
-        {/* Bottom Live EasyTier Nodes Tray */}
-        <div className="mt-3 space-y-2 border-t border-white/[0.06] pt-3">
-          <div className="flex items-center justify-between px-1 text-[10.5px] text-zinc-500">
-            <span>EasyTier 在线设备</span>
-            <span className="font-mono-code tabular-nums">
-              {nodes.filter((n) => n.status === 'online').length}/{nodes.length}
-            </span>
-          </div>
-          <div className="max-h-28 space-y-1 overflow-y-auto">
-            {nodes.map((n) => (
-              <div
-                key={n.id}
-                onClick={() => setTab('fleet')}
-                className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1 text-[11.5px] text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-200"
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      n.status === 'online' ? 'bg-emerald-400' : 'bg-zinc-600'
-                    }`}
-                  />
-                  <span className="truncate">{n.name}</span>
-                </div>
-                <span className="font-mono-code text-[10px] text-zinc-500">
-                  {n.memAvailMb != null ? `${n.memAvailMb}M` : '--'}
-                </span>
-              </div>
-            ))}
-          </div>
+        {/* Bottom Quick Connect Action */}
+        <div className="mt-3 border-t border-white/[0.06] pt-3">
           <Button variant="secondary" size="sm" className="w-full" onClick={() => setConnectOpen(true)}>
             <PlugZap className="h-3.5 w-3.5 text-sky-400" /> 连接新设备
           </Button>

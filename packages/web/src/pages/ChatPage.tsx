@@ -818,8 +818,8 @@ export function ChatPage({ onOpenConnect }: { onOpenConnect: () => void }) {
   ];
 
   const chatDelegations = activeChatId ? delegations.filter((d) => d.conversationId === activeChatId) : [];
-  const runningDelegations = delegations.filter((d) => d.status === 'running').length;
-  const hasAnyDelegation = chatDelegations.length > 0 || delegations.length > 0;
+  const runningChatDelegations = chatDelegations.filter((d) => d.status === 'running').length;
+  const hasChatDelegation = chatDelegations.length > 0;
 
   return (
     <div className="flex h-full flex-col">
@@ -852,7 +852,7 @@ export function ChatPage({ onOpenConnect }: { onOpenConnect: () => void }) {
           />
         </div>
 
-        {hasAnyDelegation && (
+        {hasChatDelegation && (
           <button
             type="button"
             onClick={(e) => {
@@ -865,16 +865,16 @@ export function ChatPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                 : 'border-white/[0.08] bg-white/[0.025] text-zinc-300 hover:border-white/[0.16] hover:bg-white/[0.05]'
             }`}
           >
-            <Network className={`h-3.5 w-3.5 ${runningDelegations > 0 ? 'text-sky-400' : 'text-zinc-400'}`} />
+            <Network className={`h-3.5 w-3.5 ${runningChatDelegations > 0 ? 'text-sky-400' : 'text-zinc-400'}`} />
             <span>协同脉络</span>
-            {runningDelegations > 0 ? (
+            {runningChatDelegations > 0 ? (
               <span className="inline-flex items-center gap-1 font-mono-code text-[11px] text-sky-300">
                 <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-pulse" />
-                {runningDelegations}
+                {runningChatDelegations}
               </span>
-            ) : chatDelegations.length > 0 ? (
+            ) : (
               <span className="font-mono-code text-[11px] text-zinc-500">{chatDelegations.length}</span>
-            ) : null}
+            )}
             {meshDrawerOpen ? (
               <PanelRightClose className="h-3.5 w-3.5 text-zinc-400" />
             ) : (
