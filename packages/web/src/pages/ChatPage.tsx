@@ -318,15 +318,7 @@ function AssistantMessageBlock({
       />
 
       {relatedDelegations.length > 0 && (
-        {relatedApprovals.length > 0 && (
-        <div className="ml-8 space-y-2">
-          {relatedApprovals.map((a) => (
-            <ApprovalCard key={a.id} approval={a} nodes={nodes} />
-          ))}
-        </div>
-      )}
-
-      <div className="ml-8">
+        <div className="ml-8">
           {relatedDelegations.map((d) => (
             <InlineDelegationCard
               key={d.id}
