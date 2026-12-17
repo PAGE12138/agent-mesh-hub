@@ -8,7 +8,6 @@ import {
   History,
   MessageSquare,
   Moon,
-  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -25,6 +24,7 @@ import { AmbientField3D } from './components/AmbientField3D';
 import { MeshDrawer } from './components/MeshDrawer';
 import { QuickConnectModal } from './components/QuickConnectModal';
 import { RemoteHistoryModal } from './components/RemoteHistoryModal';
+import { SheepLogo } from './components/SheepLogo';
 import { WorkspaceModal } from './components/WorkspaceModal';
 import { Button, ToastBanner } from './components/ui/primitives';
 import { ChatPage } from './pages/ChatPage';
@@ -311,9 +311,9 @@ export function App() {
             <div className="mb-3.5 flex items-center justify-between px-1.5">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.05]">
-                  <Network className="h-3.5 w-3.5 text-zinc-100" />
+                  <SheepLogo className="h-[18px] w-[18px] text-zinc-100" />
                 </div>
-                <span className="text-[14.5px] font-semibold tracking-[-0.02em] text-zinc-100">AgentMesh</span>
+                <span className="text-[15px] font-semibold tracking-[-0.025em] text-zinc-100">Ovis</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
