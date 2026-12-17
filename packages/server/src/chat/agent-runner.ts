@@ -275,10 +275,10 @@ if (Test-Path $pf) {
     if (!terminalReceived) {
       terminalReceived = true;
       emit(true);
-      // Allow 500ms for remote CLI to flush session state, then release lingering MCP/wrapper teardown
+      // Allow 2s for remote CLI (e.g. Codex SQLite thread-store) to flush & release writer lock cleanly
       graceTimer = setTimeout(() => {
         internalAbort.abort();
-      }, 500);
+      }, 2000);
     } else {
       emit(true);
     }
@@ -1024,7 +1024,7 @@ exit $LASTEXITCODE
     for (let i = 0; i < steps.length; i++) {
       if (steps[i].status === 'running') steps[i] = { ...steps[i], status: err ? 'error' : 'done' };
     }
-    emit(true);
+    if (!err) emit(true);
 
     return { content, steps, sessionId, durationMs, error: err };
   } catch (e) {

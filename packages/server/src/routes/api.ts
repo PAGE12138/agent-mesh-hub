@@ -891,21 +891,21 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const node = store.getNode(activeConv.nodeId);
     if (!node) throw new Error(`目标设备 ${activeConv.nodeId} 不存在`);
 
-    // If remoteSessionId is null (e.g. after rollback / branch / edit-rerun / node switch),
-    // replay prior conversation turns concisely so the agent has complete memory!
-    let effectivePrompt = promptText;
-    if (!activeConv.remoteSessionId) {
+    const buildReplayedPrompt = (): string => {
       const prior = store
         .listMessages(activeConv.id)
         .filter((m) => m.id !== userMessageId && m.status !== 'streaming' && m.content.trim());
-      if (prior.length > 0) {
-        const recent = prior.slice(-12);
-        const transcript = recent
-          .map((m) => `[${m.role === 'user' ? 'User' : `Assistant (${m.agent})`}]: ${m.content.slice(0, 1800)}`)
-          .join('\n\n');
-        effectivePrompt = `<prior_conversation_history>\n${transcript}\n</prior_conversation_history>\n\nCurrent User Request:\n${promptText}`;
-      }
-    }
+      if (prior.length === 0) return promptText;
+      const recent = prior.slice(-14);
+      const transcript = recent
+        .map((m) => `[${m.role === 'user' ? 'User' : `Assistant (${m.agent})`}]: ${m.content.slice(0, 1800)}`)
+        .join('\n\n');
+      return `<prior_conversation_history>\n${transcript}\n</prior_conversation_history>\n\nCurrent User Request:\n${promptText}`;
+    };
+
+    // If remoteSessionId is null (e.g. after rollback / branch / edit-rerun / node switch),
+    // replay prior conversation turns concisely so the agent has complete memory!
+    const effectivePrompt = activeConv.remoteSessionId ? promptText : buildReplayedPrompt();
 
     const assistantMsg = store.createMessage({
       conversationId: activeConv.id,
@@ -933,39 +933,74 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
     void (async () => {
       try {
-        const result = await runHeadlessAgent({
-          store,
-          pools,
-          node,
-          agent: activeConv.agent,
-          model: activeConv.model,
-          cwd: activeConv.cwd,
-          prompt: effectivePrompt,
-          attachments,
-          mentions,
-          conversationId: activeConv.id,
-          messageId: assistantMsg.id,
-          permissionMode: activeConv.permissionMode || 'auto',
-          remoteSessionId: activeConv.remoteSessionId,
-          depth: 0,
-          signal: abortCtrl.signal,
-          callbacks: {
-            onSessionId: (sid) => {
-              const updatedConv = store.updateConversation(activeConv.id, { remoteSessionId: sid });
-              if (updatedConv) hubEvents.broadcast('conversation.updated', updatedConv);
+        const invokeRun = (promptToUse: string, remoteSid: string | null) =>
+          runHeadlessAgent({
+            store,
+            pools,
+            node,
+            agent: activeConv.agent,
+            model: activeConv.model,
+            cwd: activeConv.cwd,
+            prompt: promptToUse,
+            attachments,
+            mentions,
+            conversationId: activeConv.id,
+            messageId: assistantMsg.id,
+            permissionMode: activeConv.permissionMode || 'auto',
+            remoteSessionId: remoteSid,
+            depth: 0,
+            signal: abortCtrl.signal,
+            callbacks: {
+              onSessionId: (sid) => {
+                const updatedConv = store.updateConversation(activeConv.id, { remoteSessionId: sid });
+                if (updatedConv) hubEvents.broadcast('conversation.updated', updatedConv);
+              },
+              onUpdate: ({ content, steps, done, durationMs }) => {
+                if (abortCtrl.signal.aborted) return;
+                const updated = store.updateMessage(assistantMsg.id, {
+                  content,
+                  steps,
+                  status: done ? 'done' : 'streaming',
+                  ...(durationMs !== undefined ? { durationMs } : {}),
+                });
+                if (updated) hubEvents.broadcast('message.updated', updated);
+              },
             },
-            onUpdate: ({ content, steps, done, durationMs }) => {
-              if (abortCtrl.signal.aborted) return;
-              const updated = store.updateMessage(assistantMsg.id, {
-                content,
-                steps,
-                status: done ? 'done' : 'streaming',
-                ...(durationMs !== undefined ? { durationMs } : {}),
-              });
-              if (updated) hubEvents.broadcast('message.updated', updated);
-            },
-          },
-        });
+          });
+
+        let result = await invokeRun(effectivePrompt, activeConv.remoteSessionId);
+
+        // If resuming a remote CLI session failed because another terminal/client holds its exclusive writer lock
+        // (e.g. Codex `already has an active writer` / `thread-store conflict`) or the remote session vanished,
+        // automatically fork into a fresh remote session with full prior conversation history replayed!
+        const isSessionConflict =
+          !abortCtrl.signal.aborted &&
+          Boolean(activeConv.remoteSessionId) &&
+          Boolean(result.error) &&
+          !result.content.trim() &&
+          /already has an active writer|thread-store conflict|session.*not found|thread.*not found|conversation.*not found/i.test(
+            result.error || '',
+          );
+
+        if (isSessionConflict) {
+          const cleared = store.updateConversation(activeConv.id, { remoteSessionId: null });
+          if (cleared) hubEvents.broadcast('conversation.updated', cleared);
+          const retryNotice = store.updateMessage(assistantMsg.id, {
+            status: 'streaming',
+            error: null,
+            steps: [
+              {
+                id: 'session-fork',
+                kind: 'info',
+                title: '原远端会话正被其他终端占用，已自动携带历史上下文新建独立会话继续',
+                status: 'running',
+                ts: Date.now(),
+              },
+            ],
+          });
+          if (retryNotice) hubEvents.broadcast('message.updated', retryNotice);
+          result = await invokeRun(buildReplayedPrompt(), null);
+        }
 
         if (!abortCtrl.signal.aborted) {
           const finalMsg = store.updateMessage(assistantMsg.id, {
