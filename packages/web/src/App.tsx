@@ -309,11 +309,9 @@ export function App() {
           <>
             {/* Brand + Minimal Window Controls (De-crowded) */}
             <div className="mb-3.5 flex items-center justify-between px-1.5">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.05]">
-                  <SheepLogo className="h-[18px] w-[18px] text-zinc-100" />
-                </div>
-                <span className="text-[15px] font-semibold tracking-[-0.025em] text-zinc-100">Ovis</span>
+              <div className="flex items-center gap-2">
+                <SheepLogo className="h-7 w-7 shrink-0 text-zinc-100" />
+                <span className="text-[15.5px] font-semibold tracking-[-0.025em] text-zinc-100">Ovis</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
