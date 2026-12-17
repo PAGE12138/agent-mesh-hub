@@ -2,15 +2,29 @@ import { create } from 'zustand';
 import type {
   AgentType,
   ApprovalRecord,
+  ChatAttachment,
   ChatMessageRecord,
   ConversationRecord,
   DelegationRecord,
+  MentionRef,
   ModelOption,
   NodeRecord,
   PermissionMode,
   WorkspaceRecord,
 } from '@agenthub/shared';
 import { api } from './api';
+
+export interface QueuedMessage {
+  id: string;
+  content: string;
+  attachments: ChatAttachment[];
+  mentions: MentionRef[];
+  nodeId: string;
+  agent: AgentType;
+  model: string;
+  cwd: string;
+  createdAt: number;
+}
 
 export type NavTab = 'chat' | 'fleet';
 export type ThemeMode = 'dark' | 'light';
@@ -50,6 +64,7 @@ interface AppState {
   conversations: ConversationRecord[];
   activeChatId: string | null;
   messagesByChat: Record<string, ChatMessageRecord[]>;
+  queuedByChat: Record<string, QueuedMessage[]>;
   delegations: DelegationRecord[];
   approvals: ApprovalRecord[];
   selectedDelegationId: string | null;
@@ -85,6 +100,9 @@ interface AppState {
   removeConversationLocal: (id: string) => void;
   setMessagesLocal: (chatId: string, messages: ChatMessageRecord[]) => void;
   upsertMessageLocal: (msg: ChatMessageRecord) => void;
+  enqueueMessage: (chatId: string, item: QueuedMessage) => void;
+  shiftQueuedMessage: (chatId: string) => QueuedMessage | null;
+  removeQueuedMessage: (chatId: string, itemId: string) => void;
   upsertDelegationLocal: (d: DelegationRecord) => void;
   upsertApprovalLocal: (a: ApprovalRecord) => void;
 }
@@ -98,6 +116,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   conversations: [],
   activeChatId: null,
   messagesByChat: {},
+  queuedByChat: {},
   delegations: [],
   approvals: [],
   selectedDelegationId: null,
@@ -303,6 +322,32 @@ export const useAppStore = create<AppState>((set, get) => ({
       const nextList = idx === -1 ? [...list, msg] : list.map((m, i) => (i === idx ? msg : m));
       return { messagesByChat: { ...s.messagesByChat, [msg.conversationId]: nextList } };
     }),
+
+  enqueueMessage: (chatId, item) =>
+    set((s) => ({
+      queuedByChat: {
+        ...s.queuedByChat,
+        [chatId]: [...(s.queuedByChat[chatId] || []), item],
+      },
+    })),
+
+  shiftQueuedMessage: (chatId) => {
+    const cur = get().queuedByChat[chatId] || [];
+    if (cur.length === 0) return null;
+    const [head, ...rest] = cur;
+    set((s) => ({
+      queuedByChat: { ...s.queuedByChat, [chatId]: rest },
+    }));
+    return head;
+  },
+
+  removeQueuedMessage: (chatId, itemId) =>
+    set((s) => ({
+      queuedByChat: {
+        ...s.queuedByChat,
+        [chatId]: (s.queuedByChat[chatId] || []).filter((x) => x.id !== itemId),
+      },
+    })),
 
   upsertDelegationLocal: (d) =>
     set((s) => {

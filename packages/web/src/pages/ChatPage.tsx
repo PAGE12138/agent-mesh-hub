@@ -12,12 +12,12 @@ import {
   GitBranch,
   GitFork,
   History,
-  ImagePlus,
   Loader2,
   Network,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
+  Play,
   RefreshCw,
   RotateCcw,
   Server,
@@ -39,7 +39,7 @@ import { FolderPickerPopover } from '../components/FolderPickerPopover';
 import { MarkdownView } from '../components/MarkdownView';
 import { ArtifactPreviewModal, type PreviewArtifact } from '../components/ArtifactPreviewModal';
 import { MentionCascadeMenu, type MentionSelection } from '../components/MentionCascadeMenu';
-import { Badge, Button, Card } from '../components/ui/primitives';
+import { Button, Card } from '../components/ui/primitives';
 import { copyToClipboard } from '../lib/clipboard';
 
 function hasRichMarkdown(text: string): boolean {
@@ -539,6 +539,7 @@ export function ChatPage({
     conversations,
     activeChatId,
     messagesByChat,
+    queuedByChat,
     delegations,
     approvals,
     meshDrawerOpen,
@@ -547,12 +548,16 @@ export function ChatPage({
     createNewChat,
     setActiveChatId,
     setMessagesLocal,
+    enqueueMessage,
+    shiftQueuedMessage,
+    removeQueuedMessage,
     upsertConversationLocal,
     showToast,
   } = useAppStore();
 
   const activeConv = conversations.find((c) => c.id === activeChatId) || null;
   const messages = activeChatId ? messagesByChat[activeChatId] || [] : [];
+  const chatQueue = activeChatId ? queuedByChat[activeChatId] || [] : [];
   const isStreaming = messages.some((m) => m.status === 'streaming');
 
   const defaultNode =
@@ -571,7 +576,8 @@ export function ChatPage({
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [dragActive, setDragActive] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [queuePaused, setQueuePaused] = useState(false);
+  const dispatchingQueueRef = useRef(false);
 
   const selectedNodeId = activeConv?.nodeId || draftNodeId || defaultNode?.id || '';
   const selectedAgent = activeConv?.agent || draftAgent;
@@ -779,9 +785,43 @@ export function ChatPage({
     }
   };
 
+  // Reset queue pause when switching conversations
+  useEffect(() => {
+    setQueuePaused(false);
+  }, [activeChatId]);
+
+  // Auto-dispatch next queued follow-up message as soon as the active turn finishes
+  useEffect(() => {
+    if (!activeChatId || isStreaming || queuePaused || chatQueue.length === 0 || dispatchingQueueRef.current) {
+      return;
+    }
+    dispatchingQueueRef.current = true;
+    const nextItem = shiftQueuedMessage(activeChatId);
+    if (!nextItem) {
+      dispatchingQueueRef.current = false;
+      return;
+    }
+    void api
+      .sendMessage(activeChatId, {
+        content: nextItem.content,
+        attachments: nextItem.attachments,
+        mentions: nextItem.mentions,
+        nodeId: nextItem.nodeId,
+        agent: nextItem.agent,
+        model: nextItem.model,
+        cwd: nextItem.cwd,
+      })
+      .catch((err) => {
+        showToast(`排队消息发送失败: ${(err as Error).message}`);
+      })
+      .finally(() => {
+        dispatchingQueueRef.current = false;
+      });
+  }, [activeChatId, isStreaming, queuePaused, chatQueue.length, shiftQueuedMessage, showToast]);
+
   const handleSend = async () => {
     const text = input.trim();
-    if ((!text && pendingAttachments.length === 0) || isStreaming || uploadingImage) return;
+    if ((!text && pendingAttachments.length === 0) || uploadingImage) return;
     if (nodes.length === 0) {
       onOpenConnect();
       return;
@@ -825,6 +865,25 @@ export function ChatPage({
     setPendingAttachments([]);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     setMentionQuery(null);
+    setQueuePaused(false);
+
+    // If Agent is currently running, append to per-conversation queue for automatic FIFO execution
+    if (isStreaming) {
+      enqueueMessage(chatId, {
+        id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        content: text,
+        attachments: attachmentsToSend,
+        mentions,
+        nodeId: selectedNodeId,
+        agent: selectedAgent,
+        model: selectedModel,
+        cwd: selectedCwd,
+        createdAt: Date.now(),
+      });
+      showToast('已加入发送队列，将在当前回复完成后自动执行');
+      return;
+    }
+
     try {
       await api.sendMessage(chatId, {
         content: text,
@@ -843,6 +902,7 @@ export function ChatPage({
 
   const handleAbort = async () => {
     if (!activeConv) return;
+    if (chatQueue.length > 0) setQueuePaused(true);
     // Optimistically stop spinner immediately before server roundtrip returns
     const curMsgs = messagesByChat[activeConv.id] || [];
     setMessagesLocal(
@@ -1130,18 +1190,60 @@ export function ChatPage({
               dragActive ? 'border-sky-400/60 ring-1 ring-sky-400/35' : ''
             }`}
           >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                const picked = Array.from(e.target.files || []);
-                if (picked.length > 0) void uploadImageFiles(picked);
-                e.target.value = '';
-              }}
-            />
+            {chatQueue.length > 0 && activeChatId && (
+              <div className="mb-2.5 space-y-1 rounded-xl border border-white/[0.08] bg-white/[0.025] p-2">
+                <div className="flex items-center justify-between px-1 text-[11px] text-zinc-400">
+                  <span>
+                    排队中 ({chatQueue.length}){queuePaused ? ' · 已暂停' : ''}
+                  </span>
+                  {queuePaused && !isStreaming && (
+                    <button
+                      type="button"
+                      onClick={() => setQueuePaused(false)}
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-sky-400 hover:bg-white/[0.06] cursor-pointer"
+                    >
+                      <Play className="h-3 w-3" /> 继续发送
+                    </button>
+                  )}
+                </div>
+                {chatQueue.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-black/25 px-2.5 py-1.5 text-xs text-zinc-200"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        removeQueuedMessage(activeChatId, item.id);
+                        setInput((prev) => (prev ? `${prev}\n${item.content}` : item.content));
+                        if (item.attachments.length > 0) {
+                          setPendingAttachments((prev) => [...prev, ...item.attachments].slice(0, 6));
+                        }
+                        textareaRef.current?.focus();
+                      }}
+                      title="点击撤回至输入框编辑"
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                    >
+                      <span className="font-mono-code shrink-0 text-[10.5px] text-zinc-500">#{idx + 1}</span>
+                      <span className="truncate">
+                        {item.content || (item.attachments.length > 0 ? `[${item.attachments.length} 张图片]` : '')}
+                      </span>
+                      {item.content && item.attachments.length > 0 && (
+                        <span className="shrink-0 text-[10.5px] text-zinc-500">+{item.attachments.length}图</span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeQueuedMessage(activeChatId, item.id)}
+                      title="移出队列"
+                      className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {(pendingAttachments.length > 0 || uploadingImage) && (
               <div className="mb-2.5 flex flex-wrap items-center gap-2 px-1">
@@ -1220,7 +1322,7 @@ export function ChatPage({
                 }
               }}
               onKeyDown={handleKeyDown}
-              placeholder={`向 ${nodes.find((n) => n.id === selectedNodeId)?.name || 'Agent'} (${selectedCwd}) 发送指令，支持粘贴截图/图片、表格与 Markdown，输入 @ 派发给其他服务器...`}
+              placeholder={isStreaming ? '继续输入，发送后自动排队...' : '输入消息，@ 协同派发...'}
               className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
 
@@ -1228,29 +1330,28 @@ export function ChatPage({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={uploadingImage || pendingAttachments.length >= 6}
-                  title="上传或直接 Ctrl+V 粘贴图片（支持拖放）"
-                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-white/[0.16] hover:bg-white/[0.07] hover:text-zinc-100 disabled:opacity-40 cursor-pointer"
-                >
-                  <ImagePlus className="h-3.5 w-3.5" /> 图片
-                </button>
-                <button
-                  type="button"
                   onClick={triggerAtButton}
                   className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-sky-400/35 hover:bg-sky-400/10 hover:text-sky-200 cursor-pointer"
                 >
                   <AtSign className="h-3.5 w-3.5" /> 协同派发
                 </button>
-                <Badge tone="neutral" className="font-mono-code hidden sm:inline-flex">
-                  Enter 发送 · Ctrl+V 贴图
-                </Badge>
               </div>
 
               {isStreaming ? (
-                <Button size="sm" variant="danger" onClick={() => void handleAbort()}>
-                  <Square className="h-3 w-3" /> 停止
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Button size="sm" variant="danger" onClick={() => void handleAbort()}>
+                    <Square className="h-3 w-3" /> 停止
+                  </Button>
+                  <button
+                    type="button"
+                    disabled={(!input.trim() && pendingAttachments.length === 0) || uploadingImage}
+                    onClick={() => void handleSend()}
+                    title="追加到队列，当前回复完成后自动发送"
+                    className="inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-zinc-100 px-2.5 text-xs font-medium text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" /> 追加
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"
