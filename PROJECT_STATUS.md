@@ -36,6 +36,8 @@ agent-mesh-hub/
 │   │   ├── ssh/node-pool.ts         # Dual SSH pool: ControlQueue (exec) + dedicated StreamPool (execStream)
 │   │   ├── ssh/quick-connect.ts     # 1-step SSH key auth + auto hardware/agent discovery
 │   │   ├── ssh/agent-comms.ts       # Fast remote exec / read / write over pooled SSH
+│   │   ├── ssh/windows-ps.ts        # Native Windows UTF-16LE PowerShell -EncodedCommand helpers
+│   │   ├── ssh/remote-history.ts    # Native remote session discovery & reader (agy/claude/codex/penguin, POSIX & Windows)
 │   │   ├── chat/agent-runner.ts     # Unified headless JSON stream runner for agy / claude / codex / penguin
 │   │   ├── chat/run-registry.ts     # Active AbortController registry by conversationId & delegationId
 │   │   ├── mcp/server.ts            # Stateless Streamable HTTP MCP (/mcp) with ephemeral Bearer runToken
@@ -55,13 +57,14 @@ agent-mesh-hub/
 │           ├── ModelPickerPopover.tsx  # Persistent cached model picker with search & manual Refresh
 │           ├── FolderPickerPopover.tsx # Live multi-server SSH directory browser + workspace pin
 │           ├── QuickConnectModal.tsx   # 1-step connect + Linux/macOS/Windows PowerShell pubkey commands
+│           ├── RemoteHistoryModal.tsx  # Cross-device native Agent history browser, Markdown preview & 1-click import/resume
 │           └── AmbientField3D.tsx      # Subtle Three.js spatial particle horizon (adapts to Dark & Light)
 └── data/                            # Gitignored runtime directory (agenthub.db, hub.pid, logs/)
 ```
 
 ---
 
-## 3. Completed Milestones (v0.1 – v0.6.5)
+## 3. Completed Milestones (v0.1 – v0.6.8)
 
 - [x] **Core Hub & Zero-Daemon SSH Pool**: Single-process Node 22 + Fastify + `node:sqlite` + dual `ssh2` pools + SSE live sync.
 - [x] **Multi-Agent Headless Runners**: Full streaming JSON adapters for `agy`, `claude`, `codex`, and `penguin` (including local `penguin` server auto-detection, PID-file remote process tree termination on Stop, and instant completion upon terminal JSON events).
@@ -71,6 +74,7 @@ agent-mesh-hub/
 - [x] **Rich Output Rendering & Live Preview**: GFM tables, pasted HTML/TSV table auto-conversion, KaTeX math (`$`, `$$`, `\(`, `\[`, CJK-safe), `highlight.js` code highlighting, inline & fullscreen sandboxed **HTML/SVG preview** (for both code blocks and remote `.svg`/`.html` paths).
 - [x] **Modern UI & UX Polish**: Collapsible left sidebar (276px ↔ 64px), Obsidian Dark & Studio Paper Light dual themes, fixed-height click-to-select 3-column `@` cascade menu, icon-only hover-tooltip message toolbars, collapsible right-side **「协同脉络」** drawer, and Linux/macOS/Windows SSH onboarding commands.
 - [x] **Public Release Packaging**: Sanitized repo config (auto-detecting LAN/EasyTier IP), MIT license, Linux/macOS/Windows one-line installer scripts (`scripts/install.sh` & `scripts/install.ps1`), comprehensive `README.md`.
+- [x] **Remote Native Agent History Discovery, Preview & Import/Resume (v0.6.8)**: Read native conversation histories directly from remote POSIX & Windows machines for all 4 agents (`agy`, `claude`, `codex`, `penguin`), preview full Markdown/KaTeX/table threads in a split-pane modal, and 1-click import or re-sync into AgentMesh Hub with `remote_session_id` bound so follow-up messages seamlessly resume the native CLI session.
 
 ---
 
@@ -122,3 +126,14 @@ agent-mesh-hub/
 - **Verification**:
   - `npm run build -w packages/server` passed cleanly.
   - Live-verified against Windows 11 OpenSSH node: discovered hostname, 15.8 GB RAM, GPU, `["claude","codex"]`, listed 33 directories under `C:\Users\...`, and fetched live `codex` (6 models) and `claude` (11 models) into SQLite cache.
+
+### 2026-12-17 | Antigravity (`agy`) | Remote Native Agent History Reader & Importer (v0.6.8)
+- **Changes**:
+  - Added `RemoteSessionSummary` and `RemoteSessionMessage` to `packages/shared/src/index.ts`.
+  - Added `packages/server/src/ssh/remote-history.ts` supporting both POSIX (single-line base64 Python / CLI, `[gpu-queue]`-safe) and native Windows (compact UTF-8 PowerShell `-EncodedCommand` staying safely below the 8191-char `cmd.exe` ceiling) across `agy` (`agy conversations list` + `transcript.jsonl`), `codex` (`~/.codex/session_index.jsonl` + `sessions/**/*.jsonl`), `claude` (`~/.claude/history.jsonl` + `projects/*/*.jsonl`), and `penguin` (`penguin session ls --json` / `session log --json`). Automatically cleans AgentMesh prompt wrappers and UTF-8 BOMs.
+  - Added `findConversationByRemoteSession` and `importRemoteSession` (supports both first-time import and idempotent re-sync) in `packages/server/src/db/store.ts`.
+  - Added `GET /api/nodes/:id/history`, `GET /api/nodes/:id/history/:sessionId`, and `POST /api/nodes/:id/history/:sessionId/import` in `packages/server/src/routes/api.ts`.
+  - Built `packages/web/src/components/RemoteHistoryModal.tsx` (split-pane device/agent filter, search, live Markdown preview, imported status badge, and 1-click import/sync-and-resume) and wired triggers into both the sidebar (`App.tsx`) and chat top bar (`ChatPage.tsx`).
+- **Verification**:
+  - Full `npm run build` (`shared` + `server` + `web`) passed with zero errors.
+  - Live-verified listing & reading sessions across Linux (`agy`, `codex`, `claude`, `penguin`), `[gpu-queue]` GPU Linux (`codex`), and native Windows 11 (`codex`, `claude` with UTF-8 Chinese titles/messages), plus end-to-end `POST .../import` binding `remote_session_id`.

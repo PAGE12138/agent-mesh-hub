@@ -7,6 +7,8 @@ import type {
   ModelOption,
   NodeRecord,
   RemoteDirEntry,
+  RemoteSessionMessage,
+  RemoteSessionSummary,
   WorkspaceRecord,
 } from '@agenthub/shared';
 
@@ -75,6 +77,32 @@ export const api = {
   readRemoteFile: (nodeId: string, filePath: string) =>
     req<{ path: string; content: string }>(
       `/api/nodes/${encodeURIComponent(nodeId)}/file?path=${encodeURIComponent(filePath)}`,
+    ),
+  listRemoteHistory: (nodeId: string, agent: AgentType, limit = 30) =>
+    req<{ sessions: RemoteSessionSummary[] }>(
+      `/api/nodes/${encodeURIComponent(nodeId)}/history?agent=${encodeURIComponent(agent)}&limit=${limit}`,
+    ),
+  readRemoteHistorySession: (nodeId: string, agent: AgentType, sessionId: string, sourcePath?: string) =>
+    req<{ session: RemoteSessionSummary; messages: RemoteSessionMessage[] }>(
+      `/api/nodes/${encodeURIComponent(nodeId)}/history/${encodeURIComponent(sessionId)}?agent=${encodeURIComponent(agent)}${
+        sourcePath ? `&sourcePath=${encodeURIComponent(sourcePath)}` : ''
+      }`,
+    ),
+  importRemoteHistorySession: (
+    nodeId: string,
+    sessionId: string,
+    body: {
+      agent: AgentType;
+      title?: string;
+      cwd?: string;
+      model?: string;
+      sourcePath?: string;
+      messages?: RemoteSessionMessage[];
+    },
+  ) =>
+    req<{ conversation: ConversationRecord; messages: ChatMessageRecord[]; syncedExisting: boolean }>(
+      `/api/nodes/${encodeURIComponent(nodeId)}/history/${encodeURIComponent(sessionId)}/import`,
+      { method: 'POST', body: JSON.stringify(body) },
     ),
   deleteNode: (id: string) => req<{ ok: boolean }>(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 

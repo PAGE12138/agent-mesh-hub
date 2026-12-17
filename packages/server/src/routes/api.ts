@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { AgentType, MentionRef, ModelOption, RemoteDirEntry } from '@agenthub/shared';
+import type { AgentType, MentionRef, ModelOption, RemoteDirEntry, RemoteSessionMessage } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { shellQuote } from '../ssh/node-pool.js';
@@ -7,6 +7,7 @@ import { ensureHubPublicKey, quickConnectNode, runDiscoveryOnConn } from '../ssh
 import { fastRemoteReadFile } from '../ssh/agent-comms.js';
 import { probeNode } from '../ssh/health-probe.js';
 import { encodePowerShell, extractMarkedJson, isWindowsNode, psSingleQuote } from '../ssh/windows-ps.js';
+import { listRemoteAgentSessions, readRemoteAgentSession } from '../ssh/remote-history.js';
 import { runHeadlessAgent } from '../chat/agent-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
 import { config } from '../config.js';
@@ -595,6 +596,87 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
           return { name, path: full, isDir: true };
         });
       return { current, parent, entries };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // ---------- Remote Agent Native History ----------
+  app.get('/api/nodes/:id/history', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const q = request.query as { agent?: string; limit?: string };
+    const node = store.getNode(id);
+    if (!node) return reply.code(404).send({ error: 'Node not found' });
+    const agent = (q.agent || node.agents[0] || 'agy') as AgentType;
+    const limit = Math.max(1, Math.min(80, Number(q.limit) || 30));
+    try {
+      const sessions = await listRemoteAgentSessions(node, agent, pools.get(node), limit);
+      const enriched = sessions.map((s) => {
+        const existing = store.findConversationByRemoteSession(node.id, agent, s.sessionId);
+        return { ...s, importedConversationId: existing?.id ?? null };
+      });
+      return { sessions: enriched };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/nodes/:id/history/:sessionId', async (request, reply) => {
+    const { id, sessionId } = request.params as { id: string; sessionId: string };
+    const q = request.query as { agent?: string; sourcePath?: string };
+    const node = store.getNode(id);
+    if (!node) return reply.code(404).send({ error: 'Node not found' });
+    const agent = (q.agent || node.agents[0] || 'agy') as AgentType;
+    try {
+      const detail = await readRemoteAgentSession(node, agent, sessionId, pools.get(node), q.sourcePath);
+      const existing = store.findConversationByRemoteSession(node.id, agent, detail.session.sessionId);
+      return {
+        session: { ...detail.session, importedConversationId: existing?.id ?? null },
+        messages: detail.messages,
+      };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/nodes/:id/history/:sessionId/import', async (request, reply) => {
+    const { id, sessionId } = request.params as { id: string; sessionId: string };
+    const node = store.getNode(id);
+    if (!node) return reply.code(404).send({ error: 'Node not found' });
+    const b = (request.body || {}) as {
+      agent?: AgentType;
+      title?: string;
+      cwd?: string;
+      model?: string;
+      sourcePath?: string;
+      messages?: RemoteSessionMessage[];
+    };
+    const agent = (b.agent || node.agents[0] || 'agy') as AgentType;
+    try {
+      let messages = Array.isArray(b.messages) ? b.messages : null;
+      let resolvedTitle = (b.title || '').trim();
+      let resolvedCwd = (b.cwd || '').trim();
+      let resolvedModel = (b.model || '').trim();
+
+      if (!messages || messages.length === 0) {
+        const detail = await readRemoteAgentSession(node, agent, sessionId, pools.get(node), b.sourcePath);
+        messages = detail.messages;
+        if (!resolvedTitle) resolvedTitle = detail.session.title;
+        if (!resolvedCwd || resolvedCwd === '~') resolvedCwd = detail.session.cwd;
+        if (!resolvedModel && detail.session.model) resolvedModel = detail.session.model;
+      }
+
+      const imported = store.importRemoteSession({
+        nodeId: node.id,
+        agent,
+        remoteSessionId: sessionId,
+        title: resolvedTitle || `${agent} 会话 ${sessionId.slice(0, 8)}`,
+        cwd: resolvedCwd || '~',
+        model: resolvedModel,
+        messages,
+      });
+      hubEvents.broadcast('conversation.updated', imported.conversation);
+      return imported;
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }

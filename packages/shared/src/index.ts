@@ -110,3 +110,24 @@ export interface DelegationRecord {
   finishedAt: number | null;
   durationMs: number | null;
 }
+
+export interface RemoteSessionSummary {
+  sessionId: string;
+  nodeId: string;
+  agent: AgentType;
+  title: string;
+  cwd: string;
+  model?: string;
+  updatedAt: number;
+  messageCount?: number;
+  sizeLabel?: string;
+  sourcePath?: string;
+  importedConversationId?: string | null;
+}
+
+export interface RemoteSessionMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  model?: string;
+  createdAt: number;
+}

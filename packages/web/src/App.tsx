@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Folder,
   FolderPlus,
+  History,
   MessageSquare,
   Moon,
   Network,
@@ -17,12 +18,13 @@ import {
   Sun,
   Trash2,
 } from 'lucide-react';
-import type { ChatMessageRecord, ConversationRecord, DelegationRecord, NodeRecord } from '@agenthub/shared';
+import type { AgentType, ChatMessageRecord, ConversationRecord, DelegationRecord, NodeRecord } from '@agenthub/shared';
 import { api } from './api';
 import { useAppStore, type NavTab } from './store';
 import { AmbientField3D } from './components/AmbientField3D';
 import { MeshDrawer } from './components/MeshDrawer';
 import { QuickConnectModal } from './components/QuickConnectModal';
+import { RemoteHistoryModal } from './components/RemoteHistoryModal';
 import { WorkspaceModal } from './components/WorkspaceModal';
 import { Button, ToastBanner } from './components/ui/primitives';
 import { ChatPage } from './pages/ChatPage';
@@ -60,9 +62,20 @@ export function App() {
 
   const [connectOpen, setConnectOpen] = useState(false);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyTarget, setHistoryTarget] = useState<{ nodeId?: string; agent?: AgentType }>({});
   const [collapsedWs, setCollapsedWs] = useState<Record<string, boolean>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+
+  const openRemoteHistory = (opts?: { nodeId?: string; agent?: AgentType }) => {
+    const activeConv = conversations.find((c) => c.id === activeChatId);
+    setHistoryTarget({
+      nodeId: opts?.nodeId ?? activeConv?.nodeId,
+      agent: opts?.agent ?? activeConv?.agent,
+    });
+    setHistoryOpen(true);
+  };
 
   useEffect(() => {
     void refreshAll();
@@ -217,6 +230,18 @@ export function App() {
                 <Plus className="h-4 w-4" />
               </button>
 
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  openRemoteHistory();
+                }}
+                title="读取远端 Agent 历史对话"
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
+              >
+                <History className="h-4 w-4" />
+              </button>
+
               <div className="my-1.5 h-px w-6 bg-white/[0.08]" />
 
               {NAV_ITEMS.map((item) => {
@@ -289,6 +314,17 @@ export function App() {
                   className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
                 >
                   {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    openRemoteHistory();
+                  }}
+                  title="读取远端 Agent 历史对话"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
+                >
+                  <History className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
@@ -487,7 +523,12 @@ export function App() {
             transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             className="h-full w-full"
           >
-            {tab === 'chat' && <ChatPage onOpenConnect={() => setConnectOpen(true)} />}
+            {tab === 'chat' && (
+              <ChatPage
+                onOpenConnect={() => setConnectOpen(true)}
+                onOpenHistory={(nodeId, agent) => openRemoteHistory({ nodeId, agent })}
+              />
+            )}
             {tab === 'fleet' && <FleetPage onOpenConnect={() => setConnectOpen(true)} />}
           </motion.div>
         </AnimatePresence>
@@ -497,6 +538,12 @@ export function App() {
 
       <QuickConnectModal open={connectOpen} onClose={() => setConnectOpen(false)} />
       <WorkspaceModal open={workspaceModalOpen} onClose={() => setWorkspaceModalOpen(false)} />
+      <RemoteHistoryModal
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        initialNodeId={historyTarget.nodeId}
+        initialAgent={historyTarget.agent}
+      />
       <ToastBanner message={toast} />
     </div>
   );

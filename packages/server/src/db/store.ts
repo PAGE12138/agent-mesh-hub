@@ -13,6 +13,7 @@ import type {
   ModelOption,
   NodeRecord,
   NodeStatus,
+  RemoteSessionMessage,
   WorkspaceRecord,
 } from '@agenthub/shared';
 
@@ -693,6 +694,111 @@ export class HubStore {
         );
     }
     return { conversation: this.getConversation(created.id)!, messages: this.listMessages(created.id) };
+  }
+
+  findConversationByRemoteSession(
+    nodeId: string,
+    agent: AgentType,
+    remoteSessionId: string,
+  ): ConversationRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM conversations
+         WHERE node_id = ? AND agent = ? AND remote_session_id = ?
+         ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .get(nodeId, agent, remoteSessionId) as Record<string, unknown> | undefined;
+    return row ? rowToConv(row) : null;
+  }
+
+  importRemoteSession(input: {
+    nodeId: string;
+    agent: AgentType;
+    remoteSessionId: string;
+    title: string;
+    cwd: string;
+    model?: string;
+    messages: RemoteSessionMessage[];
+  }): { conversation: ConversationRecord; messages: ChatMessageRecord[]; syncedExisting: boolean } {
+    const existing = this.findConversationByRemoteSession(input.nodeId, input.agent, input.remoteSessionId);
+    const now = Date.now();
+    const cleanTitle = (input.title || '').trim() || `远端会话 ${input.remoteSessionId.slice(0, 8)}`;
+    const cleanCwd = (input.cwd || '').trim() || '~';
+    const cleanModel = (input.model || '').trim();
+
+    let convId: string;
+    let syncedExisting = false;
+
+    if (existing) {
+      syncedExisting = true;
+      convId = existing.id;
+      this.db
+        .prepare(
+          `UPDATE conversations
+           SET title = ?, cwd = ?, model = ?, remote_session_id = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          existing.title === '新对话' ? cleanTitle : existing.title,
+          cleanCwd || existing.cwd,
+          cleanModel || existing.model,
+          input.remoteSessionId,
+          now,
+          convId,
+        );
+      this.db.prepare('DELETE FROM chat_messages WHERE conversation_id = ?').run(convId);
+    } else {
+      convId = `c-${randomBytes(5).toString('hex')}`;
+      this.db
+        .prepare(
+          `INSERT INTO conversations (id, title, workspace_id, node_id, agent, model, cwd, remote_session_id, created_at, updated_at)
+           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          convId,
+          cleanTitle,
+          input.nodeId,
+          input.agent,
+          cleanModel,
+          cleanCwd,
+          input.remoteSessionId,
+          now,
+          now,
+        );
+    }
+
+    const baseTime = now - Math.max(input.messages.length, 1) * 10;
+    const insertMsg = this.db.prepare(
+      `INSERT INTO chat_messages (
+        id, conversation_id, role, content, mentions_json, steps_json, status, node_id, agent, model, error, duration_ms, created_at
+      ) VALUES (?, ?, ?, ?, '[]', '[]', 'done', ?, ?, ?, NULL, NULL, ?)`,
+    );
+    let lastTs = 0;
+    for (let i = 0; i < input.messages.length; i++) {
+      const m = input.messages[i];
+      const msgId = `m-${randomBytes(5).toString('hex')}`;
+      let ts = Number.isFinite(m.createdAt) && m.createdAt > 0 ? Math.floor(m.createdAt) : baseTime + i * 10;
+      if (ts <= lastTs) ts = lastTs + 1;
+      lastTs = ts;
+      insertMsg.run(
+        msgId,
+        convId,
+        m.role,
+        m.content,
+        input.nodeId,
+        input.agent,
+        m.model || cleanModel,
+        ts,
+      );
+    }
+
+    const finalUpdatedAt = lastTs > 0 ? Math.max(now, lastTs) : now;
+    this.db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(finalUpdatedAt, convId);
+    return {
+      conversation: this.getConversation(convId)!,
+      messages: this.listMessages(convId),
+      syncedExisting,
+    };
   }
 
   // ---------- Persistent Model Cache ----------

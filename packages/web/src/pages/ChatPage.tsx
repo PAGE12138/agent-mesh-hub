@@ -11,6 +11,7 @@ import {
   Copy,
   GitBranch,
   GitFork,
+  History,
   Loader2,
   Network,
   PanelRightClose,
@@ -527,7 +528,13 @@ function UserMessageBlock({
   );
 }
 
-export function ChatPage({ onOpenConnect }: { onOpenConnect: () => void }) {
+export function ChatPage({
+  onOpenConnect,
+  onOpenHistory,
+}: {
+  onOpenConnect: () => void;
+  onOpenHistory?: (nodeId?: string, agent?: AgentType) => void;
+}) {
   const {
     nodes,
     workspaces,
@@ -867,36 +874,53 @@ export function ChatPage({ onOpenConnect }: { onOpenConnect: () => void }) {
           />
         </div>
 
-        {hasChatDelegation && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              setMeshDrawerOpen(!meshDrawerOpen);
-            }}
-            className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors cursor-pointer outline-none ${
-              meshDrawerOpen
-                ? 'border-sky-400/35 bg-sky-400/12 text-sky-200'
-                : 'border-white/[0.08] bg-white/[0.025] text-zinc-300 hover:border-white/[0.16] hover:bg-white/[0.05]'
-            }`}
-          >
-            <Network className={`h-3.5 w-3.5 ${runningChatDelegations > 0 ? 'text-sky-400' : 'text-zinc-400'}`} />
-            <span>协同脉络</span>
-            {runningChatDelegations > 0 ? (
-              <span className="inline-flex items-center gap-1 font-mono-code text-[11px] text-sky-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-pulse" />
-                {runningChatDelegations}
-              </span>
-            ) : (
-              <span className="font-mono-code text-[11px] text-zinc-500">{chatDelegations.length}</span>
-            )}
-            {meshDrawerOpen ? (
-              <PanelRightClose className="h-3.5 w-3.5 text-zinc-400" />
-            ) : (
-              <PanelRightOpen className="h-3.5 w-3.5 text-zinc-400" />
-            )}
-          </button>
-        )}
+        <div className="flex shrink-0 items-center gap-2">
+          {onOpenHistory && nodes.length > 0 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenHistory(selectedNodeId, selectedAgent);
+              }}
+              title="读取并导入当前设备 Agent 的原生历史对话"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-1.5 text-xs text-zinc-300 transition-colors hover:border-white/[0.16] hover:bg-white/[0.05] hover:text-zinc-100 cursor-pointer outline-none"
+            >
+              <History className="h-3.5 w-3.5 text-zinc-400" />
+              <span>远端历史</span>
+            </button>
+          )}
+
+          {hasChatDelegation && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setMeshDrawerOpen(!meshDrawerOpen);
+              }}
+              className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors cursor-pointer outline-none ${
+                meshDrawerOpen
+                  ? 'border-sky-400/35 bg-sky-400/12 text-sky-200'
+                  : 'border-white/[0.08] bg-white/[0.025] text-zinc-300 hover:border-white/[0.16] hover:bg-white/[0.05]'
+              }`}
+            >
+              <Network className={`h-3.5 w-3.5 ${runningChatDelegations > 0 ? 'text-sky-400' : 'text-zinc-400'}`} />
+              <span>协同脉络</span>
+              {runningChatDelegations > 0 ? (
+                <span className="inline-flex items-center gap-1 font-mono-code text-[11px] text-sky-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-pulse" />
+                  {runningChatDelegations}
+                </span>
+              ) : (
+                <span className="font-mono-code text-[11px] text-zinc-500">{chatDelegations.length}</span>
+              )}
+              {meshDrawerOpen ? (
+                <PanelRightClose className="h-3.5 w-3.5 text-zinc-400" />
+              ) : (
+                <PanelRightOpen className="h-3.5 w-3.5 text-zinc-400" />
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Centered Editorial Chat Stream */}
