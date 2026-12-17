@@ -352,6 +352,13 @@ export class HubStore {
     return rows.map(rowToConv);
   }
 
+  listRunningConversationIds(): string[] {
+    const rows = this.db
+      .prepare("SELECT DISTINCT conversation_id FROM chat_messages WHERE status = 'streaming'")
+      .all() as Array<{ conversation_id?: string }>;
+    return rows.map((r) => String(r.conversation_id || '')).filter(Boolean);
+  }
+
   getConversation(id: string): ConversationRecord | null {
     const row = this.db.prepare('SELECT * FROM conversations WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? rowToConv(row) : null;

@@ -50,6 +50,23 @@ function readInitialSidebarCollapsed(): boolean {
   return false;
 }
 
+function readInitialUnreadChats(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem('ovis_unread_chats');
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, boolean>;
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {};
+}
+
+function saveUnreadChats(map: Record<string, boolean>) {
+  try {
+    localStorage.setItem('ovis_unread_chats', JSON.stringify(map));
+  } catch {}
+}
+
 const initialTheme = readInitialTheme();
 if (typeof document !== 'undefined') {
   document.documentElement.dataset.theme = initialTheme;
@@ -65,6 +82,8 @@ interface AppState {
   activeChatId: string | null;
   messagesByChat: Record<string, ChatMessageRecord[]>;
   queuedByChat: Record<string, QueuedMessage[]>;
+  runningChatIds: Record<string, boolean>;
+  unreadChatIds: Record<string, boolean>;
   delegations: DelegationRecord[];
   approvals: ApprovalRecord[];
   selectedDelegationId: string | null;
@@ -117,6 +136,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeChatId: null,
   messagesByChat: {},
   queuedByChat: {},
+  runningChatIds: {},
+  unreadChatIds: readInitialUnreadChats(),
   delegations: [],
   approvals: [],
   selectedDelegationId: null,
@@ -124,7 +145,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   modelsCache: {},
   toast: null,
 
-  setTab: (tab) => set({ tab }),
+  setTab: (tab) =>
+    set((s) => {
+      if (tab === 'chat' && s.activeChatId && s.unreadChatIds[s.activeChatId]) {
+        const nextUnread = { ...s.unreadChatIds };
+        delete nextUnread[s.activeChatId];
+        saveUnreadChats(nextUnread);
+        return { tab, unreadChatIds: nextUnread };
+      }
+      return { tab };
+    }),
 
   setMeshDrawerOpen: (meshDrawerOpen) => set({ meshDrawerOpen }),
 
@@ -197,13 +227,23 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setActiveChatId: async (id) => {
-    set({ activeChatId: id });
+    set((s) => {
+      if (id && s.unreadChatIds[id]) {
+        const nextUnread = { ...s.unreadChatIds };
+        delete nextUnread[id];
+        saveUnreadChats(nextUnread);
+        return { activeChatId: id, unreadChatIds: nextUnread };
+      }
+      return { activeChatId: id };
+    });
     if (!id) return;
     try {
       const { conversation, messages } = await api.getChatMessages(id);
+      const isRunning = messages.some((m) => m.status === 'streaming');
       set((s) => ({
         conversations: s.conversations.map((c) => (c.id === conversation.id ? conversation : c)),
         messagesByChat: { ...s.messagesByChat, [id]: messages },
+        runningChatIds: { ...s.runningChatIds, [id]: isRunning },
       }));
     } catch {}
   },
@@ -218,21 +258,41 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshAll: async () => {
-    const [{ nodes }, { workspaces }, { conversations }, { delegations }, { approvals }] = await Promise.all([
-      api.listNodes(),
-      api.listWorkspaces(),
-      api.listChats(),
-      api.listDelegations(),
-      api.listApprovals(),
-    ]);
+    const [{ nodes }, { workspaces }, { conversations, runningChatIds: runningList }, { delegations }, { approvals }] =
+      await Promise.all([
+        api.listNodes(),
+        api.listWorkspaces(),
+        api.listChats(),
+        api.listDelegations(),
+        api.listApprovals(),
+      ]);
     let activeId = get().activeChatId;
     if (!activeId || !conversations.some((c) => c.id === activeId)) {
       activeId = conversations[0]?.id || null;
     }
-    set({ nodes, workspaces, conversations, activeChatId: activeId, delegations, approvals });
+    const runningMap: Record<string, boolean> = {};
+    for (const cid of runningList || []) runningMap[cid] = true;
+    const nextUnread = { ...get().unreadChatIds };
+    if (activeId && get().tab === 'chat' && nextUnread[activeId]) {
+      delete nextUnread[activeId];
+      saveUnreadChats(nextUnread);
+    }
+    set({
+      nodes,
+      workspaces,
+      conversations,
+      activeChatId: activeId,
+      runningChatIds: runningMap,
+      unreadChatIds: nextUnread,
+      delegations,
+      approvals,
+    });
     if (activeId) {
       const { messages } = await api.getChatMessages(activeId);
-      set((s) => ({ messagesByChat: { ...s.messagesByChat, [activeId!]: messages } }));
+      set((s) => ({
+        messagesByChat: { ...s.messagesByChat, [activeId!]: messages },
+        runningChatIds: { ...s.runningChatIds, [activeId!]: messages.some((m) => m.status === 'streaming') },
+      }));
     }
   },
 
@@ -309,18 +369,66 @@ export const useAppStore = create<AppState>((set, get) => ({
       const next = s.conversations.filter((c) => c.id !== id);
       const nextActive = s.activeChatId === id ? next[0]?.id || null : s.activeChatId;
       const { [id]: _, ...restMsgs } = s.messagesByChat;
-      return { conversations: next, activeChatId: nextActive, messagesByChat: restMsgs };
+      const nextRunning = { ...s.runningChatIds };
+      delete nextRunning[id];
+      const nextUnread = { ...s.unreadChatIds };
+      if (nextUnread[id]) {
+        delete nextUnread[id];
+        saveUnreadChats(nextUnread);
+      }
+      return {
+        conversations: next,
+        activeChatId: nextActive,
+        messagesByChat: restMsgs,
+        runningChatIds: nextRunning,
+        unreadChatIds: nextUnread,
+      };
     }),
 
   setMessagesLocal: (chatId, messages) =>
-    set((s) => ({ messagesByChat: { ...s.messagesByChat, [chatId]: messages } })),
+    set((s) => ({
+      messagesByChat: { ...s.messagesByChat, [chatId]: messages },
+      runningChatIds: { ...s.runningChatIds, [chatId]: messages.some((m) => m.status === 'streaming') },
+    })),
 
   upsertMessageLocal: (msg) =>
     set((s) => {
       const list = s.messagesByChat[msg.conversationId] || [];
       const idx = list.findIndex((m) => m.id === msg.id);
       const nextList = idx === -1 ? [...list, msg] : list.map((m, i) => (i === idx ? msg : m));
-      return { messagesByChat: { ...s.messagesByChat, [msg.conversationId]: nextList } };
+
+      const wasRunning = Boolean(s.runningChatIds[msg.conversationId]);
+      const nextRunning = { ...s.runningChatIds };
+      const nextUnread = { ...s.unreadChatIds };
+      let unreadChanged = false;
+
+      if (msg.role === 'assistant') {
+        if (msg.status === 'streaming') {
+          nextRunning[msg.conversationId] = true;
+          if (nextUnread[msg.conversationId]) {
+            delete nextUnread[msg.conversationId];
+            unreadChanged = true;
+          }
+        } else {
+          const stillStreaming = nextList.some((m) => m.status === 'streaming');
+          nextRunning[msg.conversationId] = stillStreaming;
+          // Mark unread if this chat just finished in the background while user is viewing another chat/tab
+          if (!stillStreaming && wasRunning && (s.tab !== 'chat' || s.activeChatId !== msg.conversationId)) {
+            nextUnread[msg.conversationId] = true;
+            unreadChanged = true;
+          }
+        }
+      }
+      if (unreadChanged) saveUnreadChats(nextUnread);
+
+      return {
+        conversations: s.conversations.map((c) =>
+          c.id === msg.conversationId ? { ...c, updatedAt: Math.max(c.updatedAt, msg.createdAt) } : c,
+        ),
+        messagesByChat: { ...s.messagesByChat, [msg.conversationId]: nextList },
+        runningChatIds: nextRunning,
+        unreadChatIds: nextUnread,
+      };
     }),
 
   enqueueMessage: (chatId, item) =>

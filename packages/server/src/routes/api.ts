@@ -779,7 +779,10 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
   });
 
   // ---------- Conversations & Chat ----------
-  app.get('/api/chats', async () => ({ conversations: store.listConversations() }));
+  app.get('/api/chats', async () => ({
+    conversations: store.listConversations(),
+    runningChatIds: store.listRunningConversationIds(),
+  }));
 
   app.post('/api/chats', async (request, reply) => {
     const b = (request.body || {}) as {

@@ -115,7 +115,7 @@ export const api = {
   deleteWorkspace: (id: string) =>
     req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  listChats: () => req<{ conversations: ConversationRecord[] }>('/api/chats'),
+  listChats: () => req<{ conversations: ConversationRecord[]; runningChatIds?: string[] }>('/api/chats'),
   createChat: (body: {
     title?: string;
     workspaceId?: string | null;

@@ -6,6 +6,7 @@ import {
   Folder,
   FolderPlus,
   History,
+  Loader2,
   MessageSquare,
   Moon,
   PanelLeftClose,
@@ -35,6 +36,13 @@ const NAV_ITEMS: { key: NavTab; label: string; icon: typeof MessageSquare }[] = 
   { key: 'fleet', label: '设备管理', icon: Server },
 ];
 
+function formatSidebarDate(ts: number): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function App() {
   const {
     tab,
@@ -46,6 +54,8 @@ export function App() {
     nodes,
     workspaces,
     conversations,
+    runningChatIds,
+    unreadChatIds,
     approvals,
     activeChatId,
     setActiveChatId,
@@ -112,6 +122,8 @@ export function App() {
     const active = tab === 'chat' && activeChatId === c.id;
     const node = nodes.find((n) => n.id === c.nodeId);
     const isRenaming = renamingId === c.id;
+    const isRunning = Boolean(runningChatIds[c.id]);
+    const isUnread = !active && !isRunning && Boolean(unreadChatIds[c.id]);
     const pendingApprovals = approvals.filter((a) => a.conversationId === c.id && a.status === 'pending').length;
 
     return (
@@ -126,8 +138,12 @@ export function App() {
           setRenamingId(c.id);
           setRenameDraft(c.title);
         }}
-        className={`group flex cursor-pointer items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 transition-colors ${
-          active ? 'bg-white/[0.085] text-zinc-100' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200'
+        className={`group flex cursor-pointer items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 transition-all ${
+          isUnread
+            ? 'chat-unread-ring text-zinc-100'
+            : active
+              ? 'bg-white/[0.085] text-zinc-100'
+              : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200'
         }`}
       >
         <div className="min-w-0 flex-1">
@@ -147,6 +163,9 @@ export function App() {
           ) : (
             <>
               <div className="flex items-center gap-1.5">
+                {isRunning && (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
+                )}
                 <div className="truncate text-[12.5px] font-medium">{c.title}</div>
                 {pendingApprovals > 0 && (
                   <span
@@ -157,6 +176,10 @@ export function App() {
               </div>
               <div className="font-mono-code mt-0.5 truncate text-[10px] text-zinc-500">
                 {node?.name || c.nodeId} · {c.agent}
+              </div>
+              <div className="font-mono-code mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-500/85 tabular-nums">
+                <span>{formatSidebarDate(c.updatedAt)}</span>
+                {isRunning && <span className="text-sky-400">运行中</span>}
               </div>
             </>
           )}
