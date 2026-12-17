@@ -76,13 +76,8 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-6 py-6 overflow-y-auto h-full">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-[-0.02em] text-zinc-100">EasyTier 设备管理</h1>
-          <p className="mt-1 text-xs text-zinc-400">
-            零守护进程 SSH 接入。支持自动扫描 agy / claude / codex / penguin，也可手动勾选每台设备启用的 Agent。
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-xl font-semibold tracking-[-0.02em] text-zinc-100">设备管理</h1>
         <Button variant="primary" onClick={onOpenConnect}>
           <PlugZap className="h-3.5 w-3.5" /> 连接新设备
         </Button>

@@ -975,11 +975,11 @@ export function ChatPage({
                 e.currentTarget.blur();
                 onOpenHistory(selectedNodeId, selectedAgent);
               }}
-              title="读取并导入当前设备 Agent 的原生历史对话"
+              title="历史对话"
               className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-1.5 text-xs text-zinc-300 transition-colors hover:border-white/[0.16] hover:bg-white/[0.05] hover:text-zinc-100 cursor-pointer outline-none"
             >
               <History className="h-3.5 w-3.5 text-zinc-400" />
-              <span>远端历史</span>
+              <span>历史对话</span>
             </button>
           )}
 
@@ -1031,11 +1031,8 @@ export function ChatPage({
                 <span>已连接 {nodes.filter((n) => n.status === 'online').length} 台 EasyTier 服务器</span>
               </div>
               <h1 className="mt-2 text-2xl font-semibold tracking-[-0.025em] text-zinc-100">
-                选择服务器、模型与目录，开始跨设备协作
+                开始跨设备协作
               </h1>
-              <p className="mt-2 text-[13.5px] leading-relaxed text-zinc-400">
-                输入 <span className="font-mono-code rounded border border-sky-400/25 bg-sky-400/10 px-1.5 py-0.5 text-xs text-sky-300">@</span> 即可通过 SSH 派发给其他服务器上的 Agent；支持表格、KaTeX 公式、代码高亮、HTML/SVG 实时预览、历史回滚、编辑重跑与对话分支。
-              </p>
 
               <div className="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {starterCards.map((card, i) => (

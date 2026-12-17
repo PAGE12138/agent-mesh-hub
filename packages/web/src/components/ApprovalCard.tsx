@@ -128,9 +128,7 @@ export function ApprovalCard({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <span className="text-[11px] text-zinc-400">Agent 当前已暂停，等待你的选择后继续执行</span>
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
             <Button
               size="sm"
               variant="primary"
@@ -172,7 +170,6 @@ export function ApprovalCard({
                 取消
               </Button>
             )}
-          </div>
         </div>
       </div>
     </motion.div>

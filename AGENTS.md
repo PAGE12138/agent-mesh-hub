@@ -25,6 +25,7 @@
    - Dual themes: **Obsidian Dark** & **Studio Paper Light** (`html[data-theme="light"]` in `packages/web/src/index.css`). Keep both themes visually harmonious whenever adding new components or background classes.
    - Keep buttons strictly `shrink-0 whitespace-nowrap`; keep hover tooltips clean on message action icons.
    - Pure HTTP compatibility: always use `copyToClipboard` from `packages/web/src/lib/clipboard.ts` instead of bare `navigator.clipboard.writeText`.
+   - **No Explanatory Subtitle Clutter (Strict)**: Never add verbose explanatory subtitle sentences or instructional small-print under page/modal titles or footers (e.g. "实时读取各节点…", "输入 user@IP 即可自动…"). Keep titles short and direct (`历史对话`, `添加工作区`, `连接设备`, `设备管理`) and let clean UI affordances speak for themselves.
 5. **Model Caching**: Never auto-poll SSH for models on every popover open. Always read from SQLite `model_cache` + Zustand `modelsCache`; only re-fetch SSH when the user explicitly clicks Refresh (`?refresh=1`).
 
 ## Build, Run & Verification Commands

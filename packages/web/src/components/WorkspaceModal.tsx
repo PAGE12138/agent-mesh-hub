@@ -80,8 +80,7 @@ export function WorkspaceModal({ open, onClose }: { open: boolean; onClose: () =
     <Modal
       open={open}
       onClose={onClose}
-      title="添加服务器工作区"
-      subtitle="选择任意 EasyTier 服务器及该机器上的目录；此后在该工作区新建对话将默认绑定此服务器与目录。"
+      title="添加工作区"
       maxWidth="max-w-xl"
     >
       <form onSubmit={handleCreate} className="space-y-4">

@@ -111,8 +111,7 @@ export function QuickConnectModal({ open, onClose }: { open: boolean; onClose: (
     <Modal
       open={open}
       onClose={onClose}
-      title="快速接入 EasyTier 设备"
-      subtitle="输入 user@IP 即可自动免密授权、识别内存/GPU/已装 Agent 并完成零守护初始化。"
+      title="连接设备"
     >
       <form onSubmit={handleConnect} className="space-y-4">
         <div className="space-y-1.5">

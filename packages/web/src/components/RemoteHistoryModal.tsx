@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUpRight,
@@ -85,6 +85,7 @@ export function RemoteHistoryModal({
 
   const [importing, setImporting] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
+  const wasOpenRef = useRef(false);
 
   const currentNode = useMemo(() => nodes.find((n) => n.id === nodeId) || nodes[0] || null, [nodes, nodeId]);
   const availableAgents = useMemo<AgentType[]>(() => {
@@ -95,9 +96,16 @@ export function RemoteHistoryModal({
     return valid.length > 0 ? valid : ['agy', 'claude', 'codex', 'penguin'];
   }, [currentNode]);
 
-  // Initialize node/agent when modal opens
+  // Initialize node/agent ONLY when modal transitions from closed -> open
+  // (never reset selection when background SSE health probes refresh `nodes`!)
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     const picked =
       (initialNodeId ? nodes.find((n) => n.id === initialNodeId) : null) ||
       nodes.find((n) => n.status === 'online') ||
@@ -275,19 +283,12 @@ export function RemoteHistoryModal({
             className="flex h-[80vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#111114]/96 shadow-[0_28px_90px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-2xl"
           >
             {/* Header */}
-            <div className="flex shrink-0 items-start justify-between gap-4 border-b border-white/[0.07] px-6 py-4">
-              <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.1] bg-white/[0.04] text-sky-400">
+            <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.07] px-6 py-3.5">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.1] bg-white/[0.04] text-sky-400">
                   <History className="h-4 w-4" />
                 </div>
-                <div>
-                  <h3 className="text-[15px] font-semibold tracking-tight text-zinc-100">
-                    远端 Agent 历史对话
-                  </h3>
-                  <p className="mt-0.5 text-xs text-zinc-400">
-                    实时读取各节点 agy / Claude / Codex / Penguin 的原生会话记录，预览并一键导入续聊
-                  </p>
-                </div>
+                <h3 className="text-[15px] font-semibold tracking-tight text-zinc-100">历史对话</h3>
               </div>
               <button
                 type="button"
@@ -548,21 +549,6 @@ export function RemoteHistoryModal({
                           ),
                         )
                       )}
-                    </div>
-
-                    {/* Footer Hint */}
-                    <div className="shrink-0 border-t border-white/[0.05] bg-black/25 px-5 py-2 text-[11px] text-zinc-500">
-                      导入后将自动绑定该会话的原生 Session ID，后续发消息会直接通过{' '}
-                      <span className="font-mono-code text-zinc-400">
-                        {activeMeta.agent === 'agy'
-                          ? '--resume'
-                          : activeMeta.agent === 'codex'
-                            ? 'codex exec resume'
-                            : activeMeta.agent === 'claude'
-                              ? 'claude -p --resume'
-                              : 'penguin run --session'}
-                      </span>{' '}
-                      无缝延续原上下文。
                     </div>
                   </>
                 )}
