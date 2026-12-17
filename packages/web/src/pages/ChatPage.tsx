@@ -12,6 +12,7 @@ import {
   GitBranch,
   GitFork,
   History,
+  ImagePlus,
   Loader2,
   Network,
   PanelRightClose,
@@ -20,14 +21,18 @@ import {
   RefreshCw,
   RotateCcw,
   Server,
+  Shield,
+  ShieldCheck,
   Sparkles,
   Square,
-  Wrench,
+  X,
   XCircle,
 } from 'lucide-react';
-import type { AgentType, ChatMessageRecord, DelegationRecord, MentionRef, NodeRecord } from '@agenthub/shared';
+import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, NodeRecord, PermissionMode } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
+import { AgentActivityFeed } from '../components/AgentActivityFeed';
+import { ApprovalCard } from '../components/ApprovalCard';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
 import { ModelPickerPopover } from '../components/ModelPickerPopover';
 import { FolderPickerPopover } from '../components/FolderPickerPopover';
@@ -248,6 +253,7 @@ function AssistantMessageBlock({
   msg,
   nodes,
   delegations,
+  approvals,
   onInspectDelegation,
   onCopy,
   onRegenerate,
@@ -258,6 +264,7 @@ function AssistantMessageBlock({
   msg: ChatMessageRecord;
   nodes: NodeRecord[];
   delegations: DelegationRecord[];
+  approvals: ApprovalRecord[];
   onInspectDelegation: (id: string) => void;
   onCopy: () => void;
   onRegenerate: () => void;
@@ -265,10 +272,10 @@ function AssistantMessageBlock({
   onRollback: () => void;
   onOpenArtifact: (artifact: PreviewArtifact) => void;
 }) {
-  const [stepsOpen, setStepsOpen] = useState(msg.status === 'streaming');
   const [copied, setCopied] = useState(false);
   const node = nodes.find((n) => n.id === msg.nodeId);
   const relatedDelegations = delegations.filter((d) => d.parentMessageId === msg.id);
+  const relatedApprovals = approvals.filter((a) => a.messageId === msg.id);
 
   const handleCopy = () => {
     onCopy();
@@ -304,52 +311,22 @@ function AssistantMessageBlock({
         )}
       </div>
 
-      {msg.steps.length > 0 && (
-        <div className="ml-8">
-          <button
-            type="button"
-            onClick={() => setStepsOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.02] px-2.5 py-1 text-[11.5px] text-zinc-400 transition-colors hover:border-white/[0.14] hover:text-zinc-200 cursor-pointer"
-          >
-            <Wrench className="h-3 w-3" />
-            <span>执行步骤 ({msg.steps.length})</span>
-            {stepsOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-          </button>
+      <AgentActivityFeed
+        steps={msg.steps}
+        isStreaming={msg.status === 'streaming'}
+        totalDurationMs={msg.durationMs}
+      />
 
-          <AnimatePresence initial={false}>
-            {stepsOpen && (
-              <motion.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: 'auto', opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.15 }}
-                className="mt-2 space-y-1.5 overflow-hidden border-l border-white/[0.08] pl-3"
-              >
-                {msg.steps.map((st) => (
-                  <div key={st.id} className="flex items-start gap-2 text-xs">
-                    {msg.status === 'streaming' && st.status === 'running' ? (
-                      <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-sky-400" />
-                    ) : st.status === 'error' || (msg.status === 'error' && st.status === 'running') ? (
-                      <XCircle className="mt-0.5 h-3 w-3 shrink-0 text-red-400" />
-                    ) : (
-                      <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-zinc-500" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-zinc-300">{st.title}</div>
-                      {st.detail && (
-                        <div className="font-mono-code truncate text-[11px] text-zinc-500">{st.detail}</div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </motion.div>
-            )}
-          </AnimatePresence>
+      {relatedDelegations.length > 0 && (
+        {relatedApprovals.length > 0 && (
+        <div className="ml-8 space-y-2">
+          {relatedApprovals.map((a) => (
+            <ApprovalCard key={a.id} approval={a} nodes={nodes} />
+          ))}
         </div>
       )}
 
-      {relatedDelegations.length > 0 && (
-        <div className="ml-8">
+      <div className="ml-8">
           {relatedDelegations.map((d) => (
             <InlineDelegationCard
               key={d.id}
@@ -357,6 +334,14 @@ function AssistantMessageBlock({
               nodes={nodes}
               onInspect={() => onInspectDelegation(d.id)}
             />
+          ))}
+        </div>
+      )}
+
+      {relatedApprovals.length > 0 && (
+        <div className="ml-8 space-y-2">
+          {relatedApprovals.map((a) => (
+            <ApprovalCard key={a.id} approval={a} nodes={nodes} />
           ))}
         </div>
       )}
@@ -416,6 +401,7 @@ function UserMessageBlock({
   onEditRerun,
   onBranch,
   onRollback,
+  onPreviewImage,
 }: {
   msg: ChatMessageRecord;
   isStreaming: boolean;
@@ -423,6 +409,7 @@ function UserMessageBlock({
   onEditRerun: (nextText: string) => Promise<void>;
   onBranch: () => void;
   onRollback: () => void;
+  onPreviewImage?: (att: ChatAttachment) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(msg.content);
@@ -487,10 +474,29 @@ function UserMessageBlock({
       className="group flex flex-col items-end gap-1"
     >
       <div className="max-w-[88%] rounded-2xl border border-white/[0.09] bg-white/[0.055] px-4 py-3 text-[14px] leading-relaxed text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
+        {msg.attachments && msg.attachments.length > 0 && (
+          <div className="mb-2.5 flex flex-wrap gap-2">
+            {msg.attachments.map((att) => (
+              <button
+                key={att.id}
+                type="button"
+                onClick={() => onPreviewImage?.(att)}
+                title={`点击查看大图 · ${att.name}`}
+                className="group/img relative overflow-hidden rounded-xl border border-white/[0.12] bg-black/20 cursor-pointer"
+              >
+                <img
+                  src={att.url}
+                  alt={att.name}
+                  className="h-24 max-w-[200px] object-cover transition-transform duration-150 group-hover/img:scale-[1.03]"
+                />
+              </button>
+            ))}
+          </div>
+        )}
         {hasRichMarkdown(msg.content) ? (
           <MarkdownView content={msg.content} />
         ) : (
-          <div className="whitespace-pre-wrap">{renderUserTextWithMentions(msg.content)}</div>
+          <div className="whitespace-pre-wrap break-words">{renderUserTextWithMentions(msg.content)}</div>
         )}
       </div>
 
@@ -542,6 +548,7 @@ export function ChatPage({
     activeChatId,
     messagesByChat,
     delegations,
+    approvals,
     meshDrawerOpen,
     setMeshDrawerOpen,
     openDelegationDrawer,
@@ -566,13 +573,20 @@ export function ChatPage({
   const [draftModel, setDraftModel] = useState('');
   const [draftCwd, setDraftCwd] = useState('~');
   const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null);
+  const [draftPermissionMode, setDraftPermissionMode] = useState<PermissionMode>('auto');
   const [previewArtifact, setPreviewArtifact] = useState<PreviewArtifact | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<ChatAttachment | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const selectedNodeId = activeConv?.nodeId || draftNodeId || defaultNode?.id || '';
   const selectedAgent = activeConv?.agent || draftAgent;
   const selectedModel = activeConv ? activeConv.model : draftModel;
   const selectedCwd = activeConv?.cwd || draftCwd;
   const selectedWorkspaceId = activeConv ? activeConv.workspaceId : draftWorkspaceId;
+  const selectedPermissionMode: PermissionMode = activeConv?.permissionMode || draftPermissionMode;
 
   const [input, setInput] = useState('');
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -581,7 +595,7 @@ export function ChatPage({
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, messages[messages.length - 1]?.content?.length]);
+  }, [messages.length, messages[messages.length - 1]?.content?.length, approvals.length]);
 
   const handleSelectAgent = async (nodeId: string, agent: AgentType) => {
     const switchingNode = nodeId !== selectedNodeId;
@@ -610,6 +624,20 @@ export function ChatPage({
     setDraftModel(model);
     if (activeConv) await api.updateChat(activeConv.id, { model });
     showToast(model ? `已切换模型：${model}` : '已恢复远端默认模型');
+  };
+
+  const handleTogglePermissionMode = async () => {
+    const next: PermissionMode = selectedPermissionMode === 'ask' ? 'auto' : 'ask';
+    setDraftPermissionMode(next);
+    if (activeConv) {
+      const { conversation } = await api.updateChat(activeConv.id, { permissionMode: next });
+      upsertConversationLocal(conversation);
+    }
+    showToast(
+      next === 'ask'
+        ? '已开启审批确认模式：Agent 执行敏感命令或跨机操作时会在网页端弹窗等待你批准'
+        : '已切换为自动执行模式：Agent 将自动放行常规工具操作',
+    );
   };
 
   const handleSaveCwd = async (nextCwd: string) => {
@@ -723,9 +751,45 @@ export function ChatPage({
     setTimeout(() => textareaRef.current?.focus(), 0);
   };
 
+  const uploadImageFiles = async (files: File[]) => {
+    const imgs = files.filter((f) => f.type.startsWith('image/'));
+    if (imgs.length === 0) return;
+    if (pendingAttachments.length + imgs.length > 6) {
+      showToast('单条消息最多附带 6 张图片');
+    }
+    const batch = imgs.slice(0, Math.max(0, 6 - pendingAttachments.length));
+    if (batch.length === 0) return;
+
+    setUploadingImage(true);
+    try {
+      for (const file of batch) {
+        if (file.size > 12 * 1024 * 1024) {
+          showToast(`图片 ${file.name} 超过 12 MB 限制`);
+          continue;
+        }
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('读取图片失败'));
+          reader.readAsDataURL(file);
+        });
+        const { attachment } = await api.uploadImage({
+          name: file.name || `screenshot-${Date.now()}.png`,
+          mimeType: file.type || 'image/png',
+          dataBase64: dataUrl,
+        });
+        setPendingAttachments((prev) => [...prev, attachment]);
+      }
+    } catch (err) {
+      showToast(`上传图片失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
   const handleSend = async () => {
     const text = input.trim();
-    if (!text || isStreaming) return;
+    if ((!text && pendingAttachments.length === 0) || isStreaming || uploadingImage) return;
     if (nodes.length === 0) {
       onOpenConnect();
       return;
@@ -739,11 +803,13 @@ export function ChatPage({
         agent: selectedAgent,
         model: selectedModel,
         cwd: selectedCwd,
+        permissionMode: selectedPermissionMode,
       });
       if (!created) return;
       chatId = created.id;
     }
 
+    const attachmentsToSend = [...pendingAttachments];
     const mentions: MentionRef[] = [];
     const mentionRegex = /@([a-zA-Z0-9._-]+)(?:\/(agy|claude|codex|penguin))?(?:#([^\s，。！？,]+))?/g;
     for (const m of text.matchAll(mentionRegex)) {
@@ -764,11 +830,13 @@ export function ChatPage({
     }
 
     setInput('');
+    setPendingAttachments([]);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     setMentionQuery(null);
     try {
       await api.sendMessage(chatId, {
         content: text,
+        attachments: attachmentsToSend,
         mentions,
         nodeId: selectedNodeId,
         agent: selectedAgent,
@@ -776,6 +844,7 @@ export function ChatPage({
         cwd: selectedCwd,
       });
     } catch (err) {
+      setPendingAttachments(attachmentsToSend);
       showToast(`发送失败: ${(err as Error).message}`);
     }
   };
@@ -842,6 +911,8 @@ export function ChatPage({
   const chatDelegations = activeChatId ? delegations.filter((d) => d.conversationId === activeChatId) : [];
   const runningChatDelegations = chatDelegations.filter((d) => d.status === 'running').length;
   const hasChatDelegation = chatDelegations.length > 0;
+  const chatApprovals = activeChatId ? approvals.filter((a) => a.conversationId === activeChatId) : [];
+  const pendingChatApprovals = chatApprovals.filter((a) => a.status === 'pending');
 
   return (
     <div className="flex h-full flex-col">
@@ -875,6 +946,36 @@ export function ChatPage({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              void handleTogglePermissionMode();
+            }}
+            title={
+              selectedPermissionMode === 'ask'
+                ? '当前为审批确认模式：点击切换回自动执行'
+                : '当前为自动执行模式：点击开启网页端权限审批'
+            }
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs transition-colors cursor-pointer outline-none ${
+              selectedPermissionMode === 'ask'
+                ? 'border-amber-400/40 bg-amber-400/12 text-amber-300'
+                : 'border-white/[0.08] bg-white/[0.025] text-zinc-400 hover:border-white/[0.16] hover:bg-white/[0.05] hover:text-zinc-100'
+            }`}
+          >
+            {selectedPermissionMode === 'ask' ? (
+              <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
+            ) : (
+              <Shield className="h-3.5 w-3.5" />
+            )}
+            <span>{selectedPermissionMode === 'ask' ? '需要审批' : '自动执行'}</span>
+            {pendingChatApprovals.length > 0 && (
+              <span className="font-mono-code rounded-full bg-amber-400/20 px-1.5 text-[10.5px] font-semibold text-amber-300 animate-pulse">
+                {pendingChatApprovals.length}
+              </span>
+            )}
+          </button>
+
           {onOpenHistory && nodes.length > 0 && (
             <button
               type="button"
@@ -982,6 +1083,7 @@ export function ChatPage({
                     onEditRerun={(nextText) => handleEditRerun(msg.id, nextText)}
                     onBranch={() => void handleBranch(msg.id)}
                     onRollback={() => void handleRollback(msg.id, true)}
+                    onPreviewImage={(att) => setLightboxImage(att)}
                   />
                 ) : (
                   <AssistantMessageBlock
@@ -989,6 +1091,7 @@ export function ChatPage({
                     msg={msg}
                     nodes={nodes}
                     delegations={delegations}
+                    approvals={chatApprovals}
                     onInspectDelegation={(id) => openDelegationDrawer(id)}
                     onCopy={() => {
                       void copyToClipboard(msg.content).then((ok) =>
@@ -1022,7 +1125,68 @@ export function ChatPage({
             )}
           </AnimatePresence>
 
-          <Card className="overflow-hidden border-white/[0.1] bg-[#121216]/90 p-3 shadow-[0_20px_60px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.06)] focus-within:border-white/[0.2]">
+          <Card
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              const dropped = Array.from(e.dataTransfer.files || []);
+              if (dropped.length > 0) void uploadImageFiles(dropped);
+            }}
+            className={`overflow-hidden border-white/[0.1] bg-[#121216]/90 p-3 shadow-[0_20px_60px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.06)] focus-within:border-white/[0.2] ${
+              dragActive ? 'border-sky-400/60 ring-1 ring-sky-400/35' : ''
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const picked = Array.from(e.target.files || []);
+                if (picked.length > 0) void uploadImageFiles(picked);
+                e.target.value = '';
+              }}
+            />
+
+            {(pendingAttachments.length > 0 || uploadingImage) && (
+              <div className="mb-2.5 flex flex-wrap items-center gap-2 px-1">
+                {pendingAttachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className="group/thumb relative overflow-hidden rounded-xl border border-white/[0.12] bg-black/25"
+                  >
+                    <img
+                      src={att.url}
+                      alt={att.name}
+                      onClick={() => setLightboxImage(att)}
+                      className="h-14 w-14 object-cover cursor-pointer"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))
+                      }
+                      title="移除图片"
+                      className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-zinc-100 opacity-85 transition-opacity hover:bg-red-500 hover:opacity-100 cursor-pointer"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                ))}
+                {uploadingImage && (
+                  <div className="flex h-14 w-14 items-center justify-center rounded-xl border border-dashed border-white/[0.15] bg-white/[0.03] text-zinc-400">
+                    <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+                  </div>
+                )}
+              </div>
+            )}
+
             <textarea
               ref={textareaRef}
               rows={2}
@@ -1034,6 +1198,21 @@ export function ChatPage({
                 el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
               }}
               onPaste={(e) => {
+                // 1. Check clipboard for pasted image(s) first (e.g. screenshots Ctrl+V)
+                const imgFiles: File[] = [];
+                for (const item of Array.from(e.clipboardData.items || [])) {
+                  if (item.kind === 'file' && item.type.startsWith('image/')) {
+                    const f = item.getAsFile();
+                    if (f) imgFiles.push(f);
+                  }
+                }
+                if (imgFiles.length > 0) {
+                  e.preventDefault();
+                  void uploadImageFiles(imgFiles);
+                  return;
+                }
+
+                // 2. Auto-convert pasted HTML tables into GFM Markdown tables
                 const html = e.clipboardData.getData('text/html');
                 const converted = html ? convertPastedHtmlWithTables(html) : null;
                 if (converted) {
@@ -1052,12 +1231,21 @@ export function ChatPage({
                 }
               }}
               onKeyDown={handleKeyDown}
-              placeholder={`向 ${nodes.find((n) => n.id === selectedNodeId)?.name || 'Agent'} (${selectedCwd}) 发送指令，支持粘贴表格与 Markdown，输入 @ 可派发给其他服务器...`}
+              placeholder={`向 ${nodes.find((n) => n.id === selectedNodeId)?.name || 'Agent'} (${selectedCwd}) 发送指令，支持粘贴截图/图片、表格与 Markdown，输入 @ 派发给其他服务器...`}
               className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
 
             <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadingImage || pendingAttachments.length >= 6}
+                  title="上传或直接 Ctrl+V 粘贴图片（支持拖放）"
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-white/[0.16] hover:bg-white/[0.07] hover:text-zinc-100 disabled:opacity-40 cursor-pointer"
+                >
+                  <ImagePlus className="h-3.5 w-3.5" /> 图片
+                </button>
                 <button
                   type="button"
                   onClick={triggerAtButton}
@@ -1066,7 +1254,7 @@ export function ChatPage({
                   <AtSign className="h-3.5 w-3.5" /> 协同派发
                 </button>
                 <Badge tone="neutral" className="font-mono-code hidden sm:inline-flex">
-                  Enter 发送 · Shift+Enter 换行
+                  Enter 发送 · Ctrl+V 贴图
                 </Badge>
               </div>
 
@@ -1077,7 +1265,7 @@ export function ChatPage({
               ) : (
                 <button
                   type="button"
-                  disabled={!input.trim()}
+                  disabled={(!input.trim() && pendingAttachments.length === 0) || uploadingImage}
                   onClick={() => void handleSend()}
                   className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-zinc-100 text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
                 >
@@ -1090,6 +1278,38 @@ export function ChatPage({
       </div>
 
       <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />
+
+      {/* Image Lightbox Modal */}
+      <AnimatePresence>
+        {lightboxImage && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            onClick={() => setLightboxImage(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-md"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-h-[90vh] max-w-[90vw] overflow-hidden rounded-2xl border border-white/[0.12] bg-[#111114] p-2 shadow-2xl"
+            >
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                className="absolute right-3 top-3 flex h-8 w-8 items-center justify-center rounded-full bg-black/70 text-zinc-100 hover:bg-black cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+              <img
+                src={lightboxImage.url}
+                alt={lightboxImage.name}
+                className="max-h-[82vh] max-w-[84vw] rounded-xl object-contain"
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

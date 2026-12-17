@@ -18,7 +18,7 @@ import {
   Sun,
   Trash2,
 } from 'lucide-react';
-import type { AgentType, ChatMessageRecord, ConversationRecord, DelegationRecord, NodeRecord } from '@agenthub/shared';
+import type { AgentType, ApprovalRecord, ChatMessageRecord, ConversationRecord, DelegationRecord, NodeRecord } from '@agenthub/shared';
 import { api } from './api';
 import { useAppStore, type NavTab } from './store';
 import { AmbientField3D } from './components/AmbientField3D';
@@ -46,6 +46,7 @@ export function App() {
     nodes,
     workspaces,
     conversations,
+    approvals,
     activeChatId,
     setActiveChatId,
     createNewChat,
@@ -57,6 +58,7 @@ export function App() {
     removeConversationLocal,
     upsertMessageLocal,
     upsertDelegationLocal,
+    upsertApprovalLocal,
     showToast,
   } = useAppStore();
 
@@ -87,10 +89,11 @@ export function App() {
         if (msg.type === 'conversation.updated') upsertConversationLocal(msg.payload as ConversationRecord);
         if (msg.type === 'message.updated') upsertMessageLocal(msg.payload as ChatMessageRecord);
         if (msg.type === 'delegation.updated') upsertDelegationLocal(msg.payload as DelegationRecord);
+        if (msg.type === 'approval.updated') upsertApprovalLocal(msg.payload as ApprovalRecord);
       } catch {}
     };
     return () => es.close();
-  }, [refreshAll, upsertNodeLocal, upsertConversationLocal, upsertMessageLocal, upsertDelegationLocal]);
+  }, [refreshAll, upsertNodeLocal, upsertConversationLocal, upsertMessageLocal, upsertDelegationLocal, upsertApprovalLocal]);
 
   const commitRename = async (chatId: string) => {
     const clean = renameDraft.trim();
@@ -109,6 +112,7 @@ export function App() {
     const active = tab === 'chat' && activeChatId === c.id;
     const node = nodes.find((n) => n.id === c.nodeId);
     const isRenaming = renamingId === c.id;
+    const pendingApprovals = approvals.filter((a) => a.conversationId === c.id && a.status === 'pending').length;
 
     return (
       <div
@@ -142,7 +146,15 @@ export function App() {
             />
           ) : (
             <>
-              <div className="truncate text-[12.5px] font-medium">{c.title}</div>
+              <div className="flex items-center gap-1.5">
+                <div className="truncate text-[12.5px] font-medium">{c.title}</div>
+                {pendingApprovals > 0 && (
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full bg-amber-400 animate-pulse"
+                    title={`有 ${pendingApprovals} 项待审批权限请求`}
+                  />
+                )}
+              </div>
               <div className="font-mono-code mt-0.5 truncate text-[10px] text-zinc-500">
                 {node?.name || c.nodeId} · {c.agent}
               </div>
@@ -295,15 +307,15 @@ export function App() {
           </div>
         ) : (
           <>
-            {/* Brand + Controls */}
-            <div className="mb-4 flex items-center justify-between px-1.5">
+            {/* Brand + Minimal Window Controls (De-crowded) */}
+            <div className="mb-3.5 flex items-center justify-between px-1.5">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.05]">
                   <Network className="h-3.5 w-3.5 text-zinc-100" />
                 </div>
-                <span className="text-[14px] font-semibold tracking-[-0.02em] text-zinc-100">AgentMesh</span>
+                <span className="text-[14.5px] font-semibold tracking-[-0.02em] text-zinc-100">AgentMesh</span>
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -311,42 +323,9 @@ export function App() {
                     toggleTheme();
                   }}
                   title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer outline-none"
                 >
                   {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    openRemoteHistory();
-                  }}
-                  title="读取远端 Agent 历史对话"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
-                >
-                  <History className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    setWorkspaceModalOpen(true);
-                  }}
-                  title="添加服务器工作区"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
-                >
-                  <FolderPlus className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    void createNewChat();
-                  }}
-                  title="新建对话"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
-                >
-                  <Plus className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
@@ -355,7 +334,7 @@ export function App() {
                     toggleSidebar();
                   }}
                   title="收起侧边栏"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-400 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer outline-none"
                 >
                   <PanelLeftClose className="h-3.5 w-3.5" />
                 </button>
@@ -363,7 +342,7 @@ export function App() {
             </div>
 
         {/* Segmented Top Navigation (2 Tabs: 对话 / 设备管理) */}
-        <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl border border-white/[0.07] bg-black/30 p-1">
+        <div className="mb-2.5 grid grid-cols-2 gap-1 rounded-xl border border-white/[0.07] bg-black/30 p-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = tab === item.key;
@@ -391,6 +370,33 @@ export function App() {
               </button>
             );
           })}
+        </div>
+
+        {/* Quick Primary Actions: New Chat + Remote History */}
+        <div className="mb-4 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              void createNewChat();
+            }}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] cursor-pointer outline-none"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>新建对话</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              openRemoteHistory();
+            }}
+            title="读取远端设备 Agent 历史对话"
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-2.5 py-1.5 text-xs text-zinc-400 transition-colors hover:border-white/[0.16] hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer outline-none"
+          >
+            <History className="h-3.5 w-3.5" />
+            <span>历史</span>
+          </button>
         </div>
 
         {/* Workspaces & Grouped Conversations */}

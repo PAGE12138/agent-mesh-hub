@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import type { AgentType, ChatStep, MentionRef, NodeRecord } from '@agenthub/shared';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import type { AgentType, ChatAttachment, ChatStep, MentionRef, NodeRecord, PermissionMode } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { shellQuote } from '../ssh/node-pool.js';
@@ -30,18 +32,91 @@ function cleanStderr(raw: string): string {
 
 function summarizeToolInput(name: string, input: Record<string, unknown>): string {
   if (name.includes('dispatch_to_agent')) {
-    return `-> ${String(input.target_node_id || '')}/${String(input.target_agent || 'agy')}: ${String(input.task_prompt || '').slice(0, 100)}`;
+    return `-> ${String(input.target_node_id || '')}/${String(input.target_agent || 'agy')}: ${String(input.task_prompt || '').slice(0, 120)}`;
   }
   if (name.includes('remote_ssh_exec')) {
-    return `${String(input.target_node_id || '')}: ${String(input.command || '').slice(0, 120)}`;
+    return `${String(input.target_node_id || '')}: ${String(input.command || '').slice(0, 140)}`;
   }
   if (name.includes('remote_file_write') || name.includes('remote_file_read')) {
     return `${String(input.target_node_id || '')}:${String(input.remote_path || '')}`;
   }
-  if (typeof input.command === 'string') return input.command.slice(0, 120);
+  if (typeof input.command === 'string') return input.command.slice(0, 160);
+  if (typeof input.CommandLine === 'string') return input.CommandLine.slice(0, 160);
   if (typeof input.file_path === 'string') return input.file_path;
+  if (typeof input.Path === 'string') return input.Path;
   if (typeof input.path === 'string') return input.path;
-  return JSON.stringify(input).slice(0, 120);
+  if (typeof input.pattern === 'string') return input.pattern;
+  if (typeof input.query === 'string') return input.query.slice(0, 140);
+  if (typeof input.url === 'string') return input.url.slice(0, 140);
+  return JSON.stringify(input).slice(0, 140);
+}
+
+function formatToolInputPreview(input: Record<string, unknown>): string | undefined {
+  if (!input || Object.keys(input).length === 0) return undefined;
+  if (typeof input.command === 'string' && Object.keys(input).length <= 3) {
+    return input.command.slice(0, 900);
+  }
+  if (typeof input.CommandLine === 'string' && Object.keys(input).length <= 3) {
+    return input.CommandLine.slice(0, 900);
+  }
+  try {
+    return JSON.stringify(input, null, 2).slice(0, 900);
+  } catch {
+    return undefined;
+  }
+}
+
+function formatToolOutputPreview(raw: unknown): string | undefined {
+  if (raw == null) return undefined;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return trimmed ? trimmed.slice(0, 1200) : undefined;
+  }
+  if (Array.isArray(raw)) {
+    const parts = raw
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+          const rec = item as Record<string, unknown>;
+          if (typeof rec.text === 'string') return rec.text;
+          if (typeof rec.content === 'string') return rec.content;
+        }
+        return '';
+      })
+      .filter(Boolean);
+    const joined = parts.join('\n').trim();
+    return joined ? joined.slice(0, 1200) : undefined;
+  }
+  if (typeof raw === 'object') {
+    try {
+      const s = JSON.stringify(raw, null, 2).trim();
+      return s && s !== '{}' ? s.slice(0, 1200) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return String(raw).slice(0, 1200);
+}
+
+function loadAttachmentPayloads(attachments?: ChatAttachment[]): Array<{ name: string; b64: string; origName: string }> {
+  if (!Array.isArray(attachments) || attachments.length === 0) return [];
+  const uploadsDir = path.join(config.dataDir, 'uploads');
+  const out: Array<{ name: string; b64: string; origName: string }> = [];
+  for (let i = 0; i < Math.min(attachments.length, 6); i++) {
+    const att = attachments[i];
+    if (!att || typeof att.url !== 'string') continue;
+    const base = path.basename(att.url);
+    if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|gif)$/i.test(base)) continue;
+    const fullPath = path.join(uploadsDir, base);
+    if (!existsSync(fullPath)) continue;
+    const ext = path.extname(base).toLowerCase() || '.png';
+    out.push({
+      name: `img-${i + 1}${ext}`,
+      b64: readFileSync(fullPath).toString('base64'),
+      origName: att.name || base,
+    });
+  }
+  return out;
 }
 
 function buildSystemPrompt(opts: {
@@ -49,6 +124,7 @@ function buildSystemPrompt(opts: {
   agent: AgentType;
   allNodes: NodeRecord[];
   mentions: MentionRef[];
+  permissionMode: PermissionMode;
   depth: number;
 }): string {
   const fleetLines = opts.allNodes.map(
@@ -81,6 +157,10 @@ function buildSystemPrompt(opts: {
     '- `remote_ssh_exec(target_node_id, command, cwd?)`: Run shell commands directly on any EasyTier server.',
     '- `remote_file_read(target_node_id, remote_path)` / `remote_file_write(target_node_id, remote_path, content)`: Read/write files directly on any EasyTier server.',
     '- `fleet_nodes()`: Refresh current online nodes and available memory.',
+    '- `request_user_approval(tool_name, summary, command_or_detail?, risk_level?)`: Pause and request explicit interactive approval from the user in the Web UI before risky or high-impact actions.',
+    opts.permissionMode === 'ask'
+      ? '\n## IMPORTANT: Interactive Approval Mode is ENABLED\nBefore executing shell commands that modify files, install packages, restart services, delete data, or write/overwrite files, you MUST call MCP tool `request_user_approval` (from MCP server `agenthub`) first and wait for the user\'s explicit decision in the Web UI. If denied, do NOT execute the action and explain cleanly.'
+      : '',
     opts.depth > 0
       ? '\nNote: You are currently executing a delegated subtask. Focus concisely on completing your assigned task and return clear, verified results.'
       : '',
@@ -98,9 +178,11 @@ export async function runHeadlessAgent(opts: {
   model?: string;
   cwd: string;
   prompt: string;
+  attachments?: ChatAttachment[];
   mentions: MentionRef[];
   conversationId: string;
   messageId: string;
+  permissionMode?: PermissionMode;
   remoteSessionId?: string | null;
   depth?: number;
   signal?: AbortSignal;
@@ -123,11 +205,13 @@ export async function runHeadlessAgent(opts: {
 
   const mcpUrl = `${config.publicUrl}/mcp`;
   const allNodes = opts.store.listNodes();
+  const permissionMode: PermissionMode = opts.permissionMode === 'ask' ? 'ask' : 'auto';
   const sysPrompt = buildSystemPrompt({
     node: opts.node,
     agent: opts.agent,
     allNodes,
     mentions: opts.mentions,
+    permissionMode,
     depth,
   });
 
@@ -211,13 +295,32 @@ if (Test-Path $pf) {
       'for d in "$HOME"/.nvm/versions/node/*/bin; do [ -d "$d" ] && export PATH="$d:$PATH"; done; ';
 
     let cmd = '';
+    const imgPayloads = loadAttachmentPayloads(opts.attachments);
+    const posixRemoteImagePaths = imgPayloads.map((img) => `${tmpDir}/${img.name}`);
+    let effectiveUserPrompt = opts.prompt;
+
+    if (!winNode && imgPayloads.length > 0) {
+      // Transfer attached images to remote tmpDir in 1 single SSH exec over stdin
+      const imgBundle = JSON.stringify(imgPayloads.map((img) => ({ name: img.name, b64: img.b64 })));
+      await conn.exec(
+        `mkdir -p ${shellQuote(tmpDir)} && python3 -c 'import sys,json,base64,os; p=sys.argv[1]; [open(os.path.join(p,i["name"]),"wb").write(base64.b64decode(i["b64"])) for i in json.load(sys.stdin)]' ${shellQuote(tmpDir)}`,
+        { stdin: imgBundle, timeoutMs: 15_000 },
+      );
+      const imgLines = posixRemoteImagePaths.map((p, idx) => `- 图片 ${idx + 1} (${imgPayloads[idx].origName}): ${p}`);
+      effectiveUserPrompt = `${opts.prompt}\n\n[用户附带了 ${imgPayloads.length} 张图片，已上传至本机临时路径，请直接读取查看图片内容后作答：\n${imgLines.join('\n')}\n]`;
+    }
 
     if (winNode) {
+      const winImgHint =
+        imgPayloads.length > 0
+          ? `\n\n[用户附带了 ${imgPayloads.length} 张图片，已保存在本次任务的临时目录 %TEMP%\\agenthub-chat\\${runId}\\ 下（文件名：${imgPayloads.map((i) => i.name).join(', ')}），请直接读取查看图片内容后作答]`
+          : '';
+      const winUserPrompt = `${opts.prompt}${winImgHint}`;
       const combinedPrompt = opts.remoteSessionId
         ? opts.mentions.length > 0
-          ? `${sysPrompt}\n\n---\n\n${opts.prompt}`
-          : opts.prompt
-        : `${sysPrompt}\n\n---\n\nUser Request:\n${opts.prompt}`;
+          ? `${sysPrompt}\n\n---\n\n${winUserPrompt}`
+          : winUserPrompt
+        : `${sysPrompt}\n\n---\n\nUser Request:\n${winUserPrompt}`;
 
       const mcpJson = JSON.stringify(
         {
@@ -233,12 +336,13 @@ if (Test-Path $pf) {
         2,
       );
 
-      // Stream JSON bundle via stdin (avoids Windows cmd.exe 8191-char command line limit!)
+      // Stream JSON bundle (including optional images) via stdin (avoids Windows cmd.exe 8191-char limit!)
       const bundleJson = JSON.stringify({
         sys: sysPrompt,
-        prompt: opts.prompt,
+        prompt: winUserPrompt,
         combined: combinedPrompt,
         mcp: mcpJson,
+        images: imgPayloads.map((img) => ({ name: img.name, b64: img.b64 })),
       });
 
       const prepPs = `
@@ -251,9 +355,16 @@ $b = $raw | ConvertFrom-Json
 [System.IO.File]::WriteAllText((Join-Path $dir 'prompt.md'), [string]$b.prompt, $utf8)
 [System.IO.File]::WriteAllText((Join-Path $dir 'combined.md'), [string]$b.combined, $utf8)
 [System.IO.File]::WriteAllText((Join-Path $dir 'mcp.json'), [string]$b.mcp, $utf8)
+if ($b.images) {
+  foreach ($img in @($b.images)) {
+    if ($img.name -and $img.b64) {
+      [System.IO.File]::WriteAllBytes((Join-Path $dir ([string]$img.name)), [Convert]::FromBase64String([string]$img.b64))
+    }
+  }
+}
 ${opts.agent === 'agy' ? `try { & agy mcp add --type http --header ${psSingleQuote(`Authorization: Bearer ${runToken}`)} agenthub ${psSingleQuote(mcpUrl)} *> $null } catch {}` : ''}
 `;
-      const prepRes = await conn.exec(encodePowerShell(prepPs), { stdin: bundleJson, timeoutMs: 12_000 });
+      const prepRes = await conn.exec(encodePowerShell(prepPs), { stdin: bundleJson, timeoutMs: 18_000 });
       if (prepRes.code !== 0) {
         throw new Error(`Windows 临时任务准备失败 (exit ${prepRes.code}): ${cleanStderr(prepRes.stderr).slice(0, 300)}`);
       }
@@ -283,7 +394,9 @@ exit $LASTEXITCODE
           `'-p'`,
           `'--output-format'`, `'stream-json'`,
           `'--verbose'`,
-          `'--dangerously-skip-permissions'`,
+          ...(permissionMode === 'ask'
+            ? [`'--permission-prompt-tool'`, `'mcp__agenthub__permission_prompt'`]
+            : [`'--dangerously-skip-permissions'`]),
           `'--mcp-config'`, `(Join-Path $dir 'mcp.json')`,
           `'--append-system-prompt-file'`, `(Join-Path $dir 'sys.md')`,
         ];
@@ -301,11 +414,15 @@ exit $LASTEXITCODE
         const mcpUrlCfg = psSingleQuote(`mcp_servers.agenthub.url=\\"${mcpUrl}\\"`);
         const mcpHdrCfg = psSingleQuote(`mcp_servers.agenthub.env_http_headers.Authorization=\\"AGENTHUB_AUTH\\"`);
         const mcpTimeoutCfg = psSingleQuote('mcp_servers.agenthub.startup_timeout_sec=5');
+        const winImgArgs = !opts.remoteSessionId
+          ? imgPayloads.flatMap((img) => [`'-i'`, `(Join-Path $dir ${psSingleQuote(img.name)})`])
+          : [];
         const baseArgs = [
           `'--json'`,
           `'--skip-git-repo-check'`,
           `'--dangerously-bypass-approvals-and-sandbox'`,
           ...(model ? [`'-m'`, psSingleQuote(model)] : []),
+          ...winImgArgs,
           `'-c'`, mcpUrlCfg,
           `'-c'`, mcpHdrCfg,
           `'-c'`, mcpTimeoutCfg,
@@ -351,9 +468,9 @@ exit $LASTEXITCODE
     } else if (opts.agent === 'agy') {
       const combinedPrompt = opts.remoteSessionId
         ? opts.mentions.length > 0
-          ? `${sysPrompt}\n\n---\n\n${opts.prompt}`
-          : opts.prompt
-        : `${sysPrompt}\n\n---\n\nUser Request:\n${opts.prompt}`;
+          ? `${sysPrompt}\n\n---\n\n${effectiveUserPrompt}`
+          : effectiveUserPrompt
+        : `${sysPrompt}\n\n---\n\nUser Request:\n${effectiveUserPrompt}`;
 
       // Single SSH roundtrip for prompt + MCP registration
       const prepCmd =
@@ -380,7 +497,7 @@ exit $LASTEXITCODE
         null,
         2,
       );
-      const bundle = JSON.stringify({ sys: sysPrompt, prompt: opts.prompt, mcp: mcpJson });
+      const bundle = JSON.stringify({ sys: sysPrompt, prompt: effectiveUserPrompt, mcp: mcpJson });
       await conn.exec(
         `mkdir -p ${shellQuote(tmpDir)} && python3 -c 'import sys,json,os; d=json.load(sys.stdin); p=sys.argv[1]; open(p+"/sys.md","w").write(d["sys"]); open(p+"/prompt.md","w").write(d["prompt"]); open(p+"/mcp.json","w").write(d["mcp"])' ${shellQuote(tmpDir)}`,
         { stdin: bundle, timeoutMs: 10_000 },
@@ -390,7 +507,9 @@ exit $LASTEXITCODE
         '-p',
         '--output-format stream-json',
         '--verbose',
-        '--dangerously-skip-permissions',
+        permissionMode === 'ask'
+          ? '--permission-prompt-tool mcp__agenthub__permission_prompt'
+          : '--dangerously-skip-permissions',
         `--mcp-config ${shellQuote(`${tmpDir}/mcp.json`)}`,
         `--append-system-prompt-file ${shellQuote(`${tmpDir}/sys.md`)}`,
       ];
@@ -402,21 +521,26 @@ exit $LASTEXITCODE
     } else if (opts.agent === 'codex') {
       const combinedPrompt = opts.remoteSessionId
         ? opts.mentions.length > 0
-          ? `${sysPrompt}\n\n---\n\n${opts.prompt}`
-          : opts.prompt
-        : `${sysPrompt}\n\n---\n\nUser Request:\n${opts.prompt}`;
+          ? `${sysPrompt}\n\n---\n\n${effectiveUserPrompt}`
+          : effectiveUserPrompt
+        : `${sysPrompt}\n\n---\n\nUser Request:\n${effectiveUserPrompt}`;
 
       // Pipe prompt directly over execStream stdin — ZERO extra setup SSH roundtrips!
       const mcpUrlCfg = shellQuote(`mcp_servers.agenthub.url="${mcpUrl}"`);
       const mcpHdrCfg = shellQuote(`mcp_servers.agenthub.http_headers={Authorization="Bearer ${runToken}"}`);
       const mcpTimeoutCfg = shellQuote('mcp_servers.agenthub.startup_timeout_sec=5');
       const modelFlag = model ? `-m ${shellQuote(model)}` : '';
+      const imgFlags =
+        !opts.remoteSessionId && posixRemoteImagePaths.length > 0
+          ? posixRemoteImagePaths.map((p) => `-i ${shellQuote(p)}`).join(' ')
+          : '';
 
       const codexArgs = [
         '--json',
         '--skip-git-repo-check',
         '--dangerously-bypass-approvals-and-sandbox',
         modelFlag,
+        imgFlags,
         `-c ${mcpUrlCfg}`,
         `-c ${mcpHdrCfg}`,
         `-c ${mcpTimeoutCfg}`,
@@ -436,7 +560,7 @@ exit $LASTEXITCODE
       });
       cmd = `${cmd} < ${shellQuote(`${tmpDir}/codex-prompt.md`)}`;
     } else {
-      const combinedPrompt = `${sysPrompt}\n\n---\n\nUser Request:\n${opts.prompt}`;
+      const combinedPrompt = `${sysPrompt}\n\n---\n\nUser Request:\n${effectiveUserPrompt}`;
       await conn.exec(`mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/penguin-prompt.md`)}`, {
         stdin: combinedPrompt,
         timeoutMs: 8000,
@@ -526,12 +650,20 @@ exit $LASTEXITCODE
 
           const status: ChatStep['status'] =
             state === 'DONE' ? 'done' : state === 'ERROR' || state === 'FAILED' ? 'error' : 'running';
-          const isDelegation = stepType.includes('mcp') || String(su.tool_name || '').includes('dispatch');
+          const rawToolName = typeof su.tool_name === 'string' ? su.tool_name : stepType;
+          const cleanToolName = rawToolName.replace(/^mcp__agenthub__/, '');
+          const isDelegation = stepType.includes('mcp') || cleanToolName.includes('dispatch');
+          const isThinking = stepType === 'thought' || stepType === 'thinking';
           const stepTitle = su.tool_name
-            ? `调用工具: ${String(su.tool_name)}`
-            : stepType === 'thought' || stepType === 'thinking'
+            ? `调用工具: ${cleanToolName}`
+            : isThinking
               ? '思考推理'
               : `执行步骤: ${stepType || 'action'}`;
+
+          const inputObj =
+            su.tool_input && typeof su.tool_input === 'object'
+              ? (su.tool_input as Record<string, unknown>)
+              : undefined;
 
           const detailRaw =
             typeof su.command === 'string'
@@ -546,19 +678,35 @@ exit $LASTEXITCODE
                       ? su.thought
                       : typeof su.text === 'string'
                         ? su.text
-                        : su.tool_input && typeof su.tool_input === 'object'
-                          ? summarizeToolInput(String(su.tool_name || ''), su.tool_input as Record<string, unknown>)
+                        : inputObj
+                          ? summarizeToolInput(cleanToolName, inputObj)
                           : undefined;
 
+          const inputPreview =
+            typeof su.command === 'string'
+              ? su.command.slice(0, 900)
+              : inputObj
+                ? formatToolInputPreview(inputObj)
+                : typeof su.thought === 'string'
+                  ? su.thought.slice(0, 900)
+                  : undefined;
+
+          const outputPreview = formatToolOutputPreview(su.output ?? su.result ?? su.stdout ?? su.stderr);
+          const existingIdx = toolStepMap.get(stepKey);
+          const prev = existingIdx !== undefined ? steps[existingIdx] : undefined;
+          const startTs = prev?.ts || Date.now();
           const st: ChatStep = {
             id: stepKey,
-            kind: isDelegation ? 'delegation' : stepType.includes('thought') ? 'thinking' : 'tool',
+            kind: isDelegation ? 'delegation' : isThinking ? 'thinking' : 'tool',
             title: stepTitle,
-            detail: detailRaw ? detailRaw.slice(0, 220) : undefined,
+            detail: detailRaw ? detailRaw.slice(0, 260) : prev?.detail,
+            toolName: isThinking ? undefined : cleanToolName,
+            inputPreview: inputPreview || prev?.inputPreview,
+            outputPreview: outputPreview || prev?.outputPreview,
+            durationMs: status !== 'running' ? Date.now() - startTs : undefined,
             status,
-            ts: Date.now(),
+            ts: startTs,
           };
-          const existingIdx = toolStepMap.get(stepKey);
           if (existingIdx !== undefined) steps[existingIdx] = st;
           else {
             toolStepMap.set(stepKey, steps.length);
@@ -601,7 +749,8 @@ exit $LASTEXITCODE
                   id: `th-${steps.length}`,
                   kind: 'thinking',
                   title: '思考推理',
-                  detail: block.thinking.slice(0, 240),
+                  detail: block.thinking.slice(0, 260),
+                  inputPreview: block.thinking.slice(0, 1200),
                   status: 'done',
                   ts: Date.now(),
                 });
@@ -621,6 +770,8 @@ exit $LASTEXITCODE
                       ? `跨机 SSH: ${cleanName}`
                       : `调用工具: ${cleanName}`,
                   detail: summarizeToolInput(cleanName, input),
+                  toolName: cleanName,
+                  inputPreview: formatToolInputPreview(input),
                   targetNodeId: typeof input.target_node_id === 'string' ? input.target_node_id : undefined,
                   status: 'running',
                   ts: Date.now(),
@@ -642,7 +793,13 @@ exit $LASTEXITCODE
                 const tid = String(block.tool_use_id || '');
                 const idx = toolStepMap.get(tid);
                 if (idx !== undefined && steps[idx]) {
-                  steps[idx] = { ...steps[idx], status: block.is_error ? 'error' : 'done' };
+                  const outPrev = formatToolOutputPreview(block.content);
+                  steps[idx] = {
+                    ...steps[idx],
+                    status: block.is_error ? 'error' : 'done',
+                    outputPreview: outPrev || steps[idx].outputPreview,
+                    durationMs: Date.now() - steps[idx].ts,
+                  };
                 }
               }
             }
@@ -705,35 +862,86 @@ exit $LASTEXITCODE
             emit();
           } else if (item.type === 'reasoning' && typeof item.text === 'string') {
             const id = String(item.id || `rs-${steps.length}`);
+            const existingIdx = toolStepMap.get(id);
+            const startTs = existingIdx !== undefined ? steps[existingIdx].ts : Date.now();
+            const isDone = obj.type === 'item.completed';
             const st: ChatStep = {
               id,
               kind: 'thinking',
               title: '推理思考',
-              detail: item.text.slice(0, 220),
-              status: obj.type === 'item.completed' ? 'done' : 'running',
-              ts: Date.now(),
+              detail: item.text.slice(0, 260),
+              inputPreview: item.text.slice(0, 1200),
+              durationMs: isDone ? Date.now() - startTs : undefined,
+              status: isDone ? 'done' : 'running',
+              ts: startTs,
             };
-            const existingIdx = toolStepMap.get(id);
             if (existingIdx !== undefined) steps[existingIdx] = st;
             else {
               toolStepMap.set(id, steps.length);
               steps.push(st);
             }
             emit();
-          } else if (item.type === 'command_execution' || item.type === 'mcp_tool_call') {
+          } else if (
+            item.type === 'command_execution' ||
+            item.type === 'mcp_tool_call' ||
+            item.type === 'file_change' ||
+            item.type === 'web_search'
+          ) {
             const id = String(item.id || `cx-${steps.length}`);
             const existingIdx = toolStepMap.get(id);
-            const title =
-              item.type === 'mcp_tool_call'
-                ? `MCP: ${String(item.tool || item.name || 'tool')}`
-                : `命令: ${String(item.command || '').slice(0, 90)}`;
+            const prev = existingIdx !== undefined ? steps[existingIdx] : undefined;
+            const startTs = prev?.ts || Date.now();
+            const isDone = obj.type === 'item.completed';
+            const isErr = item.status === 'failed' || (typeof item.exit_code === 'number' && item.exit_code !== 0);
+
+            let toolName = String(item.type);
+            let title = '执行工具';
+            let detail: string | undefined;
+            let inputPreview: string | undefined;
+            let outputPreview: string | undefined;
+            let kind: ChatStep['kind'] = 'tool';
+
+            if (item.type === 'command_execution') {
+              toolName = 'Bash';
+              const cmdStr = String(item.command || '').trim();
+              title = `运行命令: ${cmdStr.slice(0, 90)}`;
+              detail = cmdStr.slice(0, 200);
+              inputPreview = cmdStr.slice(0, 900);
+              outputPreview = formatToolOutputPreview(item.aggregated_output);
+            } else if (item.type === 'mcp_tool_call') {
+              toolName = String(item.tool || item.name || 'mcp_tool').replace(/^mcp__agenthub__/, '');
+              kind = toolName.includes('dispatch') ? 'delegation' : toolName.startsWith('remote_') ? 'ssh' : 'tool';
+              const args = (item.arguments && typeof item.arguments === 'object' ? item.arguments : {}) as Record<string, unknown>;
+              title = `MCP: ${toolName}`;
+              detail = summarizeToolInput(toolName, args);
+              inputPreview = formatToolInputPreview(args);
+              outputPreview = formatToolOutputPreview(item.result ?? item.error);
+            } else if (item.type === 'file_change') {
+              toolName = 'Edit';
+              const changes = Array.isArray(item.changes) ? (item.changes as Array<{ path?: string; kind?: string }>) : [];
+              const paths = changes.map((c) => `${c.kind ? `[${c.kind}] ` : ''}${c.path || ''}`).filter(Boolean);
+              title = `修改文件 (${changes.length || 1})`;
+              detail = paths.slice(0, 3).join(', ') || '更新工作区文件';
+              inputPreview = paths.join('\n').slice(0, 900);
+            } else if (item.type === 'web_search') {
+              toolName = 'WebSearch';
+              const q = String(item.query || '').trim();
+              title = `联网搜索: ${q.slice(0, 80)}`;
+              detail = q;
+              inputPreview = q;
+            }
+
             const st: ChatStep = {
               id,
-              kind: String(item.tool || '').includes('dispatch') ? 'delegation' : 'tool',
+              kind,
               title,
-              detail: typeof item.aggregated_output === 'string' ? item.aggregated_output.slice(0, 180) : undefined,
-              status: obj.type === 'item.completed' ? 'done' : 'running',
-              ts: Date.now(),
+              detail: detail || prev?.detail,
+              toolName,
+              inputPreview: inputPreview || prev?.inputPreview,
+              outputPreview: outputPreview || prev?.outputPreview,
+              durationMs: isDone ? Date.now() - startTs : undefined,
+              status: isDone ? (isErr ? 'error' : 'done') : 'running',
+              ts: startTs,
             };
             if (existingIdx !== undefined) steps[existingIdx] = st;
             else {
@@ -750,6 +958,39 @@ exit $LASTEXITCODE
           sessionId = obj.sessionId;
           opts.callbacks.onSessionId?.(sessionId);
           markInitDone(`已接入 ${opts.node.name} (penguin)`);
+        }
+        if (obj.type === 'tool_call' || obj.type === 'tool_use') {
+          const tid = String(obj.id || obj.callId || `pg-${steps.length}`);
+          const tname = String(obj.tool || obj.name || 'tool');
+          const args = (obj.arguments || obj.input || {}) as Record<string, unknown>;
+          const st: ChatStep = {
+            id: tid,
+            kind: tname.includes('dispatch') ? 'delegation' : 'tool',
+            title: `调用工具: ${tname}`,
+            detail: summarizeToolInput(tname, args),
+            toolName: tname,
+            inputPreview: formatToolInputPreview(args),
+            status: 'running',
+            ts: Date.now(),
+          };
+          toolStepMap.set(tid, steps.length);
+          steps.push(st);
+          emit();
+          return;
+        }
+        if (obj.type === 'tool_result') {
+          const tid = String(obj.id || obj.callId || '');
+          const idx = toolStepMap.get(tid);
+          if (idx !== undefined && steps[idx]) {
+            steps[idx] = {
+              ...steps[idx],
+              status: obj.error || obj.isError ? 'error' : 'done',
+              outputPreview: formatToolOutputPreview(obj.output ?? obj.result ?? obj.content),
+              durationMs: Date.now() - steps[idx].ts,
+            };
+            emit();
+          }
+          return;
         }
         if (typeof obj.content === 'string' && obj.content.trim()) {
           content = obj.content;

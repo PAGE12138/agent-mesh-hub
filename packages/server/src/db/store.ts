@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
   AgentType,
+  ChatAttachment,
   ChatMessageRecord,
   ChatStep,
   ConversationRecord,
@@ -13,6 +14,7 @@ import type {
   ModelOption,
   NodeRecord,
   NodeStatus,
+  PermissionMode,
   RemoteSessionMessage,
   WorkspaceRecord,
 } from '@agenthub/shared';
@@ -73,6 +75,7 @@ function rowToConv(row: Record<string, unknown>): ConversationRecord {
     agent: String(row.agent) as AgentType,
     model: String(row.model || ''),
     cwd: String(row.cwd || '~'),
+    permissionMode: (row.permission_mode === 'ask' ? 'ask' : 'auto') as PermissionMode,
     remoteSessionId: row.remote_session_id == null ? null : String(row.remote_session_id),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -85,6 +88,7 @@ function rowToMsg(row: Record<string, unknown>): ChatMessageRecord {
     conversationId: String(row.conversation_id),
     role: String(row.role) as 'user' | 'assistant',
     content: String(row.content || ''),
+    attachments: parseJson<ChatAttachment[]>(row.attachments_json, []),
     mentions: parseJson<MentionRef[]>(row.mentions_json, []),
     steps: parseJson<ChatStep[]>(row.steps_json, []),
     status: String(row.status) as 'streaming' | 'done' | 'error',
@@ -140,6 +144,8 @@ export class HubStore {
       "ALTER TABLE conversations ADD COLUMN model TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE chat_messages ADD COLUMN model TEXT NOT NULL DEFAULT ''",
       'ALTER TABLE conversations ADD COLUMN workspace_id TEXT',
+      "ALTER TABLE chat_messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'",
+      "ALTER TABLE conversations ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'auto'",
     ]) {
       try {
         this.db.exec(ddl);
@@ -358,13 +364,14 @@ export class HubStore {
     agent: AgentType;
     model?: string;
     cwd?: string;
+    permissionMode?: PermissionMode;
   }): ConversationRecord {
     const id = `c-${randomBytes(5).toString('hex')}`;
     const now = Date.now();
     this.db
       .prepare(
-        `INSERT INTO conversations (id, title, workspace_id, node_id, agent, model, cwd, remote_session_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+        `INSERT INTO conversations (id, title, workspace_id, node_id, agent, model, cwd, permission_mode, remote_session_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
       )
       .run(
         id,
@@ -374,6 +381,7 @@ export class HubStore {
         input.agent,
         input.model || '',
         input.cwd || '~',
+        input.permissionMode === 'ask' ? 'ask' : 'auto',
         now,
         now,
       );
@@ -389,6 +397,7 @@ export class HubStore {
       agent: AgentType;
       model: string;
       cwd: string;
+      permissionMode: PermissionMode;
       remoteSessionId: string | null;
     }>,
   ): ConversationRecord | null {
@@ -417,9 +426,14 @@ export class HubStore {
     const nextWorkspaceId =
       patch.workspaceId !== undefined ? patch.workspaceId : switchingNode ? null : existing.workspaceId;
 
+    const nextPermissionMode: PermissionMode =
+      patch.permissionMode === 'ask' || patch.permissionMode === 'auto'
+        ? patch.permissionMode
+        : existing.permissionMode || 'auto';
+
     this.db
       .prepare(
-        `UPDATE conversations SET title = ?, workspace_id = ?, node_id = ?, agent = ?, model = ?, cwd = ?, remote_session_id = ?, updated_at = ?
+        `UPDATE conversations SET title = ?, workspace_id = ?, node_id = ?, agent = ?, model = ?, cwd = ?, permission_mode = ?, remote_session_id = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -429,6 +443,7 @@ export class HubStore {
         patch.agent ?? existing.agent,
         nextModel,
         nextCwd,
+        nextPermissionMode,
         nextSessionId,
         Date.now(),
         id,
@@ -457,6 +472,7 @@ export class HubStore {
     conversationId: string;
     role: 'user' | 'assistant';
     content: string;
+    attachments?: ChatAttachment[];
     mentions?: MentionRef[];
     steps?: ChatStep[];
     status?: 'streaming' | 'done' | 'error';
@@ -469,14 +485,15 @@ export class HubStore {
     this.db
       .prepare(
         `INSERT INTO chat_messages (
-          id, conversation_id, role, content, mentions_json, steps_json, status, node_id, agent, model, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, conversation_id, role, content, attachments_json, mentions_json, steps_json, status, node_id, agent, model, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
         input.conversationId,
         input.role,
         input.content,
+        JSON.stringify(input.attachments || []),
         JSON.stringify(input.mentions || []),
         JSON.stringify(input.steps || []),
         input.status || 'done',
@@ -674,14 +691,15 @@ export class HubStore {
       this.db
         .prepare(
           `INSERT INTO chat_messages (
-            id, conversation_id, role, content, mentions_json, steps_json, status, node_id, agent, model, error, duration_ms, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            id, conversation_id, role, content, attachments_json, mentions_json, steps_json, status, node_id, agent, model, error, duration_ms, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           newId,
           created.id,
           m.role,
           m.content,
+          JSON.stringify(m.attachments || []),
           JSON.stringify(m.mentions),
           JSON.stringify(m.steps),
           m.status === 'streaming' ? 'done' : m.status,

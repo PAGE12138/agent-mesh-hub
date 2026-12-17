@@ -1,5 +1,8 @@
 import type { FastifyInstance } from 'fastify';
-import type { AgentType, MentionRef, ModelOption, RemoteDirEntry, RemoteSessionMessage } from '@agenthub/shared';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import type { AgentType, ChatAttachment, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, RemoteSessionMessage } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { shellQuote } from '../ssh/node-pool.js';
@@ -10,6 +13,7 @@ import { encodePowerShell, extractMarkedJson, isWindowsNode, psSingleQuote } fro
 import { listRemoteAgentSessions, readRemoteAgentSession } from '../ssh/remote-history.js';
 import { runHeadlessAgent } from '../chat/agent-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
+import { approvalRegistry, type ApprovalDecision } from '../chat/approval-registry.js';
 import { config } from '../config.js';
 import { hubEvents, type HubBroadcastEvent } from '../events.js';
 
@@ -601,6 +605,73 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     }
   });
 
+  // ---------- Image Uploads for Multimodal Chat ----------
+  const uploadsDir = path.join(config.dataDir, 'uploads');
+  const MIME_TO_EXT: Record<string, string> = {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+  };
+  const EXT_TO_MIME: Record<string, string> = {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+    gif: 'image/gif',
+  };
+
+  app.post('/api/uploads/image', { bodyLimit: 18 * 1024 * 1024 }, async (request, reply) => {
+    const b = (request.body || {}) as { name?: string; mimeType?: string; dataBase64?: string };
+    const rawData = String(b.dataBase64 || '').trim();
+    if (!rawData) return reply.code(400).send({ error: '图片数据为空' });
+
+    let mime = String(b.mimeType || '').toLowerCase().trim();
+    let payload = rawData;
+    const dataUriMatch = rawData.match(/^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i);
+    if (dataUriMatch) {
+      mime = dataUriMatch[1].toLowerCase();
+      payload = dataUriMatch[2];
+    }
+    const ext = MIME_TO_EXT[mime];
+    if (!ext) {
+      return reply.code(400).send({ error: `不支持的图片格式: ${mime || 'unknown'}（仅支持 PNG/JPG/WEBP/GIF）` });
+    }
+    const buf = Buffer.from(payload.replace(/\s+/g, ''), 'base64');
+    if (buf.length === 0) return reply.code(400).send({ error: '图片内容解析失败' });
+    if (buf.length > 12 * 1024 * 1024) return reply.code(400).send({ error: '单张图片不能超过 12 MB' });
+
+    mkdirSync(uploadsDir, { recursive: true });
+    const id = `img-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
+    const filename = `${id}.${ext}`;
+    writeFileSync(path.join(uploadsDir, filename), buf);
+
+    const attachment: ChatAttachment = {
+      id,
+      name: String(b.name || '').trim() || `image.${ext}`,
+      mimeType: EXT_TO_MIME[ext] || 'image/png',
+      size: buf.length,
+      url: `/api/uploads/${filename}`,
+    };
+    return { attachment };
+  });
+
+  app.get('/api/uploads/:filename', async (request, reply) => {
+    const { filename } = request.params as { filename: string };
+    if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|gif)$/i.test(filename)) {
+      return reply.code(400).send({ error: 'Invalid filename' });
+    }
+    const fullPath = path.join(uploadsDir, filename);
+    if (!existsSync(fullPath)) {
+      return reply.code(404).send({ error: 'Image not found' });
+    }
+    const ext = path.extname(filename).slice(1).toLowerCase();
+    reply.header('Content-Type', EXT_TO_MIME[ext] || 'application/octet-stream');
+    reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+    return reply.send(readFileSync(fullPath));
+  });
+
   // ---------- Remote Agent Native History ----------
   app.get('/api/nodes/:id/history', async (request, reply) => {
     const { id } = request.params as { id: string };
@@ -718,6 +789,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       agent?: AgentType;
       model?: string;
       cwd?: string;
+      permissionMode?: PermissionMode;
     };
     const ws = b.workspaceId ? store.getWorkspace(b.workspaceId) : null;
     const nodes = store.listNodes();
@@ -733,6 +805,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       agent: defaultAgent,
       model: b.model || '',
       cwd,
+      permissionMode: b.permissionMode,
     });
     hubEvents.broadcast('conversation.updated', conv);
     return { conversation: conv };
@@ -747,6 +820,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       agent?: AgentType;
       model?: string;
       cwd?: string;
+      permissionMode?: PermissionMode;
     };
     const updated = store.updateConversation(id, b);
     if (!updated) return reply.code(404).send({ error: 'Conversation not found' });
@@ -756,6 +830,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
   app.delete('/api/chats/:id', async (request) => {
     const { id } = request.params as { id: string };
+    approvalRegistry.denyAllForConversation(id, '对话已删除');
     runRegistry.abortAll(id);
     store.deleteConversation(id);
     return { ok: true, id };
@@ -770,6 +845,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
   app.post('/api/chats/:id/abort', async (request) => {
     const { id } = request.params as { id: string };
+    approvalRegistry.denyAllForConversation(id, '已手动停止运行');
     runRegistry.abortAll(id);
     const { messages, delegations } = store.abortConversationRunningState(id);
     for (const m of messages) hubEvents.broadcast('message.updated', m);
@@ -810,6 +886,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     userMessageId: string,
     promptText: string,
     mentions: MentionRef[],
+    attachments?: ChatAttachment[],
   ) => {
     const node = store.getNode(activeConv.nodeId);
     if (!node) throw new Error(`目标设备 ${activeConv.nodeId} 不存在`);
@@ -864,9 +941,11 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
           model: activeConv.model,
           cwd: activeConv.cwd,
           prompt: effectivePrompt,
+          attachments,
           mentions,
           conversationId: activeConv.id,
           messageId: assistantMsg.id,
+          permissionMode: activeConv.permissionMode || 'auto',
           remoteSessionId: activeConv.remoteSessionId,
           depth: 0,
           signal: abortCtrl.signal,
@@ -991,7 +1070,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     runRegistry.abortAll(id);
     store.rollbackToMessage(id, userMsg.id, true);
     const freshConv = store.getConversation(id)!;
-    const assistantMsg = startAssistantTurn(freshConv, userMsg.id, userMsg.content, userMsg.mentions);
+    const assistantMsg = startAssistantTurn(freshConv, userMsg.id, userMsg.content, userMsg.mentions, userMsg.attachments);
     return { conversation: freshConv, messages: store.listMessages(id), assistantMessage: assistantMsg };
   });
 
@@ -1002,13 +1081,17 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
     const b = (request.body || {}) as {
       content?: string;
+      attachments?: ChatAttachment[];
       mentions?: MentionRef[];
       nodeId?: string;
       agent?: AgentType;
       model?: string;
       cwd?: string;
     };
-    const promptText = String(b.content || '').trim();
+    const attachments = Array.isArray(b.attachments)
+      ? b.attachments.filter((a) => a && typeof a.url === 'string' && a.url.startsWith('/api/uploads/')).slice(0, 6)
+      : [];
+    const promptText = String(b.content || '').trim() || (attachments.length > 0 ? '请查看附带的图片并进行分析。' : '');
     if (!promptText) return reply.code(400).send({ error: '消息内容不能为空' });
 
     const activeConv =
@@ -1036,6 +1119,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       conversationId: id,
       role: 'user',
       content: promptText,
+      attachments,
       mentions,
       status: 'done',
       nodeId: activeConv.nodeId,
@@ -1044,8 +1128,30 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     });
     hubEvents.broadcast('message.updated', userMsg);
 
-    const assistantMsg = startAssistantTurn(activeConv, userMsg.id, promptText, mentions);
+    const assistantMsg = startAssistantTurn(activeConv, userMsg.id, promptText, mentions, attachments);
     return { userMessage: userMsg, assistantMessage: assistantMsg };
+  });
+
+  app.get('/api/approvals', async (request) => {
+    const q = request.query as { conversationId?: string };
+    return { approvals: approvalRegistry.list(q.conversationId) };
+  });
+
+  app.post('/api/approvals/:id/decide', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const b = (request.body || {}) as { decision?: ApprovalDecision; note?: string };
+    const decision = b.decision;
+    if (decision !== 'allow_once' && decision !== 'allow_always' && decision !== 'deny') {
+      return reply.code(400).send({ error: 'Invalid decision (expected allow_once | allow_always | deny)' });
+    }
+    const existing = approvalRegistry.get(id);
+    if (!existing) return reply.code(404).send({ error: 'Approval request not found' });
+    const updated = approvalRegistry.decide(id, decision, b.note);
+    if (decision === 'allow_always') {
+      const conv = store.updateConversation(existing.conversationId, { permissionMode: 'auto' });
+      if (conv) hubEvents.broadcast('conversation.updated', conv);
+    }
+    return { ok: true, approval: updated };
   });
 
   app.get('/api/delegations', async (request) => {

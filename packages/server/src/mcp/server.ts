@@ -8,7 +8,22 @@ import type { SshPoolManager } from '../ssh/node-pool.js';
 import { fastRemoteExec, fastRemoteReadFile, fastRemoteWriteFile } from '../ssh/agent-comms.js';
 import { runHeadlessAgent } from '../chat/agent-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
+import { approvalRegistry } from '../chat/approval-registry.js';
 import { hubEvents } from '../events.js';
+
+function inferRiskLevel(toolName: string, detail: string): 'low' | 'medium' | 'high' {
+  const d = detail.toLowerCase();
+  const t = toolName.toLowerCase();
+  if (
+    /\b(rm\s+-rf|sudo|mkfs|dd\s+if=|reboot|shutdown|drop\s+table|systemctl\s+(stop|restart)|kill\s+-9|chmod\s+777)\b/.test(d)
+  ) {
+    return 'high';
+  }
+  if (t.includes('read') || t.includes('glob') || t.includes('grep') || t.includes('list') || t.includes('search')) {
+    return 'low';
+  }
+  return 'medium';
+}
 
 export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, pools: SshPoolManager) {
   app.post('/mcp', async (request, reply) => {
@@ -20,6 +35,116 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
     }
 
     const mcp = new McpServer({ name: 'agenthub', version: '0.3.0' });
+
+    const requireApprovalIfAsk = async (
+      toolName: string,
+      title: string,
+      detail: string,
+      riskLevel?: 'low' | 'medium' | 'high',
+    ) => {
+      const conv = store.getConversation(ctx.conversationId);
+      if (!conv || conv.permissionMode !== 'ask') {
+        return { approved: true };
+      }
+      const outcome = await approvalRegistry.request({
+        conversationId: ctx.conversationId,
+        messageId: ctx.messageId,
+        nodeId: ctx.nodeId,
+        agent: ctx.agent,
+        toolName,
+        title,
+        detail,
+        riskLevel: riskLevel || inferRiskLevel(toolName, detail),
+      });
+      if (outcome.allowAlways) {
+        const updated = store.updateConversation(ctx.conversationId, { permissionMode: 'auto' });
+        if (updated) hubEvents.broadcast('conversation.updated', updated);
+      }
+      return outcome;
+    };
+
+    // Native Claude Code `--permission-prompt-tool mcp__agenthub__permission_prompt` bridge
+    mcp.tool(
+      'permission_prompt',
+      'Interactive Web UI permission prompt handler for CLI agents',
+      {
+        tool_name: z.string(),
+        input: z.record(z.unknown()).optional(),
+        tool_use_id: z.string().optional(),
+      },
+      async ({ tool_name, input }) => {
+        const cleanInput = input || {};
+        const detail =
+          typeof cleanInput.command === 'string'
+            ? cleanInput.command
+            : typeof cleanInput.file_path === 'string'
+              ? `${cleanInput.file_path}${typeof cleanInput.new_string === 'string' ? `\n---\n${cleanInput.new_string.slice(0, 500)}` : ''}`
+              : JSON.stringify(cleanInput, null, 2).slice(0, 1200);
+        const outcome = await requireApprovalIfAsk(
+          tool_name,
+          `请求执行 ${tool_name}`,
+          detail,
+          inferRiskLevel(tool_name, detail),
+        );
+        if (outcome.approved) {
+          return {
+            content: [{ type: 'text', text: JSON.stringify({ behavior: 'allow', updatedInput: cleanInput }) }],
+          };
+        }
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                behavior: 'deny',
+                message: outcome.note || '用户在 AgentMesh 网页端拒绝了该操作权限',
+              }),
+            },
+          ],
+        };
+      },
+    );
+
+    // Universal approval gate tool callable by agy / codex / penguin / claude when user confirmation is needed
+    mcp.tool(
+      'request_user_approval',
+      'Pause and ask the user in the AgentMesh Web UI to explicitly approve or deny a potentially impactful command, file edit, or action',
+      {
+        tool_name: z.string().describe('Name of action or tool (e.g. Bash, Edit, Deploy, Delete)'),
+        summary: z.string().describe('Short clear description of what you are about to do'),
+        command_or_detail: z.string().optional().describe('Exact command, file path, or details for the user to inspect'),
+        risk_level: z.enum(['low', 'medium', 'high']).optional(),
+      },
+      async ({ tool_name, summary, command_or_detail, risk_level }) => {
+        const detail = (command_or_detail || summary).slice(0, 1800);
+        const outcome = await approvalRegistry.request({
+          conversationId: ctx.conversationId,
+          messageId: ctx.messageId,
+          nodeId: ctx.nodeId,
+          agent: ctx.agent,
+          toolName: tool_name,
+          title: summary,
+          detail,
+          riskLevel: risk_level || inferRiskLevel(tool_name, detail),
+        });
+        if (outcome.allowAlways) {
+          const updated = store.updateConversation(ctx.conversationId, { permissionMode: 'auto' });
+          if (updated) hubEvents.broadcast('conversation.updated', updated);
+        }
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                approved: outcome.approved,
+                allow_always: Boolean(outcome.allowAlways),
+                note: outcome.note || (outcome.approved ? '用户已批准' : '用户已拒绝该操作，请勿执行'),
+              }),
+            },
+          ],
+        };
+      },
+    );
 
     mcp.tool('fleet_nodes', 'List all online EasyTier servers, memory, tags, and available agents', {}, async () => {
       const nodes = store.listNodes();
@@ -49,6 +174,18 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
           return { content: [{ type: 'text', text: `Error: target node "${target_node_id}" not found.` }] };
         }
         const resolvedAgent = (target_agent || targetNode.agents[0] || 'agy') as AgentType;
+
+        const approval = await requireApprovalIfAsk(
+          'dispatch_to_agent',
+          `跨机派发任务至 ${targetNode.name} (${resolvedAgent})`,
+          `目录: ${cwd || '~'}\n任务: ${task_prompt}`,
+          'medium',
+        );
+        if (!approval.approved) {
+          return {
+            content: [{ type: 'text', text: `Denied by user in Web UI: ${approval.note || '用户拒绝跨机派发'}` }],
+          };
+        }
 
         const delegation = store.createDelegation({
           conversationId: ctx.conversationId,
@@ -141,6 +278,18 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
         const node = store.getNode(target_node_id);
         if (!node) return { content: [{ type: 'text', text: `Node "${target_node_id}" not found.` }] };
 
+        const approval = await requireApprovalIfAsk(
+          'remote_ssh_exec',
+          `在 ${node.name} 上执行 SSH 命令`,
+          `${cwd ? `cd ${cwd} && ` : ''}${command}`,
+          inferRiskLevel('remote_ssh_exec', command),
+        );
+        if (!approval.approved) {
+          return {
+            content: [{ type: 'text', text: `Denied by user in Web UI: ${approval.note || '用户拒绝执行该 SSH 命令'}` }],
+          };
+        }
+
         const delegation = store.createDelegation({
           conversationId: ctx.conversationId,
           parentMessageId: ctx.messageId,
@@ -202,6 +351,18 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
       async ({ target_node_id, remote_path, content }) => {
         const node = store.getNode(target_node_id);
         if (!node) return { content: [{ type: 'text', text: `Node "${target_node_id}" not found.` }] };
+
+        const approval = await requireApprovalIfAsk(
+          'remote_file_write',
+          `向 ${node.name} 写入文件`,
+          `路径: ${remote_path}\n长度: ${content.length} 字符\n---\n${content.slice(0, 600)}`,
+          'medium',
+        );
+        if (!approval.approved) {
+          return {
+            content: [{ type: 'text', text: `Denied by user in Web UI: ${approval.note || '用户拒绝写入该远端文件'}` }],
+          };
+        }
         try {
           await fastRemoteWriteFile(pools.get(node), remote_path, content);
           return { content: [{ type: 'text', text: `Wrote ${content.length} bytes to ${node.id}:${remote_path}` }] };

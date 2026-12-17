@@ -1,11 +1,14 @@
 import type {
   AgentType,
+  ApprovalRecord,
+  ChatAttachment,
   ChatMessageRecord,
   ConversationRecord,
   DelegationRecord,
   MentionRef,
   ModelOption,
   NodeRecord,
+  PermissionMode,
   RemoteDirEntry,
   RemoteSessionMessage,
   RemoteSessionSummary,
@@ -113,11 +116,26 @@ export const api = {
     req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listChats: () => req<{ conversations: ConversationRecord[] }>('/api/chats'),
-  createChat: (body: { title?: string; workspaceId?: string | null; nodeId?: string; agent?: AgentType; model?: string; cwd?: string }) =>
-    req<{ conversation: ConversationRecord }>('/api/chats', { method: 'POST', body: JSON.stringify(body) }),
+  createChat: (body: {
+    title?: string;
+    workspaceId?: string | null;
+    nodeId?: string;
+    agent?: AgentType;
+    model?: string;
+    cwd?: string;
+    permissionMode?: PermissionMode;
+  }) => req<{ conversation: ConversationRecord }>('/api/chats', { method: 'POST', body: JSON.stringify(body) }),
   updateChat: (
     id: string,
-    body: { title?: string; workspaceId?: string | null; nodeId?: string; agent?: AgentType; model?: string; cwd?: string },
+    body: {
+      title?: string;
+      workspaceId?: string | null;
+      nodeId?: string;
+      agent?: AgentType;
+      model?: string;
+      cwd?: string;
+      permissionMode?: PermissionMode;
+    },
   ) =>
     req<{ conversation: ConversationRecord }>(`/api/chats/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -130,12 +148,25 @@ export const api = {
     ),
   sendMessage: (
     id: string,
-    body: { content: string; mentions?: MentionRef[]; nodeId?: string; agent?: AgentType; model?: string; cwd?: string },
+    body: {
+      content: string;
+      attachments?: ChatAttachment[];
+      mentions?: MentionRef[];
+      nodeId?: string;
+      agent?: AgentType;
+      model?: string;
+      cwd?: string;
+    },
   ) =>
     req<{ userMessage: ChatMessageRecord; assistantMessage: ChatMessageRecord }>(
       `/api/chats/${encodeURIComponent(id)}/messages`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  uploadImage: (body: { name?: string; mimeType: string; dataBase64: string }) =>
+    req<{ attachment: ChatAttachment }>('/api/uploads/image', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   abortChat: (id: string) => req<{ ok: boolean }>(`/api/chats/${encodeURIComponent(id)}/abort`, { method: 'POST' }),
   rollbackChat: (id: string, messageId: string, keepTarget = true) =>
     req<{ conversation: ConversationRecord; messages: ChatMessageRecord[] }>(
@@ -157,6 +188,16 @@ export const api = {
       `/api/chats/${encodeURIComponent(id)}/messages/${encodeURIComponent(msgId)}/regenerate`,
       { method: 'POST', body: JSON.stringify({}) },
     ),
+
+  listApprovals: (conversationId?: string) =>
+    req<{ approvals: ApprovalRecord[] }>(
+      `/api/approvals${conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ''}`,
+    ),
+  decideApproval: (id: string, decision: 'allow_once' | 'allow_always' | 'deny', note?: string) =>
+    req<{ ok: boolean; approval: ApprovalRecord }>(`/api/approvals/${encodeURIComponent(id)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, ...(note ? { note } : {}) }),
+    }),
 
   listDelegations: () => req<{ delegations: DelegationRecord[] }>('/api/delegations'),
   stopDelegation: (id: string) =>

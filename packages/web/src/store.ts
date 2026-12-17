@@ -1,11 +1,13 @@
 import { create } from 'zustand';
 import type {
   AgentType,
+  ApprovalRecord,
   ChatMessageRecord,
   ConversationRecord,
   DelegationRecord,
   ModelOption,
   NodeRecord,
+  PermissionMode,
   WorkspaceRecord,
 } from '@agenthub/shared';
 import { api } from './api';
@@ -49,6 +51,7 @@ interface AppState {
   activeChatId: string | null;
   messagesByChat: Record<string, ChatMessageRecord[]>;
   delegations: DelegationRecord[];
+  approvals: ApprovalRecord[];
   selectedDelegationId: string | null;
   meshDrawerOpen: boolean;
   modelsCache: Record<string, CachedModelsEntry>;
@@ -72,6 +75,7 @@ interface AppState {
     agent?: AgentType;
     model?: string;
     cwd?: string;
+    permissionMode?: PermissionMode;
   }) => Promise<ConversationRecord | null>;
   upsertNodeLocal: (node: NodeRecord) => void;
   removeNodeLocal: (id: string) => void;
@@ -82,6 +86,7 @@ interface AppState {
   setMessagesLocal: (chatId: string, messages: ChatMessageRecord[]) => void;
   upsertMessageLocal: (msg: ChatMessageRecord) => void;
   upsertDelegationLocal: (d: DelegationRecord) => void;
+  upsertApprovalLocal: (a: ApprovalRecord) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -94,6 +99,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeChatId: null,
   messagesByChat: {},
   delegations: [],
+  approvals: [],
   selectedDelegationId: null,
   meshDrawerOpen: false,
   modelsCache: {},
@@ -193,17 +199,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshAll: async () => {
-    const [{ nodes }, { workspaces }, { conversations }, { delegations }] = await Promise.all([
+    const [{ nodes }, { workspaces }, { conversations }, { delegations }, { approvals }] = await Promise.all([
       api.listNodes(),
       api.listWorkspaces(),
       api.listChats(),
       api.listDelegations(),
+      api.listApprovals(),
     ]);
     let activeId = get().activeChatId;
     if (!activeId || !conversations.some((c) => c.id === activeId)) {
       activeId = conversations[0]?.id || null;
     }
-    set({ nodes, workspaces, conversations, activeChatId: activeId, delegations });
+    set({ nodes, workspaces, conversations, activeChatId: activeId, delegations, approvals });
     if (activeId) {
       const { messages } = await api.getChatMessages(activeId);
       set((s) => ({ messagesByChat: { ...s.messagesByChat, [activeId!]: messages } }));
@@ -231,6 +238,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       agent,
       model: opts?.model || '',
       cwd,
+      permissionMode: opts?.permissionMode,
     });
     set((s) => ({
       conversations: [conversation, ...s.conversations.filter((c) => c.id !== conversation.id)],
@@ -301,5 +309,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       const idx = s.delegations.findIndex((x) => x.id === d.id);
       const next = idx === -1 ? [d, ...s.delegations] : s.delegations.map((x, i) => (i === idx ? d : x));
       return { delegations: next.slice(0, 60) };
+    }),
+
+  upsertApprovalLocal: (a) =>
+    set((s) => {
+      const idx = s.approvals.findIndex((x) => x.id === a.id);
+      const next = idx === -1 ? [a, ...s.approvals] : s.approvals.map((x, i) => (i === idx ? a : x));
+      return { approvals: next.slice(0, 60) };
     }),
 }));

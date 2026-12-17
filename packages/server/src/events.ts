@@ -5,7 +5,8 @@ export interface HubBroadcastEvent {
     | 'node.updated'
     | 'conversation.updated'
     | 'message.updated'
-    | 'delegation.updated';
+    | 'delegation.updated'
+    | 'approval.updated';
   payload: unknown;
   ts: number;
 }

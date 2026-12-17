@@ -1,5 +1,7 @@
 export type NodeStatus = 'online' | 'offline' | 'degraded';
 export type AgentType = 'agy' | 'claude' | 'codex' | 'penguin';
+export type PermissionMode = 'auto' | 'ask';
+export type ApprovalStatus = 'pending' | 'approved' | 'denied';
 
 export interface ModelOption {
   id: string;
@@ -37,11 +39,23 @@ export interface MentionRef {
   token: string;
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  url: string;
+}
+
 export interface ChatStep {
   id: string;
   kind: 'thinking' | 'tool' | 'delegation' | 'ssh' | 'info';
   title: string;
   detail?: string;
+  toolName?: string;
+  inputPreview?: string;
+  outputPreview?: string;
+  durationMs?: number;
   status: 'running' | 'done' | 'error';
   delegationId?: string;
   targetNodeId?: string;
@@ -71,6 +85,7 @@ export interface ConversationRecord {
   agent: AgentType;
   model: string;
   cwd: string;
+  permissionMode?: PermissionMode;
   remoteSessionId: string | null;
   createdAt: number;
   updatedAt: number;
@@ -81,6 +96,7 @@ export interface ChatMessageRecord {
   conversationId: string;
   role: 'user' | 'assistant';
   content: string;
+  attachments?: ChatAttachment[];
   mentions: MentionRef[];
   steps: ChatStep[];
   status: 'streaming' | 'done' | 'error';
@@ -130,4 +146,20 @@ export interface RemoteSessionMessage {
   content: string;
   model?: string;
   createdAt: number;
+}
+
+export interface ApprovalRecord {
+  id: string;
+  conversationId: string;
+  messageId: string;
+  nodeId: string;
+  agent: AgentType;
+  toolName: string;
+  title: string;
+  detail: string;
+  riskLevel: 'low' | 'medium' | 'high';
+  status: ApprovalStatus;
+  decisionNote?: string | null;
+  createdAt: number;
+  decidedAt: number | null;
 }

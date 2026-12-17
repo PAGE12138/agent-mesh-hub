@@ -58,13 +58,15 @@ agent-mesh-hub/
 │           ├── FolderPickerPopover.tsx # Live multi-server SSH directory browser + workspace pin
 │           ├── QuickConnectModal.tsx   # 1-step connect + Linux/macOS/Windows PowerShell pubkey commands
 │           ├── RemoteHistoryModal.tsx  # Cross-device native Agent history browser, Markdown preview & 1-click import/resume
+│           ├── AgentActivityFeed.tsx   # dsh/DeepSeek-style live thinking & tool execution timeline with expandable I/O
+│           ├── ApprovalCard.tsx        # Interactive Web UI permission approval card (allow once / allow always / deny)
 │           └── AmbientField3D.tsx      # Subtle Three.js spatial particle horizon (adapts to Dark & Light)
 └── data/                            # Gitignored runtime directory (agenthub.db, hub.pid, logs/)
 ```
 
 ---
 
-## 3. Completed Milestones (v0.1 – v0.6.8)
+## 3. Completed Milestones (v0.1 – v0.6.9)
 
 - [x] **Core Hub & Zero-Daemon SSH Pool**: Single-process Node 22 + Fastify + `node:sqlite` + dual `ssh2` pools + SSE live sync.
 - [x] **Multi-Agent Headless Runners**: Full streaming JSON adapters for `agy`, `claude`, `codex`, and `penguin` (including local `penguin` server auto-detection, PID-file remote process tree termination on Stop, and instant completion upon terminal JSON events).
@@ -75,6 +77,7 @@ agent-mesh-hub/
 - [x] **Modern UI & UX Polish**: Collapsible left sidebar (276px ↔ 64px), Obsidian Dark & Studio Paper Light dual themes, fixed-height click-to-select 3-column `@` cascade menu, icon-only hover-tooltip message toolbars, collapsible right-side **「协同脉络」** drawer, and Linux/macOS/Windows SSH onboarding commands.
 - [x] **Public Release Packaging**: Sanitized repo config (auto-detecting LAN/EasyTier IP), MIT license, Linux/macOS/Windows one-line installer scripts (`scripts/install.sh` & `scripts/install.ps1`), comprehensive `README.md`.
 - [x] **Remote Native Agent History Discovery, Preview & Import/Resume (v0.6.8)**: Read native conversation histories directly from remote POSIX & Windows machines for all 4 agents (`agy`, `claude`, `codex`, `penguin`), preview full Markdown/KaTeX/table threads in a split-pane modal, and 1-click import or re-sync into AgentMesh Hub with `remote_session_id` bound so follow-up messages seamlessly resume the native CLI session.
+- [x] **Live dsh-Style Tool Timeline, Image Paste/Upload, Compaction Filter & Interactive Approvals (v0.6.9)**: De-crowded sidebar brand header, filtered context-compaction handoff blocks from remote session transcripts, added real-time expandable tool/thinking activity stream (`AgentActivityFeed`) across all 4 agents, enabled multimodal screenshot paste (`Ctrl+V`) / drag-and-drop / image upload with SSH delivery to remote Linux & Windows workers, and added per-conversation **「自动执行 / 需要审批」** interactive Web UI permission gates (`--permission-prompt-tool` on Claude + MCP approval gates across all agents).
 
 ---
 
@@ -137,3 +140,14 @@ agent-mesh-hub/
 - **Verification**:
   - Full `npm run build` (`shared` + `server` + `web`) passed with zero errors.
   - Live-verified listing & reading sessions across Linux (`agy`, `codex`, `claude`, `penguin`), `[gpu-queue]` GPU Linux (`codex`), and native Windows 11 (`codex`, `claude` with UTF-8 Chinese titles/messages), plus end-to-end `POST .../import` binding `remote_session_id`.
+
+### 2026-12-17 | Antigravity (`agy`) | dsh-Style Tool Activity UI, Image Paste/SSH Delivery, Compaction Filter & Sidebar Polish (v0.6.9)
+- **Changes**:
+  - De-crowded sidebar header (`App.tsx`): kept brand row to logo + theme + collapse only, moved `+ 新建对话` and `历史` into a clean action row below navigation tabs.
+  - Filtered agent context-compaction summary blocks (`isCompactSummary`, `isVisibleInTranscriptOnly`, `<CONTEXT_SUMMARY>`, Codex/Claude handoff boilerplate) in `packages/server/src/ssh/remote-history.ts`.
+  - Extended `ChatStep` (`toolName`, `inputPreview`, `outputPreview`, `durationMs`) and enriched all 4 agent stream parsers in `packages/server/src/chat/agent-runner.ts` (including Claude `tool_result` outputs and Codex `file_change`/`web_search`).
+  - Built `packages/web/src/components/AgentActivityFeed.tsx` (`dsh`/DeepSeek-style live activity stream auto-expanded during streaming with live elapsed timer, categorized tool icons, expandable input/output drawers, and auto-collapsed summary pill when done).
+  - Added end-to-end multimodal image paste (`Ctrl+V`), drag-and-drop, file picker, thumbnail preview, lightbox viewer, `POST /api/uploads/image` + `GET /api/uploads/:filename`, `attachments_json` SQLite persistence, and remote SSH image transfer (with `-i` native flag on `codex` + remote path references for `claude`/`agy`/`penguin` on POSIX & Windows).
+  - Added interactive Web UI permission approvals (`packages/server/src/chat/approval-registry.ts`, `ApprovalCard.tsx`, per-conversation `permissionMode: 'auto' | 'ask'` toggle, native Claude `--permission-prompt-tool mcp__agenthub__permission_prompt`, `request_user_approval` MCP tool, and automatic gating on `dispatch_to_agent`/`remote_ssh_exec`/`remote_file_write` in `ask` mode with Allow Once / Allow Always / Deny + reason).
+- **Verification**:
+  - Full `npm run build` (`shared` + `server` + `web`) + live `/api/uploads/image` upload/serve roundtrip + live compaction-filtered history check + live `/api/approvals` gate & decision roundtrip.

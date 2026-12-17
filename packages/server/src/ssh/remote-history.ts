@@ -44,10 +44,12 @@ export function cleanUserPromptText(raw: string): string {
   let text = String(raw || '').replace(/^\uFEFF+/, '').trim();
   if (!text) return '';
 
-  // Unwrap agy <USER_REQUEST>...</USER_REQUEST>
+  // Unwrap agy <USER_REQUEST>...</USER_REQUEST>; if it's purely a <CONTEXT_SUMMARY> compaction block with no user request, drop it
   const userReqMatch = text.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
   if (userReqMatch) {
     text = userReqMatch[1].replace(/^\uFEFF+/, '').trim();
+  } else if (text.includes('<CONTEXT_SUMMARY>') || text.includes('<summary>')) {
+    return '';
   }
 
   // Strip AgentMesh Multi-Device Collaboration Context wrapper if present
@@ -98,9 +100,27 @@ function isSyntheticUserBlock(text: string): boolean {
     '<local-command-stdout>',
     '<command-name>',
     '<system-reminder>',
+    '<CONTEXT_SUMMARY>',
+    '<summary>',
     '# AGENTS.md instructions',
+    'Another language model started to solve this problem',
+    'This session is being continued from a previous conversation',
+    'The following is a summary of the conversation',
+    'A summary of the conversation so far',
+    'Here is a summary of the conversation',
+    'Conversation summary:',
+    'Summary of the previous conversation',
   ];
-  return syntheticPrefixes.some((p) => t.startsWith(p));
+  if (syntheticPrefixes.some((p) => t.startsWith(p))) return true;
+  // Detect mid-string compaction handoff boilerplate injected by CLI agents
+  if (
+    t.includes('This session is being continued from a previous conversation that ran out of context') ||
+    t.includes('Another language model started to solve this problem and produced a summary') ||
+    t.includes('<CONTEXT_SUMMARY>')
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function mergeAssistantTurns(rawMessages: RemoteSessionMessage[]): RemoteSessionMessage[] {
@@ -108,7 +128,7 @@ function mergeAssistantTurns(rawMessages: RemoteSessionMessage[]): RemoteSession
   for (const m of rawMessages) {
     const cleaned = m.role === 'user' ? cleanUserPromptText(m.content) : m.content.trim();
     if (!cleaned) continue;
-    if (m.role === 'user' && isSyntheticUserBlock(cleaned)) continue;
+    if (isSyntheticUserBlock(cleaned)) continue;
     const prev = out[out.length - 1];
     if (m.role === 'assistant' && prev && prev.role === 'assistant') {
       prev.content = `${prev.content}\n\n${cleaned}`;
@@ -556,7 +576,7 @@ if (Test-Path $projDir) {
         if (-not $model -and $o.type -eq 'attachment' -and $o.attachment -and $o.attachment.type -eq 'model' -and $o.attachment.identity -and $o.attachment.identity.modelId) {
           $model = [string]$o.attachment.identity.modelId
         }
-        if (-not $firstUser -and $o.type -eq 'user' -and -not $o.isMeta -and -not $o.isSidechain -and $o.message) {
+        if (-not $firstUser -and $o.type -eq 'user' -and -not $o.isMeta -and -not $o.isSidechain -and -not $o.isCompactSummary -and -not $o.isVisibleInTranscriptOnly -and $o.message) {
           $c = $o.message.content
           $t = ''
           if ($c -is [string]) { $t = $c }
@@ -663,7 +683,7 @@ for mtime, p in files[:${safeLimit}]:
                     if att.get('type') == 'model':
                         mid = ((att.get('identity') or {}).get('modelId'))
                         if mid: model = str(mid)
-                if not first_user and t == 'user' and not o.get('isMeta') and not o.get('isSidechain'):
+                if not first_user and t == 'user' and not o.get('isMeta') and not o.get('isSidechain') and not o.get('isCompactSummary') and not o.get('isVisibleInTranscriptOnly'):
                     content = (o.get('message') or {}).get('content')
                     txt = ''
                     if isinstance(content, str):
@@ -1011,7 +1031,7 @@ if ($target) {
     $o = $null
     try { $o = $line | ConvertFrom-Json } catch { continue }
     if ($o.cwd) { $cwd = [string]$o.cwd }
-    if ($o.isSidechain) { continue }
+    if ($o.isSidechain -or $o.isCompactSummary -or $o.isVisibleInTranscriptOnly) { continue }
     if ($o.type -eq 'user' -and -not $o.isMeta -and $o.message) {
       $c = $o.message.content
       $txt = ''
@@ -1104,7 +1124,7 @@ if target:
             except Exception:
                 continue
             if o.get('cwd'): cwd = str(o['cwd'])
-            if o.get('isSidechain'): continue
+            if o.get('isSidechain') or o.get('isCompactSummary') or o.get('isVisibleInTranscriptOnly'): continue
             t = o.get('type')
             if t == 'user' and not o.get('isMeta'):
                 content = (o.get('message') or {}).get('content')
