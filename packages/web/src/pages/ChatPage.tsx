@@ -42,19 +42,10 @@ import { MentionCascadeMenu, type MentionSelection } from '../components/Mention
 import { Button, Card } from '../components/ui/primitives';
 import { copyToClipboard } from '../lib/clipboard';
 
-function formatMsgTime(ts: number): { short: string; full: string } {
+function formatMsgTime(ts: number): string {
   const d = new Date(ts || Date.now());
   const pad = (n: number) => String(n).padStart(2, '0');
-  const full = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  const now = new Date();
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  const short = sameDay
-    ? `${pad(d.getHours())}:${pad(d.getMinutes())}`
-    : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return { short, full };
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function hasRichMarkdown(text: string): boolean {
@@ -397,11 +388,8 @@ function AssistantMessageBlock({
               />
             </div>
           )}
-          <span
-            title={formatMsgTime(msg.createdAt).full}
-            className="font-mono-code text-[10.5px] text-zinc-500 tabular-nums"
-          >
-            {formatMsgTime(msg.createdAt).short}
+          <span className="font-mono-code text-[10.5px] text-zinc-500 tabular-nums">
+            {formatMsgTime(msg.createdAt)}
           </span>
         </div>
       </div>
@@ -517,11 +505,8 @@ function UserMessageBlock({
 
       {/* User Action Toolbar + Timestamp */}
       <div className="flex items-center gap-2">
-        <span
-          title={formatMsgTime(msg.createdAt).full}
-          className="font-mono-code text-[10.5px] text-zinc-500 tabular-nums"
-        >
-          {formatMsgTime(msg.createdAt).short}
+        <span className="font-mono-code text-[10.5px] text-zinc-500 tabular-nums">
+          {formatMsgTime(msg.createdAt)}
         </span>
         <div className="flex items-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100">
           <ActionIconBtn
