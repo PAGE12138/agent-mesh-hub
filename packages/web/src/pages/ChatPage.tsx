@@ -42,6 +42,21 @@ import { MentionCascadeMenu, type MentionSelection } from '../components/Mention
 import { Button, Card } from '../components/ui/primitives';
 import { copyToClipboard } from '../lib/clipboard';
 
+function formatMsgTime(ts: number): { short: string; full: string } {
+  const d = new Date(ts || Date.now());
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const full = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const short = sameDay
+    ? `${pad(d.getHours())}:${pad(d.getMinutes())}`
+    : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return { short, full };
+}
+
 function hasRichMarkdown(text: string): boolean {
   if (/```/.test(text)) return true;
   if (/\|.+\|\s*\n\s*\|[\s:|-]+\|/.test(text)) return true;
@@ -354,33 +369,41 @@ function AssistantMessageBlock({
           </div>
         )}
 
-        {/* Assistant Action Toolbar: Copy / Regenerate / Branch / Rollback */}
-        {msg.status !== 'streaming' && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-1 opacity-75 transition-opacity group-hover:opacity-100">
-            {msg.content && (
+        {/* Assistant Action Toolbar + Timestamp */}
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          {msg.status !== 'streaming' && (
+            <div className="flex flex-wrap items-center gap-1 opacity-75 transition-opacity group-hover:opacity-100">
+              {msg.content && (
+                <ActionIconBtn
+                  icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                  label={copied ? '已复制' : '复制输出'}
+                  onClick={handleCopy}
+                />
+              )}
               <ActionIconBtn
-                icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                label={copied ? '已复制' : '复制输出'}
-                onClick={handleCopy}
+                icon={<RefreshCw className="h-3 w-3" />}
+                label="重新生成"
+                onClick={onRegenerate}
               />
-            )}
-            <ActionIconBtn
-              icon={<RefreshCw className="h-3 w-3" />}
-              label="重新生成"
-              onClick={onRegenerate}
-            />
-            <ActionIconBtn
-              icon={<GitFork className="h-3 w-3" />}
-              label="新建分支"
-              onClick={onBranch}
-            />
-            <ActionIconBtn
-              icon={<RotateCcw className="h-3 w-3" />}
-              label="回滚到此"
-              onClick={onRollback}
-            />
-          </div>
-        )}
+              <ActionIconBtn
+                icon={<GitFork className="h-3 w-3" />}
+                label="新建分支"
+                onClick={onBranch}
+              />
+              <ActionIconBtn
+                icon={<RotateCcw className="h-3 w-3" />}
+                label="回滚到此"
+                onClick={onRollback}
+              />
+            </div>
+          )}
+          <span
+            title={formatMsgTime(msg.createdAt).full}
+            className="font-mono-code text-[10.5px] text-zinc-500 tabular-nums"
+          >
+            {formatMsgTime(msg.createdAt).short}
+          </span>
+        </div>
       </div>
     </motion.div>
   );
@@ -492,35 +515,43 @@ function UserMessageBlock({
         )}
       </div>
 
-      {/* User Action Toolbar: Copy / Edit & Re-run / Branch / Rollback */}
-      <div className="flex items-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100">
-        <ActionIconBtn
-          icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-          label={copied ? '已复制' : '复制'}
-          onClick={handleCopy}
-        />
-        {!isStreaming && (
-          <>
-            <ActionIconBtn
-              icon={<Pencil className="h-3 w-3" />}
-              label="编辑重跑"
-              onClick={() => {
-                setDraft(msg.content);
-                setEditing(true);
-              }}
-            />
-            <ActionIconBtn
-              icon={<GitFork className="h-3 w-3" />}
-              label="分支"
-              onClick={onBranch}
-            />
-            <ActionIconBtn
-              icon={<RotateCcw className="h-3 w-3" />}
-              label="回滚到此"
-              onClick={onRollback}
-            />
-          </>
-        )}
+      {/* User Action Toolbar + Timestamp */}
+      <div className="flex items-center gap-2">
+        <span
+          title={formatMsgTime(msg.createdAt).full}
+          className="font-mono-code text-[10.5px] text-zinc-500 tabular-nums"
+        >
+          {formatMsgTime(msg.createdAt).short}
+        </span>
+        <div className="flex items-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100">
+          <ActionIconBtn
+            icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+            label={copied ? '已复制' : '复制'}
+            onClick={handleCopy}
+          />
+          {!isStreaming && (
+            <>
+              <ActionIconBtn
+                icon={<Pencil className="h-3 w-3" />}
+                label="编辑重跑"
+                onClick={() => {
+                  setDraft(msg.content);
+                  setEditing(true);
+                }}
+              />
+              <ActionIconBtn
+                icon={<GitFork className="h-3 w-3" />}
+                label="分支"
+                onClick={onBranch}
+              />
+              <ActionIconBtn
+                icon={<RotateCcw className="h-3 w-3" />}
+                label="回滚到此"
+                onClick={onRollback}
+              />
+            </>
+          )}
+        </div>
       </div>
     </motion.div>
   );

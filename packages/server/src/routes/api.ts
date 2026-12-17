@@ -970,36 +970,59 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
         let result = await invokeRun(effectivePrompt, activeConv.remoteSessionId);
 
-        // If resuming a remote CLI session failed because another terminal/client holds its exclusive writer lock
-        // (e.g. Codex `already has an active writer` / `thread-store conflict`) or the remote session vanished,
-        // automatically fork into a fresh remote session with full prior conversation history replayed!
-        const isSessionConflict =
+        // If Codex resume failed because another Codex process on that machine holds the exclusive thread writer lock,
+        // stop the occupying Codex process on that node via SSH and directly resume the SAME thread (zero extra token replay!).
+        const isWriterLockConflict =
           !abortCtrl.signal.aborted &&
+          activeConv.agent === 'codex' &&
           Boolean(activeConv.remoteSessionId) &&
           Boolean(result.error) &&
           !result.content.trim() &&
-          /already has an active writer|thread-store conflict|session.*not found|thread.*not found|conversation.*not found/i.test(
-            result.error || '',
-          );
+          /already has an active writer|thread-store conflict/i.test(result.error || '');
 
-        if (isSessionConflict) {
-          const cleared = store.updateConversation(activeConv.id, { remoteSessionId: null });
-          if (cleared) hubEvents.broadcast('conversation.updated', cleared);
-          const retryNotice = store.updateMessage(assistantMsg.id, {
+        if (isWriterLockConflict && activeConv.remoteSessionId) {
+          const unlockNotice = store.updateMessage(assistantMsg.id, {
             status: 'streaming',
             error: null,
             steps: [
               {
-                id: 'session-fork',
-                kind: 'info',
-                title: '原远端会话正被其他终端占用，已自动携带历史上下文新建独立会话继续',
+                id: 'codex-unlock',
+                kind: 'ssh',
+                title: `检测到 ${node.name} 上有其他 Codex 进程占用该会话，正在停止占用进程并重新接入原会话...`,
                 status: 'running',
                 ts: Date.now(),
               },
             ],
           });
-          if (retryNotice) hubEvents.broadcast('message.updated', retryNotice);
-          result = await invokeRun(buildReplayedPrompt(), null);
+          if (unlockNotice) hubEvents.broadcast('message.updated', unlockNotice);
+
+          try {
+            const conn = pools.get(node);
+            if (isWindowsNode(node)) {
+              const psUnlock = `
+Get-Process -Name codex -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+& taskkill /IM codex.exe /T /F 2>$null | Out-Null
+Start-Sleep -Milliseconds 600
+`;
+              await conn.exec(encodePowerShell(psUnlock, false), { timeoutMs: 8000 }).catch(() => {});
+            } else {
+              const sid = shellQuote(activeConv.remoteSessionId);
+              const posixUnlock =
+                `pkill -TERM -f ${sid} 2>/dev/null || true; ` +
+                `pkill -TERM -x codex 2>/dev/null || true; ` +
+                `sleep 0.6; ` +
+                `pkill -KILL -f ${sid} 2>/dev/null || true; ` +
+                `pkill -KILL -x codex 2>/dev/null || true; ` +
+                `sleep 0.4`;
+              await conn.exec(posixUnlock, { timeoutMs: 8000 }).catch(() => {});
+            }
+          } catch {
+            // Proceed to retry resume even if pkill returned non-zero
+          }
+
+          if (!abortCtrl.signal.aborted) {
+            result = await invokeRun(effectivePrompt, activeConv.remoteSessionId);
+          }
         }
 
         if (!abortCtrl.signal.aborted) {
