@@ -306,10 +306,7 @@ export function MarkdownView({
               );
             }
             return (
-              <code
-                {...props}
-                className="font-mono-code rounded-md border border-white/[0.07] bg-white/[0.06] px-1.5 py-0.5 text-[12px] text-zinc-200"
-              >
+              <code {...props} className="inline-code font-mono-code">
                 {children}
               </code>
             );

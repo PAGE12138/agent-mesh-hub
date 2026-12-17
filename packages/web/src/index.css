@@ -104,8 +104,22 @@ html[data-theme="light"] .dot-canvas {
 .prose-chat {
   color: #e4e4e7;
   font-size: 14px;
-  line-height: 1.75;
+  line-height: 1.8;
   word-break: break-word;
+  overflow-wrap: break-word;
+}
+.prose-chat .inline-code {
+  background: rgba(255, 255, 255, 0.08);
+  color: #e4e4e7;
+  padding: 0.12em 0.38em;
+  margin: 0 0.06em;
+  border-radius: 5px;
+  font-size: 0.87em;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .prose-chat p { margin: 0 0 0.85em 0; }
 .prose-chat p:last-child { margin-bottom: 0; }
@@ -119,12 +133,12 @@ html[data-theme="light"] .dot-canvas {
 .prose-chat h2 { font-size: 1.12em; }
 .prose-chat h3 { font-size: 1.02em; }
 .prose-chat ul, .prose-chat ol {
-  margin: 0.4em 0 0.9em 0;
-  padding-left: 1.35em;
+  margin: 0.45em 0 0.95em 0;
+  padding-left: 1.4em;
 }
 .prose-chat ul { list-style-type: disc; }
 .prose-chat ol { list-style-type: decimal; }
-.prose-chat li { margin: 0.28em 0; }
+.prose-chat li { margin: 0.42em 0; }
 .prose-chat blockquote {
   border-left: 2px solid rgba(255, 255, 255, 0.16);
   padding-left: 0.9rem;
@@ -186,6 +200,12 @@ html[data-theme="light"] .dot-canvas {
 /* Markdown & KaTeX */
 html[data-theme="light"] .prose-chat {
   color: #27272a;
+}
+html[data-theme="light"] .prose-chat .inline-code {
+  background: rgba(24, 24, 27, 0.065) !important;
+  color: #18181b !important;
+  box-shadow: none !important;
+  border: none !important;
 }
 html[data-theme="light"] .prose-chat h1,
 html[data-theme="light"] .prose-chat h2,
