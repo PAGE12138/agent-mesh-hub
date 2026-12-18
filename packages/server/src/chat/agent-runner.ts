@@ -98,6 +98,25 @@ function formatToolOutputPreview(raw: unknown): string | undefined {
   return String(raw).slice(0, 1200);
 }
 
+function extractInlineThinking(raw: string): { visible: string; thoughts: string[] } {
+  const thoughts: string[] = [];
+  let text = String(raw || '');
+  text = text.replace(/<(?:thinking|think)>([\s\S]*?)<\/(?:thinking|think)>/gi, (_m, inner: string) => {
+    const clean = inner.trim();
+    if (clean) thoughts.push(clean);
+    return '';
+  });
+  // Handle unclosed trailing <thinking>/<think> block while streaming
+  const unclosedIdx = text.search(/<(?:thinking|think)>/i);
+  if (unclosedIdx !== -1) {
+    const tail = text.slice(unclosedIdx).replace(/^<(?:thinking|think)>/i, '').trim();
+    if (tail) thoughts.push(tail);
+    text = text.slice(0, unclosedIdx);
+  }
+  const visible = text.replace(/\n{3,}/g, '\n\n').trim();
+  return { visible, thoughts };
+}
+
 function loadAttachmentPayloads(attachments?: ChatAttachment[]): Array<{ name: string; b64: string; origName: string }> {
   if (!Array.isArray(attachments) || attachments.length === 0) return [];
   const uploadsDir = path.join(config.dataDir, 'uploads');
@@ -596,7 +615,40 @@ exit $LASTEXITCODE
     }
 
     const toolStepMap = new Map<string, number>();
+    const seenThoughtHashes = new Set<string>();
     const rawFallbackLines: string[] = [];
+    let lastEventAt = Date.now();
+
+    const clearStallWarn = () => {
+      const idx = steps.findIndex((s) => s.id === 'stall-warn');
+      if (idx !== -1) steps.splice(idx, 1);
+    };
+
+    const appendInlineThoughts = (thoughts: string[]) => {
+      for (const th of thoughts) {
+        const key = th.slice(0, 120);
+        if (seenThoughtHashes.has(key)) continue;
+        seenThoughtHashes.add(key);
+        steps.push({
+          id: `inl-th-${steps.length}`,
+          kind: 'thinking',
+          title: '深度思考',
+          detail: th.slice(0, 260),
+          inputPreview: th.slice(0, 1400),
+          status: 'done',
+          ts: Date.now(),
+        });
+      }
+    };
+
+    const appendVisibleText = (rawText: string, mode: 'append' | 'replace' = 'append') => {
+      const { visible, thoughts } = extractInlineThinking(rawText);
+      if (thoughts.length > 0) appendInlineThoughts(thoughts);
+      if (visible) {
+        if (mode === 'replace') content = visible;
+        else content = content ? `${content}\n\n${visible}` : visible;
+      }
+    };
 
     const markInitDone = (nextTitle?: string) => {
       if (steps[0]?.id === 'ssh-init') {
@@ -604,7 +656,29 @@ exit $LASTEXITCODE
       }
     };
 
-    const res = await conn.execStream(cmd, {
+    // Silent-stall watchdog: alert UI if remote CLI emits zero events for >= 90s
+    const stallTimer = setInterval(() => {
+      if (terminalReceived || internalAbort.signal.aborted) return;
+      const idleSec = Math.floor((Date.now() - lastEventAt) / 1000);
+      if (idleSec >= 90) {
+        const warnStep: ChatStep = {
+          id: 'stall-warn',
+          kind: 'info',
+          title: `上游模型已静默无响应 ${idleSec}s，可能已卡住`,
+          detail: '可点击下方按钮停止并重试，或继续等待',
+          status: 'error',
+          ts: lastEventAt,
+        };
+        const idx = steps.findIndex((s) => s.id === 'stall-warn');
+        if (idx !== -1) steps[idx] = warnStep;
+        else steps.push(warnStep);
+        emit();
+      }
+    }, 10_000);
+
+    let res: { code: number; stderr: string };
+    try {
+      res = await conn.execStream(cmd, {
       signal: internalAbort.signal,
       onStdoutLine: (line) => {
         let obj: Record<string, unknown> | null = null;
@@ -615,6 +689,8 @@ exit $LASTEXITCODE
           return;
         }
         if (!obj) return;
+        lastEventAt = Date.now();
+        clearStallWarn();
 
         // ---- 1. Antigravity (agy) ----
         if (obj.event === 'init' && typeof obj.conversation_id === 'string') {
@@ -743,7 +819,7 @@ exit $LASTEXITCODE
           if (Array.isArray(msg.content)) {
             for (const block of msg.content) {
               if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
-                content = content ? `${content}\n\n${block.text}` : block.text;
+                appendVisibleText(block.text, 'append');
               } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
                 steps.push({
                   id: `th-${steps.length}`,
@@ -814,7 +890,7 @@ exit $LASTEXITCODE
             opts.callbacks.onSessionId?.(sessionId);
           }
           if (typeof obj.result === 'string' && obj.result.trim()) {
-            content = obj.result;
+            appendVisibleText(obj.result, 'replace');
           }
           markTurnComplete();
           return;
@@ -858,7 +934,7 @@ exit $LASTEXITCODE
           }
 
           if (item.type === 'agent_message' && typeof item.text === 'string') {
-            content = content ? `${content}\n\n${item.text}` : item.text;
+            appendVisibleText(item.text, 'append');
             emit();
           } else if (item.type === 'reasoning' && typeof item.text === 'string') {
             const id = String(item.id || `rs-${steps.length}`);
@@ -882,10 +958,9 @@ exit $LASTEXITCODE
             }
             emit();
           } else if (
-            item.type === 'command_execution' ||
-            item.type === 'mcp_tool_call' ||
-            item.type === 'file_change' ||
-            item.type === 'web_search'
+            typeof item.type === 'string' &&
+            item.type !== 'user_message' &&
+            item.type !== 'UserMessage'
           ) {
             const id = String(item.id || `cx-${steps.length}`);
             const existingIdx = toolStepMap.get(id);
@@ -894,8 +969,8 @@ exit $LASTEXITCODE
             const isDone = obj.type === 'item.completed';
             const isErr = item.status === 'failed' || (typeof item.exit_code === 'number' && item.exit_code !== 0);
 
-            let toolName = String(item.type);
-            let title = '执行工具';
+            let toolName = String(item.name || item.tool || item.type);
+            let title = `调用工具: ${toolName}`;
             let detail: string | undefined;
             let inputPreview: string | undefined;
             let outputPreview: string | undefined;
@@ -929,6 +1004,38 @@ exit $LASTEXITCODE
               title = `联网搜索: ${q.slice(0, 80)}`;
               detail = q;
               inputPreview = q;
+            } else if (
+              item.type === 'view_image' ||
+              item.type === 'image_view' ||
+              item.type === 'local_image' ||
+              toolName === 'view_image'
+            ) {
+              toolName = 'view_image';
+              const imgPath = String(item.path || item.image_path || item.file_path || '').trim();
+              title = `查看图片: ${imgPath || 'image'}`;
+              detail = imgPath || undefined;
+              inputPreview = imgPath || undefined;
+            } else {
+              // Generic Codex tool item (e.g. function_call / write_stdin / apply_patch / custom_tool_call)
+              let parsedArgs: Record<string, unknown> = {};
+              if (item.arguments && typeof item.arguments === 'object') {
+                parsedArgs = item.arguments as Record<string, unknown>;
+              } else if (typeof item.arguments === 'string') {
+                try {
+                  parsedArgs = JSON.parse(item.arguments) as Record<string, unknown>;
+                } catch {
+                  inputPreview = item.arguments.slice(0, 900);
+                }
+              } else if (item.input && typeof item.input === 'object') {
+                parsedArgs = item.input as Record<string, unknown>;
+              }
+              detail =
+                (typeof item.command === 'string' && item.command.slice(0, 180)) ||
+                (typeof item.path === 'string' && item.path) ||
+                (Object.keys(parsedArgs).length > 0 ? summarizeToolInput(toolName, parsedArgs) : undefined);
+              inputPreview = inputPreview || formatToolInputPreview(parsedArgs);
+              outputPreview = formatToolOutputPreview(item.output ?? item.result ?? item.aggregated_output);
+              title = `调用工具: ${toolName}`;
             }
 
             const st: ChatStep = {
@@ -993,10 +1100,10 @@ exit $LASTEXITCODE
           return;
         }
         if (typeof obj.content === 'string' && obj.content.trim()) {
-          content = obj.content;
+          appendVisibleText(obj.content, 'replace');
           emit();
         } else if (typeof obj.text === 'string' && obj.text.trim()) {
-          content = obj.status === 'completed' ? obj.text : content ? `${content}\n${obj.text}` : obj.text;
+          appendVisibleText(obj.text, obj.status === 'completed' ? 'replace' : 'append');
           emit();
         }
         if (obj.status === 'completed' || obj.status === 'done') {
@@ -1004,8 +1111,12 @@ exit $LASTEXITCODE
         }
       },
     });
+    } finally {
+      clearInterval(stallTimer);
+    }
 
     if (graceTimer) clearTimeout(graceTimer);
+    clearStallWarn();
     if (!content && rawFallbackLines.length > 0) {
       content = rawFallbackLines.join('\n').trim();
     }

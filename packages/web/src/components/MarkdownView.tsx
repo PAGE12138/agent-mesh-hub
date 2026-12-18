@@ -243,12 +243,15 @@ function normalizeRichMarkdown(md: string): string {
   return parts
     .map((part, idx) => {
       if (idx % 2 === 1) return part;
-      const withMath = part
+      const cleaned = part.replace(/<(?:thinking|think)>[\s\S]*?<\/(?:thinking|think)>/gi, '');
+      const withMath = cleaned
         .replace(/\\\[([\s\S]+?)\\\]/g, (_m, expr: string) => `\n$$\n${expr.trim()}\n$$\n`)
         .replace(/\\\((.+?)\\\)/g, (_m, expr: string) => `$${expr.trim()}$`);
       return convertTsvBlocksToGfm(withMath);
     })
-    .join('');
+    .join('')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export function MarkdownView({

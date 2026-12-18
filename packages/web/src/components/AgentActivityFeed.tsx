@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertTriangle,
   Brain,
   CheckCircle2,
   ChevronDown,
@@ -8,15 +9,19 @@ import {
   FilePenLine,
   FileText,
   Globe,
+  Image as ImageIcon,
   Info,
   Loader2,
   Network,
+  RefreshCw,
   Search,
+  Square,
   Terminal,
   Wrench,
   XCircle,
 } from 'lucide-react';
 import type { ChatStep } from '@agenthub/shared';
+import { Button } from './ui/primitives';
 
 interface ToolMeta {
   label: string;
@@ -63,6 +68,9 @@ function classifyStep(st: ChatStep): ToolMeta {
   }
   if (tn.includes('web') || tn.includes('fetch') || tn.includes('browser')) {
     return { label: '联网检索', icon: Globe, accentClass: 'text-indigo-400' };
+  }
+  if (tn.includes('image') || tn.includes('view_image')) {
+    return { label: '查看图片', icon: ImageIcon, accentClass: 'text-sky-400' };
   }
   return { label: st.toolName || '调用工具', icon: Wrench, accentClass: 'text-zinc-300' };
 }
@@ -182,13 +190,21 @@ export function AgentActivityFeed({
   steps,
   isStreaming,
   totalDurationMs,
+  contentLength = 0,
+  onAbort,
+  onRetryStalled,
 }: {
   steps: ChatStep[];
   isStreaming: boolean;
   totalDurationMs?: number | null;
+  contentLength?: number;
+  onAbort?: () => void;
+  onRetryStalled?: () => void;
 }) {
   const [userToggled, setUserToggled] = useState<boolean | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const lastActivityRef = useRef<number>(Date.now());
+  const prevSigRef = useRef<string>('');
 
   // Live elapsed timer while streaming
   useEffect(() => {
@@ -202,19 +218,41 @@ export function AgentActivityFeed({
     if (isStreaming) setUserToggled(null);
   }, [isStreaming]);
 
+  // Track last meaningful activity timestamp (ignoring periodic stall-warn updates)
+  const nonStallSteps = (steps || []).filter((s) => s.id !== 'stall-warn');
+  const sig = `${contentLength}:${nonStallSteps.map((s) => `${s.id}:${s.status}:${s.outputPreview?.length || 0}`).join('|')}`;
+  useEffect(() => {
+    if (sig !== prevSigRef.current) {
+      prevSigRef.current = sig;
+      const latestStepTs = nonStallSteps.reduce((acc, s) => Math.max(acc, s.ts + (s.durationMs || 0)), 0);
+      lastActivityRef.current = Math.max(Date.now(), latestStepTs);
+    }
+  }, [sig, nonStallSteps]);
+
   if (!steps || steps.length === 0) return null;
 
-  // Filter out redundant pure ssh-init row once actual tool/thinking steps exist
-  const substantive = steps.filter((s) => s.kind !== 'info');
-  const displaySteps = substantive.length > 0 ? substantive : steps;
+  const backendStallStep = steps.find((s) => s.id === 'stall-warn');
+  // Filter out redundant pure ssh-init & stall-warn rows from the tool timeline
+  const substantive = nonStallSteps.filter((s) => s.kind !== 'info');
+  const displaySteps = substantive.length > 0 ? substantive : nonStallSteps;
   const activeStep = [...displaySteps].reverse().find((s) => s.status === 'running') || displaySteps[displaySteps.length - 1];
   const activeMeta = activeStep ? classifyStep(activeStep) : null;
+
+  const latestKnownActivity = Math.max(
+    lastActivityRef.current,
+    nonStallSteps.reduce((acc, s) => Math.max(acc, s.ts + (s.durationMs || 0)), 0),
+  );
+  const clientSilentSec = isStreaming ? Math.max(0, Math.floor((nowTick - latestKnownActivity) / 1000)) : 0;
+  const backendSilentSec =
+    isStreaming && backendStallStep ? Math.max(0, Math.floor((nowTick - backendStallStep.ts) / 1000)) : 0;
+  const silentSec = Math.max(clientSilentSec, backendSilentSec);
+  const isStalled = isStreaming && (Boolean(backendStallStep) || silentSec >= 90);
 
   const isOpen = userToggled !== null ? userToggled : isStreaming;
 
   const toolCount = displaySteps.filter((s) => s.kind === 'tool' || s.kind === 'delegation' || s.kind === 'ssh').length;
   const thinkCount = displaySteps.filter((s) => s.kind === 'thinking').length;
-  const firstTs = steps[0]?.ts || nowTick;
+  const firstTs = nonStallSteps[0]?.ts || nowTick;
   const elapsedSec = isStreaming
     ? `${Math.max(0.1, (nowTick - firstTs) / 1000).toFixed(1)}s`
     : totalDurationMs
@@ -227,27 +265,33 @@ export function AgentActivityFeed({
   if (summaryBits.length === 0) summaryBits.push(`${displaySteps.length} 步`);
 
   return (
-    <div className="ml-8">
+    <div className="ml-8 space-y-2">
       {/* Header / Summary Bar */}
       <button
         type="button"
         onClick={() => setUserToggled(!isOpen)}
         className={`inline-flex max-w-full items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors cursor-pointer ${
-          isStreaming
-            ? 'border-sky-400/30 bg-sky-400/10 text-zinc-100'
-            : 'border-white/[0.08] bg-white/[0.025] text-zinc-400 hover:border-white/[0.15] hover:text-zinc-200'
+          isStalled
+            ? 'border-amber-400/40 bg-amber-400/12 text-amber-200'
+            : isStreaming
+              ? 'border-sky-400/30 bg-sky-400/10 text-zinc-100'
+              : 'border-white/[0.08] bg-white/[0.025] text-zinc-400 hover:border-white/[0.15] hover:text-zinc-200'
         }`}
       >
-        {isStreaming ? (
+        {isStalled ? (
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+        ) : isStreaming ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
         ) : (
           <Wrench className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
         )}
 
         <span className="truncate font-medium">
-          {isStreaming && activeMeta
-            ? `正在${activeMeta.label}${activeStep?.detail ? ` · ${activeStep.detail.slice(0, 42)}` : ''}`
-            : `执行轨迹 · ${summaryBits.join(' · ')}`}
+          {isStalled
+            ? `已静默等待上游模型 ${silentSec}s`
+            : isStreaming && activeMeta
+              ? `正在${activeMeta.label}${activeStep?.detail ? ` · ${activeStep.detail.slice(0, 42)}` : ''}`
+              : `执行轨迹 · ${summaryBits.join(' · ')}`}
         </span>
 
         {elapsedSec && (
@@ -261,6 +305,28 @@ export function AgentActivityFeed({
         )}
       </button>
 
+      {/* Silent Stall Recovery Banner */}
+      {isStalled && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-400/35 bg-amber-400/[0.07] px-3.5 py-2.5 text-xs">
+          <div className="flex items-center gap-2 text-amber-200">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>上游模型已静默无响应 {silentSec} 秒，可能已卡住</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onRetryStalled && (
+              <Button size="sm" variant="primary" onClick={onRetryStalled}>
+                <RefreshCw className="h-3 w-3" /> 停止并重试
+              </Button>
+            )}
+            {onAbort && (
+              <Button size="sm" variant="danger" onClick={onAbort}>
+                <Square className="h-3 w-3" /> 停止
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Live Timeline Feed */}
       <AnimatePresence initial={false}>
         {isOpen && (
@@ -269,7 +335,7 @@ export function AgentActivityFeed({
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
             transition={{ duration: 0.16 }}
-            className="mt-2 overflow-hidden"
+            className="overflow-hidden"
           >
             <div className="space-y-1.5 border-l-2 border-white/[0.08] pl-3">
               {displaySteps.map((st) => (

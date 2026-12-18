@@ -94,6 +94,7 @@ agent-mesh-hub/
 
 ## 5. Active Backlog / Future Ideas
 
+- [ ] **Next Planned**: Per-agent `/` slash command autocomplete palette (`agy`, `claude`, `codex`, `penguin` native commands & custom prompts/skills).
 - [ ] Optional per-conversation Codex reasoning effort override (`low` / `medium` / `high` / `xhigh`) in the chat toolbar.
 - [ ] Optional `HUB_ADMIN_TOKEN` login gate UI for public-facing deployments.
 - [ ] Export conversation as Markdown / HTML report.
@@ -151,3 +152,12 @@ agent-mesh-hub/
   - Added interactive Web UI permission approvals (`packages/server/src/chat/approval-registry.ts`, `ApprovalCard.tsx`, per-conversation `permissionMode: 'auto' | 'ask'` toggle, native Claude `--permission-prompt-tool mcp__agenthub__permission_prompt`, `request_user_approval` MCP tool, and automatic gating on `dispatch_to_agent`/`remote_ssh_exec`/`remote_file_write` in `ask` mode with Allow Once / Allow Always / Deny + reason).
 - **Verification**:
   - Full `npm run build` (`shared` + `server` + `web`) + live `/api/uploads/image` upload/serve roundtrip + live compaction-filtered history check + live `/api/approvals` gate & decision roundtrip.
+
+### 2026-12-18 | Antigravity (`agy`) | Ovis Rebrand, Follow-up Queue, Sidebar Status, Codex Lock Unlock & Stall Watchdog (v0.6.10)
+- **Changes**:
+  - Rebranded UI header & transparent browser favicon to **Ovis** with a refined sheep SVG (`SheepLogo.tsx`, `index.html`).
+  - Added follow-up message queue right next to the Stop button (`store.ts`, `ChatPage.tsx`), direct `YYYY-MM-DD HH:mm` timestamps under messages & sidebar conversations, live running spinner, and unread sky-blue outer ring (`.chat-unread-ring`) for background-completed chats.
+  - Fixed `RemoteHistoryModal` SSE refresh jump bug (`wasOpenRef`), codified the No-Explanatory-Subtitle rule in `AGENTS.md`, and switched Codex `thread-store conflict` recovery to stop the occupying remote `codex` process and resume the exact same `remoteSessionId` directly (zero history replay).
+  - Added 90s silent-stall watchdog + 1-click smart **「停止并重试」** recovery banner (`agent-runner.ts`, `AgentActivityFeed.tsx`, `ChatPage.tsx`), expanded Codex tool parsing (`view_image`, `write_stdin`, `function_call`, generic tool items), and automatically extracted inline `<thinking>` / `<think>` blocks into collapsible thinking steps (`agent-runner.ts`, `MarkdownView.tsx`).
+- **Verification**:
+  - Full `npm run build -w packages/server && npm run build -w packages/web` + live Hub health verification.

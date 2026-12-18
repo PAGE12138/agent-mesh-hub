@@ -265,6 +265,8 @@ function AssistantMessageBlock({
   onRegenerate,
   onBranch,
   onRollback,
+  onAbort,
+  onRetryStalled,
   onOpenArtifact,
 }: {
   msg: ChatMessageRecord;
@@ -276,6 +278,8 @@ function AssistantMessageBlock({
   onRegenerate: () => void;
   onBranch: () => void;
   onRollback: () => void;
+  onAbort?: () => void;
+  onRetryStalled?: () => void;
   onOpenArtifact: (artifact: PreviewArtifact) => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -321,6 +325,9 @@ function AssistantMessageBlock({
         steps={msg.steps}
         isStreaming={msg.status === 'streaming'}
         totalDurationMs={msg.durationMs}
+        contentLength={msg.content.length}
+        onAbort={onAbort}
+        onRetryStalled={onRetryStalled}
       />
 
       {relatedDelegations.length > 0 && (
@@ -1166,6 +1173,22 @@ export function ChatPage({
                     onRegenerate={() => void handleRegenerate(msg.id)}
                     onBranch={() => void handleBranch(msg.id)}
                     onRollback={() => void handleRollback(msg.id, true)}
+                    onAbort={() => void handleAbort()}
+                    onRetryStalled={() => {
+                      const hasTools = msg.steps.some((st) => st.kind === 'tool' || st.kind === 'delegation');
+                      void handleAbort().then(() => {
+                        if (hasTools && activeConv) {
+                          return api.sendMessage(activeConv.id, {
+                            content: '上一轮响应超时中断，请确认刚才执行的结果并直接给出最终回复。',
+                            nodeId: selectedNodeId,
+                            agent: selectedAgent,
+                            model: selectedModel,
+                            cwd: selectedCwd,
+                          });
+                        }
+                        return handleRegenerate(msg.id);
+                      });
+                    }}
                     onOpenArtifact={(art) => setPreviewArtifact(art)}
                   />
                 ),
