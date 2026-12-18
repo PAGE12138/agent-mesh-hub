@@ -11,6 +11,7 @@ import type {
   ConversationRecord,
   DelegationRecord,
   MentionRef,
+  MessageUsage,
   ModelOption,
   NodeRecord,
   NodeStatus,
@@ -91,6 +92,7 @@ function rowToMsg(row: Record<string, unknown>): ChatMessageRecord {
     attachments: parseJson<ChatAttachment[]>(row.attachments_json, []),
     mentions: parseJson<MentionRef[]>(row.mentions_json, []),
     steps: parseJson<ChatStep[]>(row.steps_json, []),
+    usage: parseJson<MessageUsage | null>(row.usage_json, null),
     status: String(row.status) as 'streaming' | 'done' | 'error',
     nodeId: String(row.node_id),
     agent: String(row.agent) as AgentType,
@@ -146,6 +148,7 @@ export class HubStore {
       'ALTER TABLE conversations ADD COLUMN workspace_id TEXT',
       "ALTER TABLE chat_messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'",
       "ALTER TABLE conversations ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'auto'",
+      'ALTER TABLE chat_messages ADD COLUMN usage_json TEXT',
     ]) {
       try {
         this.db.exec(ddl);
@@ -518,6 +521,7 @@ export class HubStore {
     patch: Partial<{
       content: string;
       steps: ChatStep[];
+      usage: MessageUsage | null;
       status: 'streaming' | 'done' | 'error';
       error: string | null;
       durationMs: number | null;
@@ -525,14 +529,16 @@ export class HubStore {
   ): ChatMessageRecord | null {
     const existing = this.getMessage(id);
     if (!existing) return null;
+    const nextUsage = patch.usage !== undefined ? patch.usage : existing.usage ?? null;
     this.db
       .prepare(
-        `UPDATE chat_messages SET content = ?, steps_json = ?, status = ?, error = ?, duration_ms = ?
+        `UPDATE chat_messages SET content = ?, steps_json = ?, usage_json = ?, status = ?, error = ?, duration_ms = ?
          WHERE id = ?`,
       )
       .run(
         patch.content !== undefined ? patch.content : existing.content,
         patch.steps !== undefined ? JSON.stringify(patch.steps) : JSON.stringify(existing.steps),
+        nextUsage ? JSON.stringify(nextUsage) : null,
         patch.status ?? existing.status,
         patch.error !== undefined ? patch.error : existing.error,
         patch.durationMs !== undefined ? patch.durationMs : existing.durationMs,

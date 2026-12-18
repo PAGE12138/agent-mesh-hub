@@ -57,6 +57,7 @@ agent-mesh-hub/
 │           ├── MarkdownView.tsx        # GFM tables, TSV auto-table, KaTeX ($, $$, \(, \[), hljs, inline & remote HTML/SVG preview
 │           ├── ArtifactPreviewModal.tsx # Fullscreen sandboxed HTML/SVG preview + light/dark readable source code
 │           ├── ModelPickerPopover.tsx  # Persistent cached model picker with search & manual Refresh
+│           ├── AgyQuotaPopover.tsx     # Cached agy 5h & weekly quota popover (Gemini / Claude & GPT groups)
 │           ├── FolderPickerPopover.tsx # Live multi-server SSH directory browser + workspace pin
 │           ├── QuickConnectModal.tsx   # 1-step connect + Linux/macOS/Windows PowerShell pubkey commands
 │           ├── RemoteHistoryModal.tsx  # Cross-device native Agent history browser, Markdown preview & 1-click import/resume
@@ -174,3 +175,12 @@ agent-mesh-hub/
   - Built `packages/web/src/components/SlashCommandMenu.tsx` with keyboard navigation (`Up/Down/Tab/Enter/Escape`), instant filtering, manual refresh, and integrated local Ovis command execution + `/` pill highlighting in `ChatPage.tsx`.
 - **Verification**:
   - Full `npm run build` (`shared` + `server` + `web`) + live `/api/nodes/:id/commands` verification across Linux (`agy`, `claude`, `codex`, `penguin`) and Windows (`claude`, `codex`).
+
+### 2026-12-18 | Antigravity (`agy`) | Live Token Speed, Context Window Meter & `agy` Quota Display (v0.6.12)
+- **Changes**:
+  - Added `MessageUsage`, `AgyQuotaBucket`, `AgyQuotaGroup`, and `AgyQuotaReport` contracts to `packages/shared/src/index.ts`, plus `usage_json` SQLite column migration & persistence in `packages/server/src/db/store.ts`.
+  - Added real-time streaming token speed (`tok/s`) estimation and native structured usage parsing (`agy`, `claude`, `codex`) + model-aware context window sizing in `packages/server/src/chat/agent-runner.ts`.
+  - Added `GET /api/nodes/:id/quota` (3-min in-memory cache + `?refresh=1`) running native `agy usage --json` over SSH (POSIX & Windows) in `packages/server/src/routes/api.ts`.
+  - Built `packages/web/src/components/AgyQuotaPopover.tsx` (top-bar compact `5h / 周` pill + expandable dual-group progress bar popover with reset countdowns & manual refresh) and wired live streaming `tok/s`, message footer `tok/s · ↑in ↓out` telemetry, and a clickable composer **Context Window Meter** (with dark/light `.meter-track` styling) into `packages/web/src/pages/ChatPage.tsx`, `store.ts`, `api.ts`, and `index.css`.
+- **Verification**:
+  - Full `npm run build` (`shared` + `server` + `web`) + live `GET /api/nodes/:id/quota` roundtrip verified (first fetch live via SSH, second fetch served from cache in <4ms).

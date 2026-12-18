@@ -91,6 +91,17 @@ export interface ConversationRecord {
   updatedAt: number;
 }
 
+export interface MessageUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens?: number;
+  thinkingTokens?: number;
+  contextTokens?: number;
+  contextWindow?: number;
+  tokensPerSec?: number;
+  estimated?: boolean;
+}
+
 export interface ChatMessageRecord {
   id: string;
   conversationId: string;
@@ -99,6 +110,7 @@ export interface ChatMessageRecord {
   attachments?: ChatAttachment[];
   mentions: MentionRef[];
   steps: ChatStep[];
+  usage?: MessageUsage | null;
   status: 'streaming' | 'done' | 'error';
   nodeId: string;
   agent: AgentType;
@@ -171,4 +183,23 @@ export interface SlashCommandOption {
   argsHint?: string;
   insertOnly?: boolean;
   sourcePath?: string;
+}
+
+export interface AgyQuotaBucket {
+  id: string;
+  name: string;
+  window: string;
+  remainingPercent: number;
+  resetTime?: string;
+}
+
+export interface AgyQuotaGroup {
+  name: string;
+  buckets: AgyQuotaBucket[];
+}
+
+export interface AgyQuotaReport {
+  nodeId: string;
+  groups: AgyQuotaGroup[];
+  updatedAt: number;
 }

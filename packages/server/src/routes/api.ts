@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { AgentType, ChatAttachment, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, RemoteSessionMessage, SlashCommandOption } from '@agenthub/shared';
+import type { AgentType, AgyQuotaGroup, AgyQuotaReport, ChatAttachment, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, RemoteSessionMessage, SlashCommandOption } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { shellQuote } from '../ssh/node-pool.js';
@@ -45,6 +45,7 @@ const PRESET_MODELS: Record<AgentType, ModelOption[]> = {
 
 export function registerApiRoutes(app: FastifyInstance, store: HubStore, pools: SshPoolManager) {
   const slashCommandsCache = new Map<string, { commands: SlashCommandOption[]; updatedAt: number }>();
+  const agyQuotaCache = new Map<string, AgyQuotaReport>();
 
   app.get('/api/health', async () => ({
     ok: true,
@@ -674,6 +675,68 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     return reply.send(readFileSync(fullPath));
   });
 
+  // ---------- agy Account Quota / Usage ----------
+  app.get('/api/nodes/:id/quota', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const q = request.query as { refresh?: string };
+    const node = store.getNode(id);
+    if (!node) return reply.code(404).send({ error: 'Node not found' });
+    const forceRefresh = q.refresh === '1' || q.refresh === 'true';
+
+    const cached = agyQuotaCache.get(id);
+    if (!forceRefresh && cached && Date.now() - cached.updatedAt < 3 * 60_000) {
+      return { quota: cached, cached: true };
+    }
+
+    try {
+      const envInit =
+        '[ -f "$HOME/.profile" ] && . "$HOME/.profile" 2>/dev/null || true; ' +
+        'export PATH="$HOME/.local/bin:$HOME/.local/node/bin:$HOME/.npm-global/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"; ';
+      const cmd = isWindowsNode(node)
+        ? encodePowerShell('agy usage --json')
+        : `${envInit}agy usage --json < /dev/null`;
+      const res = await pools.get(node).exec(cmd, { timeoutMs: 15_000 });
+      const start = res.stdout.indexOf('{');
+      const end = res.stdout.lastIndexOf('}');
+      if (start === -1 || end === -1 || end <= start) {
+        return reply.code(400).send({ error: '无法解析 agy usage 输出' });
+      }
+      const raw = JSON.parse(res.stdout.slice(start, end + 1)) as {
+        command?: {
+          data?: {
+            groups?: Array<{
+              name?: string;
+              buckets?: Array<{
+                id?: string;
+                name?: string;
+                window?: string;
+                remaining_fraction?: number;
+                reset_time?: string;
+              }>;
+            }>;
+          };
+        };
+      };
+
+      const groups: AgyQuotaGroup[] = (raw.command?.data?.groups || []).map((g) => ({
+        name: String(g.name || 'Models'),
+        buckets: (g.buckets || []).map((b) => ({
+          id: String(b.id || b.window || 'bucket'),
+          name: String(b.name || b.window || ''),
+          window: String(b.window || ''),
+          remainingPercent: Math.round(Math.max(0, Math.min(1, Number(b.remaining_fraction ?? 0))) * 100),
+          ...(b.reset_time ? { resetTime: String(b.reset_time) } : {}),
+        })),
+      }));
+
+      const report: AgyQuotaReport = { nodeId: node.id, groups, updatedAt: Date.now() };
+      agyQuotaCache.set(id, report);
+      return { quota: report, cached: false };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   // ---------- Remote Agent Slash Commands & Skills ----------
   app.get('/api/nodes/:id/commands', async (request, reply) => {
     const { id } = request.params as { id: string };
@@ -993,11 +1056,12 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
                 const updatedConv = store.updateConversation(activeConv.id, { remoteSessionId: sid });
                 if (updatedConv) hubEvents.broadcast('conversation.updated', updatedConv);
               },
-              onUpdate: ({ content, steps, done, durationMs }) => {
+              onUpdate: ({ content, steps, usage, done, durationMs }) => {
                 if (abortCtrl.signal.aborted) return;
                 const updated = store.updateMessage(assistantMsg.id, {
                   content,
                   steps,
+                  ...(usage !== undefined ? { usage } : {}),
                   status: done ? 'done' : 'streaming',
                   ...(durationMs !== undefined ? { durationMs } : {}),
                 });
@@ -1067,6 +1131,7 @@ Start-Sleep -Milliseconds 600
           const finalMsg = store.updateMessage(assistantMsg.id, {
             content: result.content,
             steps: result.steps,
+            usage: result.usage,
             status: result.error ? 'error' : 'done',
             error: result.error,
             durationMs: result.durationMs,

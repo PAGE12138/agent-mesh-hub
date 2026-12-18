@@ -410,6 +410,13 @@ html[data-theme="light"] .chat-unread-ring {
   background-color: rgba(56, 189, 248, 0.08) !important;
 }
 
+.meter-track {
+  background-color: rgba(255, 255, 255, 0.09);
+}
+html[data-theme="light"] .meter-track {
+  background-color: #e4e4e7 !important;
+}
+
 html[data-theme="light"] [class*="bg-emerald-400/"] { background-color: #ecfdf5 !important; }
 html[data-theme="light"] [class*="border-emerald-400/"] { border-color: #a7f3d0 !important; }
 html[data-theme="light"] .text-emerald-300,
@@ -417,7 +424,8 @@ html[data-theme="light"] .text-emerald-400 { color: #047857 !important; }
 
 html[data-theme="light"] [class*="bg-amber-400/"] { background-color: #fffbeb !important; }
 html[data-theme="light"] [class*="border-amber-400/"] { border-color: #fde68a !important; }
-html[data-theme="light"] .text-amber-300 { color: #b45309 !important; }
+html[data-theme="light"] .text-amber-300,
+html[data-theme="light"] .text-amber-400 { color: #b45309 !important; }
 
 html[data-theme="light"] [class*="bg-red-500/"] { background-color: #fef2f2 !important; }
 html[data-theme="light"] [class*="border-red-500/"] { border-color: #fecaca !important; }

@@ -1,5 +1,6 @@
 import type {
   AgentType,
+  AgyQuotaReport,
   ApprovalRecord,
   ChatAttachment,
   ChatMessageRecord,
@@ -79,6 +80,10 @@ export const api = {
       `/api/nodes/${encodeURIComponent(id)}/commands?agent=${encodeURIComponent(agent)}&cwd=${encodeURIComponent(cwd)}${
         refresh ? '&refresh=1' : ''
       }`,
+    ),
+  getNodeQuota: (id: string, refresh = false) =>
+    req<{ quota: AgyQuotaReport; cached?: boolean }>(
+      `/api/nodes/${encodeURIComponent(id)}/quota${refresh ? '?refresh=1' : ''}`,
     ),
   listRemoteDir: (nodeId: string, dirPath = '~') =>
     req<{ current: string; parent: string; entries: RemoteDirEntry[] }>(

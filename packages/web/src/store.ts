@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type {
   AgentType,
+  AgyQuotaReport,
   ApprovalRecord,
   ChatAttachment,
   ChatMessageRecord,
@@ -39,6 +40,12 @@ export interface CachedModelsEntry {
 export interface CachedCommandsEntry {
   commands: SlashCommandOption[];
   loading: boolean;
+}
+
+export interface CachedQuotaEntry {
+  quota: AgyQuotaReport | null;
+  loading: boolean;
+  error?: string | null;
 }
 
 function readInitialTheme(): ThemeMode {
@@ -96,6 +103,7 @@ interface AppState {
   meshDrawerOpen: boolean;
   modelsCache: Record<string, CachedModelsEntry>;
   commandsCache: Record<string, CachedCommandsEntry>;
+  quotaCache: Record<string, CachedQuotaEntry>;
   toast: string | null;
 
   setTab: (tab: NavTab) => void;
@@ -106,6 +114,7 @@ interface AppState {
   openDelegationDrawer: (id?: string) => void;
   loadNodeModels: (nodeId: string, agent: AgentType, forceRefresh?: boolean) => Promise<void>;
   loadNodeCommands: (nodeId: string, agent: AgentType, cwd?: string, forceRefresh?: boolean) => Promise<void>;
+  loadNodeQuota: (nodeId: string, forceRefresh?: boolean) => Promise<void>;
   setActiveChatId: (id: string | null) => Promise<void>;
   setSelectedDelegationId: (id: string | null) => void;
   showToast: (msg: string) => void;
@@ -152,6 +161,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   meshDrawerOpen: false,
   modelsCache: {},
   commandsCache: {},
+  quotaCache: {},
   toast: null,
 
   setTab: (tab) =>
@@ -261,6 +271,40 @@ export const useAppStore = create<AppState>((set, get) => ({
         commandsCache: {
           ...s.commandsCache,
           [key]: { commands: existing?.commands || [], loading: false },
+        },
+      }));
+    }
+  },
+
+  loadNodeQuota: async (nodeId, forceRefresh = false) => {
+    if (!nodeId) return;
+    const existing = get().quotaCache[nodeId];
+    if (!forceRefresh && existing && (existing.loading || existing.quota)) {
+      return;
+    }
+    set((s) => ({
+      quotaCache: {
+        ...s.quotaCache,
+        [nodeId]: { quota: existing?.quota || null, loading: true, error: null },
+      },
+    }));
+    try {
+      const res = await api.getNodeQuota(nodeId, forceRefresh);
+      set((s) => ({
+        quotaCache: {
+          ...s.quotaCache,
+          [nodeId]: { quota: res.quota, loading: false, error: null },
+        },
+      }));
+    } catch (err) {
+      set((s) => ({
+        quotaCache: {
+          ...s.quotaCache,
+          [nodeId]: {
+            quota: existing?.quota || null,
+            loading: false,
+            error: err instanceof Error ? err.message : String(err),
+          },
         },
       }));
     }

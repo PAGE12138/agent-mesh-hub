@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import type { AgentType, ChatAttachment, ChatStep, MentionRef, NodeRecord, PermissionMode } from '@agenthub/shared';
+import type { AgentType, ChatAttachment, ChatStep, MentionRef, MessageUsage, NodeRecord, PermissionMode } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { shellQuote } from '../ssh/node-pool.js';
@@ -10,15 +10,44 @@ import { config } from '../config.js';
 
 export interface HeadlessRunCallbacks {
   onSessionId?: (sid: string) => void;
-  onUpdate: (state: { content: string; steps: ChatStep[]; done?: boolean; durationMs?: number }) => void;
+  onUpdate: (state: {
+    content: string;
+    steps: ChatStep[];
+    usage?: MessageUsage | null;
+    done?: boolean;
+    durationMs?: number;
+  }) => void;
 }
 
 export interface HeadlessRunResult {
   content: string;
   steps: ChatStep[];
+  usage: MessageUsage | null;
   sessionId: string | null;
   durationMs: number;
   error: string | null;
+}
+
+function inferContextWindow(agent: AgentType, model?: string): number {
+  const m = (model || '').toLowerCase();
+  if (/\[1m\]|\b1m\b|gemini-4|gemini-3|gemini-2\.5/.test(m)) return 1_000_000;
+  if (/gpt-6|gpt-5|o3|o4/.test(m)) return 272_000;
+  if (/deepseek/.test(m)) return 128_000;
+  if (/claude/.test(m)) return 200_000;
+  if (agent === 'agy') return 1_000_000;
+  if (agent === 'codex') return 272_000;
+  return 200_000;
+}
+
+function estimateTokens(text: string): number {
+  if (!text) return 0;
+  let cjk = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x4e00 && code <= 0x9fff) cjk++;
+  }
+  const other = text.length - cjk;
+  return Math.max(1, Math.round(cjk * 0.65 + other * 0.28));
 }
 
 function cleanStderr(raw: string): string {
@@ -245,11 +274,67 @@ export async function runHeadlessAgent(opts: {
   ];
   let content = '';
   let sessionId: string | null = opts.remoteSessionId || null;
+  const defaultCtxWindow = inferContextWindow(opts.agent, model);
+  let firstOutputAt: number | null = null;
+  let usage: MessageUsage | null = null;
+
+  const updateLiveEstimatedSpeed = () => {
+    if (!content) return;
+    const now = Date.now();
+    if (!firstOutputAt) firstOutputAt = now;
+    const elapsedSec = Math.max(0.35, (now - firstOutputAt) / 1000);
+    const estOut = estimateTokens(content);
+    const prevOut = usage && !usage.estimated ? usage.outputTokens : 0;
+    const outTok = Math.max(prevOut, estOut);
+    const tps = Math.round((outTok / elapsedSec) * 10) / 10;
+    usage = {
+      inputTokens: usage?.inputTokens || 0,
+      outputTokens: outTok,
+      ...(usage?.cachedTokens ? { cachedTokens: usage.cachedTokens } : {}),
+      ...(usage?.thinkingTokens ? { thinkingTokens: usage.thinkingTokens } : {}),
+      ...(usage?.contextTokens ? { contextTokens: usage.contextTokens } : {}),
+      contextWindow: usage?.contextWindow || defaultCtxWindow,
+      tokensPerSec: tps,
+      estimated: usage ? usage.estimated : true,
+    };
+  };
+
+  const applyReportedUsage = (u: {
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedTokens?: number;
+    thinkingTokens?: number;
+    contextTokens?: number;
+    contextWindow?: number;
+  }) => {
+    const now = Date.now();
+    const out = Math.max(0, Math.floor(u.outputTokens ?? usage?.outputTokens ?? 0));
+    const think = Math.max(0, Math.floor(u.thinkingTokens ?? usage?.thinkingTokens ?? 0));
+    const inp = Math.max(0, Math.floor(u.inputTokens ?? usage?.inputTokens ?? 0));
+    const cached = Math.max(0, Math.floor(u.cachedTokens ?? usage?.cachedTokens ?? 0));
+    const ctxTok = Math.max(0, Math.floor(u.contextTokens ?? (inp > 0 ? inp : usage?.contextTokens ?? 0)));
+    const ctxWin = u.contextWindow && u.contextWindow > 0 ? Math.floor(u.contextWindow) : usage?.contextWindow || defaultCtxWindow;
+    const genAnchor = firstOutputAt || startedAt;
+    const elapsedSec = Math.max(0.4, (now - genAnchor) / 1000);
+    const effectiveOut = out + think;
+    const tps = effectiveOut > 0 ? Math.round((effectiveOut / elapsedSec) * 10) / 10 : usage?.tokensPerSec;
+    usage = {
+      inputTokens: inp,
+      outputTokens: out,
+      ...(cached > 0 ? { cachedTokens: cached } : {}),
+      ...(think > 0 ? { thinkingTokens: think } : {}),
+      ...(ctxTok > 0 ? { contextTokens: ctxTok } : {}),
+      contextWindow: ctxWin,
+      ...(tps !== undefined ? { tokensPerSec: tps } : {}),
+      estimated: false,
+    };
+  };
 
   const emit = (done = false) => {
     opts.callbacks.onUpdate({
       content,
       steps: [...steps],
+      ...(usage ? { usage: { ...usage } } : {}),
       ...(done ? { done: true, durationMs: Date.now() - startedAt } : {}),
     });
   };
@@ -611,7 +696,7 @@ exit $LASTEXITCODE
     }
 
     if (internalAbort.signal.aborted || opts.signal?.aborted) {
-      return { content, steps, sessionId, durationMs: Date.now() - startedAt, error: '已手动停止运行' };
+      return { content, steps, usage, sessionId, durationMs: Date.now() - startedAt, error: '已手动停止运行' };
     }
 
     const toolStepMap = new Map<string, number>();
@@ -645,8 +730,10 @@ exit $LASTEXITCODE
       const { visible, thoughts } = extractInlineThinking(rawText);
       if (thoughts.length > 0) appendInlineThoughts(thoughts);
       if (visible) {
+        if (!firstOutputAt) firstOutputAt = Date.now();
         if (mode === 'replace') content = visible;
         else content = content ? `${content}\n\n${visible}` : visible;
+        updateLiveEstimatedSpeed();
       }
     };
 
@@ -713,10 +800,14 @@ exit $LASTEXITCODE
 
           if (stepType === 'agent_response') {
             if (typeof su.text_delta === 'string') {
+              if (!firstOutputAt && su.text_delta) firstOutputAt = Date.now();
               content += su.text_delta;
+              updateLiveEstimatedSpeed();
               emit();
             } else if (typeof su.text === 'string' && su.text) {
+              if (!firstOutputAt) firstOutputAt = Date.now();
               content = su.text;
+              updateLiveEstimatedSpeed();
               emit();
             }
             return;
@@ -801,6 +892,22 @@ exit $LASTEXITCODE
           if (typeof r.response === 'string' && r.response.trim()) {
             content = r.response.trim();
           }
+          const u = (r.usage || obj.usage) as Record<string, unknown> | undefined;
+          if (u && typeof u === 'object') {
+            const inp = Number(u.input_tokens || 0);
+            const cached = Number(u.cache_read_tokens || 0);
+            const out = Number(u.output_tokens || 0);
+            const think = Number(u.thinking_tokens || 0);
+            if (inp > 0 || out > 0 || cached > 0) {
+              applyReportedUsage({
+                inputTokens: inp,
+                outputTokens: out,
+                cachedTokens: cached,
+                thinkingTokens: think,
+                contextTokens: inp + cached,
+              });
+            }
+          }
           markTurnComplete();
           return;
         }
@@ -815,7 +922,22 @@ exit $LASTEXITCODE
         }
 
         if (obj.type === 'assistant' && obj.message && typeof obj.message === 'object') {
-          const msg = obj.message as { content?: Array<Record<string, unknown>> };
+          const msg = obj.message as { content?: Array<Record<string, unknown>>; usage?: Record<string, unknown> };
+          if (msg.usage && typeof msg.usage === 'object') {
+            const inp = Number(msg.usage.input_tokens || 0);
+            const cacheCreate = Number(msg.usage.cache_creation_input_tokens || 0);
+            const cacheRead = Number(msg.usage.cache_read_input_tokens || 0);
+            const out = Number(msg.usage.output_tokens || 0);
+            const ctxTok = inp + cacheCreate + cacheRead;
+            if (ctxTok > 0 || out > 0) {
+              applyReportedUsage({
+                inputTokens: ctxTok,
+                outputTokens: out,
+                cachedTokens: cacheRead,
+                contextTokens: ctxTok,
+              });
+            }
+          }
           if (Array.isArray(msg.content)) {
             for (const block of msg.content) {
               if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
@@ -892,6 +1014,29 @@ exit $LASTEXITCODE
           if (typeof obj.result === 'string' && obj.result.trim()) {
             appendVisibleText(obj.result, 'replace');
           }
+          let reportedCtxWin: number | undefined;
+          if (obj.modelUsage && typeof obj.modelUsage === 'object') {
+            for (const entry of Object.values(obj.modelUsage as Record<string, Record<string, unknown>>)) {
+              if (entry && typeof entry.contextWindow === 'number' && entry.contextWindow > 0) {
+                reportedCtxWin = entry.contextWindow;
+                break;
+              }
+            }
+          }
+          if (obj.usage && typeof obj.usage === 'object') {
+            const u = obj.usage as Record<string, unknown>;
+            const inp = Number(u.input_tokens || 0);
+            const cacheCreate = Number(u.cache_creation_input_tokens || 0);
+            const cacheRead = Number(u.cache_read_input_tokens || 0);
+            const out = Number(u.output_tokens || 0);
+            applyReportedUsage({
+              inputTokens: inp + cacheCreate + cacheRead,
+              outputTokens: out,
+              cachedTokens: cacheRead,
+              contextTokens: usage?.contextTokens || inp + cacheCreate + cacheRead,
+              contextWindow: reportedCtxWin,
+            });
+          }
           markTurnComplete();
           return;
         }
@@ -922,7 +1067,41 @@ exit $LASTEXITCODE
         }
 
         if (obj.type === 'turn.completed') {
+          if (obj.usage && typeof obj.usage === 'object') {
+            const u = obj.usage as Record<string, unknown>;
+            const inp = Number(u.input_tokens || 0);
+            const cached = Number(u.cached_input_tokens || 0);
+            const out = Number(u.output_tokens || 0);
+            if (inp > 0 || out > 0) {
+              applyReportedUsage({
+                inputTokens: inp,
+                outputTokens: out,
+                cachedTokens: cached,
+                contextTokens: inp,
+              });
+            }
+          }
           markTurnComplete();
+          return;
+        }
+
+        if (obj.type === 'token_count' && obj.info && typeof obj.info === 'object') {
+          const info = obj.info as Record<string, unknown>;
+          const last = (info.last_token_usage || info.total_token_usage) as Record<string, unknown> | undefined;
+          const ctxWin = typeof info.model_context_window === 'number' ? info.model_context_window : undefined;
+          if (last && typeof last === 'object') {
+            const inp = Number(last.input_tokens || 0);
+            const cached = Number(last.cached_input_tokens || 0);
+            const out = Number(last.output_tokens || 0);
+            applyReportedUsage({
+              inputTokens: inp,
+              outputTokens: out,
+              cachedTokens: cached,
+              contextTokens: inp,
+              contextWindow: ctxWin,
+            });
+            emit();
+          }
           return;
         }
 
@@ -1137,12 +1316,13 @@ exit $LASTEXITCODE
     }
     if (!err) emit(true);
 
-    return { content, steps, sessionId, durationMs, error: err };
+    return { content, steps, usage, sessionId, durationMs, error: err };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return {
       content,
       steps,
+      usage,
       sessionId,
       durationMs: Date.now() - startedAt,
       error: terminalReceived ? null : msg,

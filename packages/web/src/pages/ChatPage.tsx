@@ -28,6 +28,7 @@ import {
   Square,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, NodeRecord, PermissionMode, SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
@@ -36,6 +37,7 @@ import { AgentActivityFeed } from '../components/AgentActivityFeed';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
 import { ModelPickerPopover } from '../components/ModelPickerPopover';
+import { AgyQuotaPopover } from '../components/AgyQuotaPopover';
 import { FolderPickerPopover } from '../components/FolderPickerPopover';
 import { MarkdownView } from '../components/MarkdownView';
 import { ArtifactPreviewModal, type PreviewArtifact } from '../components/ArtifactPreviewModal';
@@ -48,6 +50,41 @@ function formatMsgTime(ts: number): string {
   const d = new Date(ts || Date.now());
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatCompactTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1_000_000) {
+    const v = n / 1_000_000;
+    return `${v >= 10 || Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  if (n >= 10_000) return `${(n / 1000).toFixed(0)}k`;
+  if (n >= 1_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${Math.round(n)}`;
+}
+
+function inferClientContextWindow(agent: AgentType, model: string): number {
+  const m = (model || '').toLowerCase();
+  if (m.includes('gemini')) return 1_000_000;
+  if (m.includes('claude')) return 200_000;
+  if (m.includes('gpt-5') || m.includes('codex')) return 200_000;
+  if (m.includes('gpt-4.1')) return 1_000_000;
+  if (m.includes('o1') || m.includes('o3') || m.includes('o4')) return 200_000;
+  if (agent === 'agy') return 1_000_000;
+  if (agent === 'claude') return 200_000;
+  if (agent === 'codex') return 200_000;
+  return 128_000;
+}
+
+function estimateClientTokens(text: string): number {
+  if (!text) return 0;
+  let cjk = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x4e00 && code <= 0x9fff) cjk++;
+  }
+  const rest = text.length - cjk;
+  return Math.max(1, Math.round(cjk * 1.45 + rest / 3.7));
 }
 
 function hasRichMarkdown(text: string): boolean {
@@ -328,6 +365,15 @@ function AssistantMessageBlock({
             <Loader2 className="h-3 w-3 animate-spin" /> 执行中
           </span>
         )}
+        {msg.status === 'streaming' && msg.usage && (msg.usage.tokensPerSec || msg.usage.outputTokens > 0) && (
+          <span className="font-mono-code inline-flex items-center gap-1 rounded-md border border-sky-400/25 bg-sky-400/10 px-1.5 py-0.5 text-[10.5px] text-sky-300 tabular-nums">
+            <Zap className="h-2.5 w-2.5" />
+            {msg.usage.tokensPerSec ? `${msg.usage.tokensPerSec.toFixed(1)} tok/s` : ''}
+            {msg.usage.outputTokens > 0
+              ? `${msg.usage.tokensPerSec ? ' · ' : ''}${msg.usage.estimated ? '~' : ''}${formatCompactTokens(msg.usage.outputTokens)}`
+              : ''}
+          </span>
+        )}
         {msg.durationMs != null && msg.status === 'done' && (
           <span className="font-mono-code text-[11px] text-zinc-500 tabular-nums">
             {(msg.durationMs / 1000).toFixed(1)}s
@@ -412,6 +458,27 @@ function AssistantMessageBlock({
           <span className="font-mono-code text-[10.5px] text-zinc-500 tabular-nums">
             {formatMsgTime(msg.createdAt)}
           </span>
+          {msg.usage && (msg.usage.outputTokens > 0 || msg.usage.inputTokens > 0) && (
+            <span
+              title={`输入 ${msg.usage.inputTokens.toLocaleString()} · 输出 ${msg.usage.outputTokens.toLocaleString()}${
+                msg.usage.cachedTokens ? ` · 缓存 ${msg.usage.cachedTokens.toLocaleString()}` : ''
+              }${msg.usage.thinkingTokens ? ` · 思考 ${msg.usage.thinkingTokens.toLocaleString()}` : ''}`}
+              className="font-mono-code inline-flex items-center gap-1.5 text-[10.5px] text-zinc-500 tabular-nums"
+            >
+              {msg.usage.tokensPerSec != null && msg.usage.tokensPerSec > 0 && (
+                <span className="text-zinc-400">
+                  {msg.usage.estimated ? '~' : ''}
+                  {msg.usage.tokensPerSec.toFixed(1)} tok/s
+                </span>
+              )}
+              <span>
+                {msg.usage.inputTokens > 0 ? `↑${formatCompactTokens(msg.usage.inputTokens)} ` : ''}
+                {msg.usage.outputTokens > 0
+                  ? `↓${msg.usage.estimated ? '~' : ''}${formatCompactTokens(msg.usage.outputTokens)}`
+                  : ''}
+              </span>
+            </span>
+          )}
         </div>
       </div>
     </motion.div>
@@ -1208,6 +1275,41 @@ export function ChatPage({
   const chatApprovals = activeChatId ? approvals.filter((a) => a.conversationId === activeChatId) : [];
   const pendingChatApprovals = chatApprovals.filter((a) => a.status === 'pending');
 
+  const contextStats = useMemo(() => {
+    const defaultLimit = inferClientContextWindow(selectedAgent, selectedModel);
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const u = messages[i].usage;
+      if (u && u.contextTokens && u.contextTokens > 0) {
+        const limit = u.contextWindow && u.contextWindow > 0 ? u.contextWindow : defaultLimit;
+        const pct = Math.min(100, Math.round((u.contextTokens / Math.max(1, limit)) * 100));
+        return {
+          used: u.contextTokens,
+          limit,
+          pct,
+          estimated: Boolean(u.estimated),
+          barClass: pct >= 88 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-sky-500',
+          textClass: pct >= 88 ? 'text-red-400' : pct >= 70 ? 'text-amber-400' : 'text-zinc-300',
+        };
+      }
+    }
+    if (messages.length > 0) {
+      let est = 0;
+      for (const m of messages) est += estimateClientTokens(m.content);
+      if (est > 0) {
+        const pct = Math.min(100, Math.round((est / Math.max(1, defaultLimit)) * 100));
+        return {
+          used: est,
+          limit: defaultLimit,
+          pct,
+          estimated: true,
+          barClass: pct >= 88 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-sky-500',
+          textClass: pct >= 88 ? 'text-red-400' : pct >= 70 ? 'text-amber-400' : 'text-zinc-400',
+        };
+      }
+    }
+    return null;
+  }, [messages, selectedAgent, selectedModel]);
+
   return (
     <div className="flex h-full flex-col">
       {/* Top Control Strip */}
@@ -1226,6 +1328,10 @@ export function ChatPage({
             selectedModel={selectedModel}
             onSelect={(m) => void handleSelectModel(m)}
           />
+
+          {selectedAgent === 'agy' && selectedNodeId && (
+            <AgyQuotaPopover nodeId={selectedNodeId} selectedModel={selectedModel} />
+          )}
 
           <FolderPickerPopover
             nodes={nodes}
@@ -1618,6 +1724,31 @@ export function ChatPage({
                 >
                   <AtSign className="h-3.5 w-3.5" /> 协同派发
                 </button>
+                {contextStats && contextStats.used > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInput('/compact ');
+                      textareaRef.current?.focus();
+                    }}
+                    title={`上下文 ${contextStats.estimated ? '约 ' : ''}${contextStats.used.toLocaleString()} / ${contextStats.limit.toLocaleString()} tokens (${contextStats.pct}%) · 点击输入 /compact`}
+                    className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.025] px-2 py-1 text-[11px] text-zinc-400 transition-colors hover:border-white/[0.16] hover:text-zinc-200 cursor-pointer"
+                  >
+                    <span className="meter-track h-1.5 w-8 overflow-hidden rounded-full">
+                      <span
+                        className={`block h-full rounded-full transition-all duration-300 ${contextStats.barClass}`}
+                        style={{ width: `${Math.max(4, contextStats.pct)}%` }}
+                      />
+                    </span>
+                    <span className={`font-mono-code tabular-nums ${contextStats.textClass}`}>
+                      {contextStats.estimated ? '~' : ''}
+                      {formatCompactTokens(contextStats.used)} / {formatCompactTokens(contextStats.limit)}
+                    </span>
+                    <span className="font-mono-code text-[10px] text-zinc-500 tabular-nums">
+                      {contextStats.pct}%
+                    </span>
+                  </button>
+                )}
               </div>
 
               {isStreaming ? (
