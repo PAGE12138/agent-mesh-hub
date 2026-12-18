@@ -1176,18 +1176,20 @@ export function ChatPage({
                     onAbort={() => void handleAbort()}
                     onRetryStalled={() => {
                       const hasTools = msg.steps.some((st) => st.kind === 'tool' || st.kind === 'delegation');
-                      void handleAbort().then(() => {
+                      void (async () => {
+                        await handleAbort();
                         if (hasTools && activeConv) {
-                          return api.sendMessage(activeConv.id, {
+                          await api.sendMessage(activeConv.id, {
                             content: '上一轮响应超时中断，请确认刚才执行的结果并直接给出最终回复。',
                             nodeId: selectedNodeId,
                             agent: selectedAgent,
                             model: selectedModel,
                             cwd: selectedCwd,
                           });
+                        } else {
+                          await handleRegenerate(msg.id);
                         }
-                        return handleRegenerate(msg.id);
-                      });
+                      })();
                     }}
                     onOpenArtifact={(art) => setPreviewArtifact(art)}
                   />
