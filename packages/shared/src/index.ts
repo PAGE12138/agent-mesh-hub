@@ -163,3 +163,12 @@ export interface ApprovalRecord {
   createdAt: number;
   decidedAt: number | null;
 }
+
+export interface SlashCommandOption {
+  name: string;
+  label: string;
+  category: 'ovis' | 'native' | 'custom' | 'skill';
+  argsHint?: string;
+  insertOnly?: boolean;
+  sourcePath?: string;
+}

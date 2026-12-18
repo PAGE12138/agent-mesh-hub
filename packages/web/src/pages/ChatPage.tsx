@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
@@ -23,12 +23,13 @@ import {
   Server,
   Shield,
   ShieldCheck,
+  Slash,
   Sparkles,
   Square,
   X,
   XCircle,
 } from 'lucide-react';
-import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, NodeRecord, PermissionMode } from '@agenthub/shared';
+import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, NodeRecord, PermissionMode, SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
 import { AgentActivityFeed } from '../components/AgentActivityFeed';
@@ -39,6 +40,7 @@ import { FolderPickerPopover } from '../components/FolderPickerPopover';
 import { MarkdownView } from '../components/MarkdownView';
 import { ArtifactPreviewModal, type PreviewArtifact } from '../components/ArtifactPreviewModal';
 import { MentionCascadeMenu, type MentionSelection } from '../components/MentionCascadeMenu';
+import { SlashCommandMenu } from '../components/SlashCommandMenu';
 import { Button, Card } from '../components/ui/primitives';
 import { copyToClipboard } from '../lib/clipboard';
 
@@ -107,20 +109,32 @@ function convertPastedHtmlWithTables(html: string): string | null {
 }
 
 function renderUserTextWithMentions(text: string) {
-  const parts = text.split(/(@[a-zA-Z0-9._-]+(?:\/(?:agy|claude|codex|penguin))?(?:#[^\s，。！？,]+)?)/g);
-  return parts.map((part, i) => {
-    if (part.startsWith('@') && part.length > 1) {
-      return (
-        <span
-          key={i}
-          className="font-mono-code mx-0.5 inline-flex items-center rounded-md border border-sky-400/30 bg-sky-400/15 px-1.5 py-0.5 text-[12px] font-medium text-sky-200"
-        >
-          {part}
+  const slashMatch = text.match(/^(\/[a-zA-Z0-9._-]+)([\s\S]*)$/);
+  const leadingSlash = slashMatch ? slashMatch[1] : null;
+  const body = slashMatch ? slashMatch[2] : text;
+  const parts = body.split(/(@[a-zA-Z0-9._-]+(?:\/(?:agy|claude|codex|penguin))?(?:#[^\s，。！？,]+)?)/g);
+  return (
+    <>
+      {leadingSlash && (
+        <span className="font-mono-code mr-1 inline-flex items-center rounded-md border border-sky-400/30 bg-sky-400/15 px-1.5 py-0.5 text-[12px] font-medium text-sky-200">
+          {leadingSlash}
         </span>
-      );
-    }
-    return <span key={i}>{part}</span>;
-  });
+      )}
+      {parts.map((part, i) => {
+        if (part.startsWith('@') && part.length > 1) {
+          return (
+            <span
+              key={i}
+              className="font-mono-code mx-0.5 inline-flex items-center rounded-md border border-sky-400/30 bg-sky-400/15 px-1.5 py-0.5 text-[12px] font-medium text-sky-200"
+            >
+              {part}
+            </span>
+          );
+        }
+        return <span key={i}>{part}</span>;
+      })}
+    </>
+  );
 }
 
 function ActionIconBtn({
@@ -565,6 +579,8 @@ export function ChatPage({
     queuedByChat,
     delegations,
     approvals,
+    commandsCache,
+    loadNodeCommands,
     meshDrawerOpen,
     setMeshDrawerOpen,
     openDelegationDrawer,
@@ -611,8 +627,32 @@ export function ChatPage({
 
   const [input, setInput] = useState('');
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
+  const cmdCacheKey = `${selectedNodeId}:${selectedAgent}:${selectedCwd || '~'}`;
+  const cmdCacheEntry = commandsCache[cmdCacheKey];
+  const filteredSlashCommands = useMemo<SlashCommandOption[]>(() => {
+    const all = cmdCacheEntry?.commands || [];
+    if (slashQuery === null) return all;
+    const q = slashQuery.trim().toLowerCase();
+    if (!q) return all;
+    return all.filter(
+      (c) => c.name.toLowerCase().includes(q) || c.label.toLowerCase().includes(q),
+    );
+  }, [cmdCacheEntry?.commands, slashQuery]);
+
+  useEffect(() => {
+    if (slashQuery !== null && selectedNodeId) {
+      void loadNodeCommands(selectedNodeId, selectedAgent, selectedCwd || '~');
+    }
+  }, [slashQuery, selectedNodeId, selectedAgent, selectedCwd, loadNodeCommands]);
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slashQuery, selectedNodeId, selectedAgent]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -740,12 +780,158 @@ export function ChatPage({
     setInput(val);
     const cursor = textareaRef.current?.selectionStart ?? val.length;
     const before = val.slice(0, cursor);
+    const slashM = before.match(/^\/([^\s]*)$/);
+    if (slashM) {
+      setSlashQuery(slashM[1]);
+      setMentionQuery(null);
+      return;
+    }
+    setSlashQuery(null);
+
     const m = before.match(/(?:^|\s)@([^\s]*)$/);
     if (m) {
       setMentionQuery(m[1]);
     } else {
       setMentionQuery(null);
     }
+  };
+
+  const tryExecuteOvisSlashCommand = async (rawText: string): Promise<boolean> => {
+    const match = rawText.trim().match(/^(\/[a-zA-Z0-9._-]+)(?:\s+([\s\S]*))?$/);
+    if (!match) return false;
+    const cmd = match[1].toLowerCase();
+    const arg = (match[2] || '').trim();
+
+    if (cmd === '/clear') {
+      if (!activeConv) {
+        showToast('当前尚无已建立的远端会话');
+        return true;
+      }
+      try {
+        const { conversation } = await api.updateChat(activeConv.id, { clearSession: true });
+        upsertConversationLocal(conversation);
+        showToast('已重置远端上下文记忆，下条消息将以新会话开始');
+      } catch (err) {
+        showToast(`重置失败: ${(err as Error).message}`);
+      }
+      return true;
+    }
+
+    if (cmd === '/rename') {
+      if (!activeConv) {
+        showToast('请先发起对话后再重命名');
+        return true;
+      }
+      if (!arg) {
+        showToast('用法：/rename <新标题>');
+        return true;
+      }
+      try {
+        const { conversation } = await api.updateChat(activeConv.id, { title: arg.slice(0, 60) });
+        upsertConversationLocal(conversation);
+        showToast(`已重命名为：${conversation.title}`);
+      } catch (err) {
+        showToast(`重命名失败: ${(err as Error).message}`);
+      }
+      return true;
+    }
+
+    if (cmd === '/cwd') {
+      if (!arg) {
+        showToast('用法：/cwd <目录路径>');
+        return true;
+      }
+      await handleSaveCwd(arg);
+      return true;
+    }
+
+    if (cmd === '/model') {
+      await handleSelectModel(arg);
+      return true;
+    }
+
+    if (cmd === '/mode') {
+      await handleTogglePermissionMode();
+      return true;
+    }
+
+    if (cmd === '/history') {
+      onOpenHistory?.(selectedNodeId, selectedAgent);
+      return true;
+    }
+
+    if (cmd === '/export') {
+      if (!activeConv || messages.length === 0) {
+        showToast('当前对话暂无可导出的消息');
+        return true;
+      }
+      const lines: string[] = [
+        `# ${activeConv.title}`,
+        '',
+        `- 设备：${nodes.find((n) => n.id === activeConv.nodeId)?.name || activeConv.nodeId}`,
+        `- Agent：${activeConv.agent}${activeConv.model ? ` (${activeConv.model})` : ''}`,
+        `- 目录：${activeConv.cwd}`,
+        '',
+        '---',
+        '',
+      ];
+      for (const m of messages) {
+        const who = m.role === 'user' ? 'User' : `Assistant (${m.agent})`;
+        lines.push(`### ${who} · ${formatMsgTime(m.createdAt)}`, '', m.content, '');
+      }
+      const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const safeFile = activeConv.title.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 48) || 'conversation';
+      a.download = `${safeFile}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`已导出 ${safeFile}.md`);
+      return true;
+    }
+
+    return false;
+  };
+
+  const selectSlashCommand = (cmd: SlashCommandOption) => {
+    setSlashQuery(null);
+    // Standalone Ovis built-in commands without required args execute immediately
+    if (cmd.category === 'ovis' && !cmd.insertOnly) {
+      setInput('');
+      if (textareaRef.current) textareaRef.current.style.height = 'auto';
+      void tryExecuteOvisSlashCommand(cmd.name);
+      return;
+    }
+    const next = `${cmd.name} `;
+    setInput(next);
+    setTimeout(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(next.length, next.length);
+      }
+    }, 0);
+  };
+
+  const triggerSlashButton = () => {
+    if (slashQuery !== null) {
+      setSlashQuery(null);
+      return;
+    }
+    setInput('/');
+    setSlashQuery('');
+    setMentionQuery(null);
+    if (selectedNodeId) {
+      void loadNodeCommands(selectedNodeId, selectedAgent, selectedCwd || '~');
+    }
+    setTimeout(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(1, 1);
+      }
+    }, 0);
   };
 
   const insertMention = (sel: MentionSelection) => {
@@ -845,6 +1031,15 @@ export function ChatPage({
   const handleSend = async () => {
     const text = input.trim();
     if ((!text && pendingAttachments.length === 0) || uploadingImage) return;
+    setSlashQuery(null);
+    if (text.startsWith('/') && pendingAttachments.length === 0) {
+      const handled = await tryExecuteOvisSlashCommand(text);
+      if (handled) {
+        setInput('');
+        if (textareaRef.current) textareaRef.current.style.height = 'auto';
+        return;
+      }
+    }
     if (nodes.length === 0) {
       onOpenConnect();
       return;
@@ -952,6 +1147,30 @@ export function ChatPage({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slashQuery !== null) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSlashQuery(null);
+        return;
+      }
+      if (filteredSlashCommands.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setSlashIndex((i) => (i + 1) % filteredSlashCommands.length);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setSlashIndex((i) => (i - 1 + filteredSlashCommands.length) % filteredSlashCommands.length);
+          return;
+        }
+        if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+          e.preventDefault();
+          selectSlashCommand(filteredSlashCommands[slashIndex] || filteredSlashCommands[0]);
+          return;
+        }
+      }
+    }
     if (mentionQuery !== null && e.key === 'Escape') {
       e.preventDefault();
       setMentionQuery(null);
@@ -1205,6 +1424,22 @@ export function ChatPage({
       <div className="shrink-0 px-6 pb-6 pt-2">
         <div className="relative mx-auto max-w-[780px]">
           <AnimatePresence>
+            {slashQuery !== null && nodes.length > 0 && (
+              <SlashCommandMenu
+                agent={selectedAgent}
+                commands={filteredSlashCommands}
+                loading={Boolean(cmdCacheEntry?.loading)}
+                activeIndex={slashIndex}
+                onHoverIndex={setSlashIndex}
+                onSelect={selectSlashCommand}
+                onRefresh={() => {
+                  if (selectedNodeId) {
+                    void loadNodeCommands(selectedNodeId, selectedAgent, selectedCwd || '~', true);
+                  }
+                }}
+                onClose={() => setSlashQuery(null)}
+              />
+            )}
             {mentionQuery !== null && nodes.length > 0 && (
               <MentionCascadeMenu
                 nodes={nodes}
@@ -1363,12 +1598,19 @@ export function ChatPage({
                 }
               }}
               onKeyDown={handleKeyDown}
-              placeholder={isStreaming ? '继续输入，发送后自动排队...' : '输入消息，@ 协同派发...'}
+              placeholder={isStreaming ? '继续输入，发送后自动排队...' : '输入消息，/ 命令，@ 协同派发...'}
               className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
 
             <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={triggerSlashButton}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-sky-400/35 hover:bg-sky-400/10 hover:text-sky-200 cursor-pointer"
+                >
+                  <Slash className="h-3 w-3" /> 命令
+                </button>
                 <button
                   type="button"
                   onClick={triggerAtButton}

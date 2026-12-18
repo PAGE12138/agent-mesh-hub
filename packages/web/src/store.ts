@@ -10,6 +10,7 @@ import type {
   ModelOption,
   NodeRecord,
   PermissionMode,
+  SlashCommandOption,
   WorkspaceRecord,
 } from '@agenthub/shared';
 import { api } from './api';
@@ -32,6 +33,11 @@ export type ThemeMode = 'dark' | 'light';
 export interface CachedModelsEntry {
   models: ModelOption[];
   live: boolean;
+  loading: boolean;
+}
+
+export interface CachedCommandsEntry {
+  commands: SlashCommandOption[];
   loading: boolean;
 }
 
@@ -89,6 +95,7 @@ interface AppState {
   selectedDelegationId: string | null;
   meshDrawerOpen: boolean;
   modelsCache: Record<string, CachedModelsEntry>;
+  commandsCache: Record<string, CachedCommandsEntry>;
   toast: string | null;
 
   setTab: (tab: NavTab) => void;
@@ -98,6 +105,7 @@ interface AppState {
   setMeshDrawerOpen: (open: boolean) => void;
   openDelegationDrawer: (id?: string) => void;
   loadNodeModels: (nodeId: string, agent: AgentType, forceRefresh?: boolean) => Promise<void>;
+  loadNodeCommands: (nodeId: string, agent: AgentType, cwd?: string, forceRefresh?: boolean) => Promise<void>;
   setActiveChatId: (id: string | null) => Promise<void>;
   setSelectedDelegationId: (id: string | null) => void;
   showToast: (msg: string) => void;
@@ -143,6 +151,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedDelegationId: null,
   meshDrawerOpen: false,
   modelsCache: {},
+  commandsCache: {},
   toast: null,
 
   setTab: (tab) =>
@@ -221,6 +230,37 @@ export const useAppStore = create<AppState>((set, get) => ({
             live: existing?.live || false,
             loading: false,
           },
+        },
+      }));
+    }
+  },
+
+  loadNodeCommands: async (nodeId, agent, cwd = '~', forceRefresh = false) => {
+    if (!nodeId) return;
+    const key = `${nodeId}:${agent}:${cwd || '~'}`;
+    const existing = get().commandsCache[key];
+    if (!forceRefresh && existing && (existing.loading || existing.commands.length > 0)) {
+      return;
+    }
+    set((s) => ({
+      commandsCache: {
+        ...s.commandsCache,
+        [key]: { commands: existing?.commands || [], loading: true },
+      },
+    }));
+    try {
+      const res = await api.listNodeCommands(nodeId, agent, cwd || '~', forceRefresh);
+      set((s) => ({
+        commandsCache: {
+          ...s.commandsCache,
+          [key]: { commands: res.commands, loading: false },
+        },
+      }));
+    } catch {
+      set((s) => ({
+        commandsCache: {
+          ...s.commandsCache,
+          [key]: { commands: existing?.commands || [], loading: false },
         },
       }));
     }

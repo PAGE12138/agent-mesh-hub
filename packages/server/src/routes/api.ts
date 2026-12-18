@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { AgentType, ChatAttachment, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, RemoteSessionMessage } from '@agenthub/shared';
+import type { AgentType, ChatAttachment, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, RemoteSessionMessage, SlashCommandOption } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { shellQuote } from '../ssh/node-pool.js';
@@ -11,6 +11,7 @@ import { fastRemoteReadFile } from '../ssh/agent-comms.js';
 import { probeNode } from '../ssh/health-probe.js';
 import { encodePowerShell, extractMarkedJson, isWindowsNode, psSingleQuote } from '../ssh/windows-ps.js';
 import { listRemoteAgentSessions, readRemoteAgentSession } from '../ssh/remote-history.js';
+import { discoverRemoteSlashCommands, expandSlashCommandPrompt } from '../ssh/remote-commands.js';
 import { runHeadlessAgent } from '../chat/agent-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
 import { approvalRegistry, type ApprovalDecision } from '../chat/approval-registry.js';
@@ -43,6 +44,7 @@ const PRESET_MODELS: Record<AgentType, ModelOption[]> = {
 };
 
 export function registerApiRoutes(app: FastifyInstance, store: HubStore, pools: SshPoolManager) {
+  const slashCommandsCache = new Map<string, { commands: SlashCommandOption[]; updatedAt: number }>();
 
   app.get('/api/health', async () => ({
     ok: true,
@@ -672,6 +674,26 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     return reply.send(readFileSync(fullPath));
   });
 
+  // ---------- Remote Agent Slash Commands & Skills ----------
+  app.get('/api/nodes/:id/commands', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const q = request.query as { agent?: string; cwd?: string; refresh?: string };
+    const node = store.getNode(id);
+    if (!node) return reply.code(404).send({ error: 'Node not found' });
+    const agent = (q.agent || node.agents[0] || 'agy') as AgentType;
+    const cwd = (q.cwd || '~').trim() || '~';
+    const forceRefresh = q.refresh === '1' || q.refresh === 'true';
+    const cacheKey = `${id}:${agent}:${cwd}`;
+    const cached = slashCommandsCache.get(cacheKey);
+    if (!forceRefresh && cached && Date.now() - cached.updatedAt < 5 * 60_000) {
+      return { commands: cached.commands, cached: true, updatedAt: cached.updatedAt };
+    }
+    const commands = await discoverRemoteSlashCommands(node, agent, pools.get(node), cwd);
+    const updatedAt = Date.now();
+    slashCommandsCache.set(cacheKey, { commands, updatedAt });
+    return { commands, cached: false, updatedAt };
+  });
+
   // ---------- Remote Agent Native History ----------
   app.get('/api/nodes/:id/history', async (request, reply) => {
     const { id } = request.params as { id: string };
@@ -824,8 +846,18 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       model?: string;
       cwd?: string;
       permissionMode?: PermissionMode;
+      clearSession?: boolean;
     };
-    const updated = store.updateConversation(id, b);
+    const updated = store.updateConversation(id, {
+      ...(b.title !== undefined ? { title: b.title } : {}),
+      ...(b.workspaceId !== undefined ? { workspaceId: b.workspaceId } : {}),
+      ...(b.nodeId !== undefined ? { nodeId: b.nodeId } : {}),
+      ...(b.agent !== undefined ? { agent: b.agent } : {}),
+      ...(b.model !== undefined ? { model: b.model } : {}),
+      ...(b.cwd !== undefined ? { cwd: b.cwd } : {}),
+      ...(b.permissionMode !== undefined ? { permissionMode: b.permissionMode } : {}),
+      ...(b.clearSession ? { remoteSessionId: null } : {}),
+    });
     if (!updated) return reply.code(404).send({ error: 'Conversation not found' });
     hubEvents.broadcast('conversation.updated', updated);
     return { conversation: updated };
@@ -894,21 +926,24 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const node = store.getNode(activeConv.nodeId);
     if (!node) throw new Error(`目标设备 ${activeConv.nodeId} 不存在`);
 
+    const cachedCmds = slashCommandsCache.get(`${activeConv.nodeId}:${activeConv.agent}:${activeConv.cwd}`)?.commands;
+    const expandedPrompt = expandSlashCommandPrompt(activeConv.agent, promptText, cachedCmds);
+
     const buildReplayedPrompt = (): string => {
       const prior = store
         .listMessages(activeConv.id)
         .filter((m) => m.id !== userMessageId && m.status !== 'streaming' && m.content.trim());
-      if (prior.length === 0) return promptText;
+      if (prior.length === 0) return expandedPrompt;
       const recent = prior.slice(-14);
       const transcript = recent
         .map((m) => `[${m.role === 'user' ? 'User' : `Assistant (${m.agent})`}]: ${m.content.slice(0, 1800)}`)
         .join('\n\n');
-      return `<prior_conversation_history>\n${transcript}\n</prior_conversation_history>\n\nCurrent User Request:\n${promptText}`;
+      return `<prior_conversation_history>\n${transcript}\n</prior_conversation_history>\n\nCurrent User Request:\n${expandedPrompt}`;
     };
 
     // If remoteSessionId is null (e.g. after rollback / branch / edit-rerun / node switch),
     // replay prior conversation turns concisely so the agent has complete memory!
-    const effectivePrompt = activeConv.remoteSessionId ? promptText : buildReplayedPrompt();
+    const effectivePrompt = activeConv.remoteSessionId ? expandedPrompt : buildReplayedPrompt();
 
     const assistantMsg = store.createMessage({
       conversationId: activeConv.id,

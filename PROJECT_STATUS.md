@@ -38,6 +38,7 @@ agent-mesh-hub/
 │   │   ├── ssh/agent-comms.ts       # Fast remote exec / read / write over pooled SSH
 │   │   ├── ssh/windows-ps.ts        # Native Windows UTF-16LE PowerShell -EncodedCommand helpers
 │   │   ├── ssh/remote-history.ts    # Native remote session discovery & reader (agy/claude/codex/penguin, POSIX & Windows)
+│   │   ├── ssh/remote-commands.ts   # Per-agent / slash command & skill discovery + headless prompt expansion
 │   │   ├── chat/agent-runner.ts     # Unified headless JSON stream runner for agy / claude / codex / penguin
 │   │   ├── chat/run-registry.ts     # Active AbortController registry by conversationId & delegationId
 │   │   ├── mcp/server.ts            # Stateless Streamable HTTP MCP (/mcp) with ephemeral Bearer runToken
@@ -51,6 +52,7 @@ agent-mesh-hub/
 │       ├── pages/FleetPage.tsx      # EasyTier server cards, live probe, agent discovery, inline delete
 │       └── components/
 │           ├── MentionCascadeMenu.tsx  # Fixed-height 3-column @ menu (Device -> Agent -> Model)
+│           ├── SlashCommandMenu.tsx    # Per-agent / slash command & remote custom prompt/skill autocomplete menu
 │           ├── MeshDrawer.tsx          # Collapsible right-side "协同脉络" live link graph & delegation inspector
 │           ├── MarkdownView.tsx        # GFM tables, TSV auto-table, KaTeX ($, $$, \(, \[), hljs, inline & remote HTML/SVG preview
 │           ├── ArtifactPreviewModal.tsx # Fullscreen sandboxed HTML/SVG preview + light/dark readable source code
@@ -94,7 +96,9 @@ agent-mesh-hub/
 
 ## 5. Active Backlog / Future Ideas
 
-- [ ] **Next Planned**: Per-agent `/` slash command autocomplete palette (`agy`, `claude`, `codex`, `penguin` native commands & custom prompts/skills).
+- [x] Per-agent `/` slash command autocomplete palette (`agy`, `claude`, `codex`, `penguin` native commands, remote custom commands/prompts/skills, and Ovis built-ins).
+- [ ] Git Diff review drawer & Git Worktree isolation per conversation.
+- [ ] Live Token usage & context window meter in chat header.
 - [ ] Optional per-conversation Codex reasoning effort override (`low` / `medium` / `high` / `xhigh`) in the chat toolbar.
 - [ ] Optional `HUB_ADMIN_TOKEN` login gate UI for public-facing deployments.
 - [ ] Export conversation as Markdown / HTML report.
@@ -161,3 +165,12 @@ agent-mesh-hub/
   - Added 90s silent-stall watchdog + 1-click smart **「停止并重试」** recovery banner (`agent-runner.ts`, `AgentActivityFeed.tsx`, `ChatPage.tsx`), expanded Codex tool parsing (`view_image`, `write_stdin`, `function_call`, generic tool items), and automatically extracted inline `<thinking>` / `<think>` blocks into collapsible thinking steps (`agent-runner.ts`, `MarkdownView.tsx`).
 - **Verification**:
   - Full `npm run build -w packages/server && npm run build -w packages/web` + live Hub health verification.
+
+### 2026-12-18 | Antigravity (`agy`) | Per-Agent `/` Slash Commands & Remote Skill Discovery (v0.6.11)
+- **Changes**:
+  - Added `SlashCommandOption` to `packages/shared/src/index.ts`.
+  - Added `packages/server/src/ssh/remote-commands.ts` supporting POSIX & Windows discovery of per-agent custom commands/prompts/skills (`~/.claude/commands`, `<cwd>/.claude/commands`, `~/.codex/prompts`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity-cli/skills`) plus Ovis built-ins (`/clear`, `/rename`, `/cwd`, `/model`, `/mode`, `/export`, `/history`) and headless command prompt expansion.
+  - Added `GET /api/nodes/:id/commands` (5-min server cache + `?refresh=1`) and `clearSession: true` on `PATCH /api/chats/:id` in `packages/server/src/routes/api.ts`.
+  - Built `packages/web/src/components/SlashCommandMenu.tsx` with keyboard navigation (`Up/Down/Tab/Enter/Escape`), instant filtering, manual refresh, and integrated local Ovis command execution + `/` pill highlighting in `ChatPage.tsx`.
+- **Verification**:
+  - Full `npm run build` (`shared` + `server` + `web`) + live `/api/nodes/:id/commands` verification across Linux (`agy`, `claude`, `codex`, `penguin`) and Windows (`claude`, `codex`).

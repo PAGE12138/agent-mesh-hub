@@ -12,6 +12,7 @@ import type {
   RemoteDirEntry,
   RemoteSessionMessage,
   RemoteSessionSummary,
+  SlashCommandOption,
   WorkspaceRecord,
 } from '@agenthub/shared';
 
@@ -72,6 +73,12 @@ export const api = {
   listNodeModels: (id: string, agent: AgentType, refresh = false) =>
     req<{ models: ModelOption[]; live: boolean; cached?: boolean }>(
       `/api/nodes/${encodeURIComponent(id)}/models?agent=${encodeURIComponent(agent)}${refresh ? '&refresh=1' : ''}`,
+    ),
+  listNodeCommands: (id: string, agent: AgentType, cwd = '~', refresh = false) =>
+    req<{ commands: SlashCommandOption[]; cached?: boolean }>(
+      `/api/nodes/${encodeURIComponent(id)}/commands?agent=${encodeURIComponent(agent)}&cwd=${encodeURIComponent(cwd)}${
+        refresh ? '&refresh=1' : ''
+      }`,
     ),
   listRemoteDir: (nodeId: string, dirPath = '~') =>
     req<{ current: string; parent: string; entries: RemoteDirEntry[] }>(
@@ -135,6 +142,7 @@ export const api = {
       model?: string;
       cwd?: string;
       permissionMode?: PermissionMode;
+      clearSession?: boolean;
     },
   ) =>
     req<{ conversation: ConversationRecord }>(`/api/chats/${encodeURIComponent(id)}`, {
