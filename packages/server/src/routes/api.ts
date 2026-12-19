@@ -12,7 +12,7 @@ import { probeNode } from '../ssh/health-probe.js';
 import { encodePowerShell, extractMarkedJson, isWindowsNode, psSingleQuote } from '../ssh/windows-ps.js';
 import { listRemoteAgentSessions, readRemoteAgentSession } from '../ssh/remote-history.js';
 import { discoverRemoteSlashCommands, expandSlashCommandPrompt } from '../ssh/remote-commands.js';
-import { runHeadlessAgent } from '../chat/agent-runner.js';
+import { estimateTokens, runHeadlessAgent } from '../chat/agent-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
 import { approvalRegistry, type ApprovalDecision } from '../chat/approval-registry.js';
 import { config } from '../config.js';
@@ -989,6 +989,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const node = store.getNode(activeConv.nodeId);
     if (!node) throw new Error(`目标设备 ${activeConv.nodeId} 不存在`);
 
+    const isCompactCmd = /^\/compact(?:\s|$)/i.test(promptText.trim());
     const cachedCmds = slashCommandsCache.get(`${activeConv.nodeId}:${activeConv.agent}:${activeConv.cwd}`)?.commands;
     const expandedPrompt = expandSlashCommandPrompt(activeConv.agent, promptText, cachedCmds);
 
@@ -997,6 +998,35 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
         .listMessages(activeConv.id)
         .filter((m) => m.id !== userMessageId && m.status !== 'streaming' && m.content.trim());
       if (prior.length === 0) return expandedPrompt;
+
+      // After /compact, seed the fresh remote session strictly from the compaction summary onward
+      let lastCompactUserIdx = -1;
+      for (let i = prior.length - 1; i >= 0; i--) {
+        if (prior[i].role === 'user' && /^\/compact(?:\s|$)/i.test(prior[i].content.trim())) {
+          lastCompactUserIdx = i;
+          break;
+        }
+      }
+      if (lastCompactUserIdx !== -1) {
+        const afterCompact = prior.slice(lastCompactUserIdx + 1);
+        const summaryMsg = afterCompact.find((m) => m.role === 'assistant');
+        if (summaryMsg) {
+          const rest = afterCompact.filter((m) => m.id !== summaryMsg.id).slice(-10);
+          const restTranscript = rest
+            .map((m) => `[${m.role === 'user' ? 'User' : `Assistant (${m.agent})`}]: ${m.content.slice(0, 1800)}`)
+            .join('\n\n');
+          return [
+            '<compacted_context_summary>',
+            summaryMsg.content.slice(0, 6000),
+            '</compacted_context_summary>',
+            restTranscript ? `\n<recent_messages_after_compaction>\n${restTranscript}\n</recent_messages_after_compaction>` : '',
+            `\nCurrent User Request:\n${expandedPrompt}`,
+          ]
+            .filter(Boolean)
+            .join('\n');
+        }
+      }
+
       const recent = prior.slice(-14);
       const transcript = recent
         .map((m) => `[${m.role === 'user' ? 'User' : `Assistant (${m.agent})`}]: ${m.content.slice(0, 1800)}`)
@@ -1034,6 +1064,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
     void (async () => {
       try {
+        let compactHandled = false;
         const invokeRun = (promptToUse: string, remoteSid: string | null) =>
           runHeadlessAgent({
             store,
@@ -1049,12 +1080,19 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
             messageId: assistantMsg.id,
             permissionMode: activeConv.permissionMode || 'auto',
             remoteSessionId: remoteSid,
+            isCompactCmd,
             depth: 0,
             signal: abortCtrl.signal,
             callbacks: {
               onSessionId: (sid) => {
+                if (compactHandled) return;
                 const updatedConv = store.updateConversation(activeConv.id, { remoteSessionId: sid });
                 if (updatedConv) hubEvents.broadcast('conversation.updated', updatedConv);
+              },
+              onCompactComplete: () => {
+                compactHandled = true;
+                const compactedConv = store.updateConversation(activeConv.id, { remoteSessionId: null });
+                if (compactedConv) hubEvents.broadcast('conversation.updated', compactedConv);
               },
               onUpdate: ({ content, steps, usage, done, durationMs }) => {
                 if (abortCtrl.signal.aborted) return;
@@ -1128,10 +1166,31 @@ Start-Sleep -Milliseconds 600
         }
 
         if (!abortCtrl.signal.aborted) {
+          let finalUsage = result.usage;
+          // True cross-agent context compaction:
+          // - Claude native `/compact` compacts in place and reports exact `post_tokens` (keep remoteSessionId!).
+          // - Codex / agy / penguin don't have headless native compact, so detach remoteSessionId and seed
+          //   the next turn strictly from this concise summary, immediately dropping the context meter.
+          if (!compactHandled && isCompactCmd && !result.error && !result.nativeCompacted && result.content.trim()) {
+            compactHandled = true;
+            const compactedConv = store.updateConversation(activeConv.id, { remoteSessionId: null });
+            if (compactedConv) hubEvents.broadcast('conversation.updated', compactedConv);
+            const compactedTokens = estimateTokens(result.content);
+            finalUsage = {
+              inputTokens: finalUsage?.inputTokens || 0,
+              outputTokens: finalUsage?.outputTokens || compactedTokens,
+              ...(finalUsage?.cachedTokens ? { cachedTokens: finalUsage.cachedTokens } : {}),
+              ...(finalUsage?.thinkingTokens ? { thinkingTokens: finalUsage.thinkingTokens } : {}),
+              contextTokens: compactedTokens,
+              contextWindow: finalUsage?.contextWindow,
+              ...(finalUsage?.tokensPerSec !== undefined ? { tokensPerSec: finalUsage.tokensPerSec } : {}),
+              estimated: true,
+            };
+          }
           const finalMsg = store.updateMessage(assistantMsg.id, {
             content: result.content,
             steps: result.steps,
-            usage: result.usage,
+            usage: finalUsage,
             status: result.error ? 'error' : 'done',
             error: result.error,
             durationMs: result.durationMs,

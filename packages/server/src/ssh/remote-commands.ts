@@ -51,11 +51,40 @@ function encodeWinUtf8Ps(script: string): string {
   return encodePowerShell(full, false);
 }
 
-async function runPosixPython<T>(conn: SshNodeConnection, script: string, timeoutMs = 10_000): Promise<T | null> {
-  const b64 = Buffer.from(script, 'utf8').toString('base64');
-  const cmd = `python3 -c "import base64;exec(base64.b64decode('${b64}').decode('utf-8'))"`;
-  const res = await conn.exec(cmd, { timeoutMs });
-  return extractMarkedJson<T>(res.stdout);
+async function runPosixCommandScan(
+  conn: SshNodeConnection,
+  agent: AgentType,
+  cwd: string,
+  timeoutMs = 8000,
+): Promise<RawDiscoveredCmd[]> {
+  const safeCwd = cwd && cwd !== '~' ? `'${cwd.replace(/'/g, `'\\''`)}'` : '"$HOME"';
+  // Pure POSIX sh scanner (zero python3 startup -> immune to [gpu-queue] GPU allocation wait!)
+  const script = [
+    `H="$HOME"; C=${safeCwd}; [ -d "$C" ] || C="$H"`,
+    `scan_md() { d="$1"; cat="$2"; [ -d "$d" ] || return 0; i=0; for f in "$d"/*.md; do [ -f "$f" ] || continue; i=$((i+1)); [ "$i" -le 35 ] || break; b=$(basename "$f" .md); desc=$(sed -n '1,15p' "$f" 2>/dev/null | awk 'tolower($0) ~ /^description:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/^["'\'' ]+|["'\'' ]+$/, ""); print; exit }'); if [ -z "$desc" ]; then desc=$(sed -n '1,15p' "$f" 2>/dev/null | awk '!/^---/ && tolower($0) !~ /^name:/ && NF { sub(/^#+[[:space:]]*/, ""); print; exit }'); fi; desc=$(printf '%s' "$desc" | tr '\\t\\r\\n' '   ' | cut -c1-60); printf 'CMD\\t%s\\t/%s\\t%s\\t%s\\n' "$cat" "$b" "\${desc:-$b}" "$f"; done; }`,
+    `scan_sk() { d="$1"; [ -d "$d" ] || return 0; i=0; for sd in "$d"/*; do sf="$sd/SKILL.md"; [ -f "$sf" ] || continue; i=$((i+1)); [ "$i" -le 35 ] || break; b=$(basename "$sd"); desc=$(sed -n '1,15p' "$sf" 2>/dev/null | awk 'tolower($0) ~ /^description:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/^["'\'' ]+|["'\'' ]+$/, ""); print; exit }'); desc=$(printf '%s' "$desc" | tr '\\t\\r\\n' '   ' | cut -c1-60); printf 'CMD\\tskill\\t/%s\\t%s\\t%s\\n' "$b" "\${desc:-$b}" "$sf"; done; }`,
+    agent === 'claude'
+      ? `scan_md "$H/.claude/commands" custom; scan_md "$C/.claude/commands" custom; scan_sk "$H/.claude/skills"; scan_sk "$H/.agents/skills"`
+      : agent === 'codex'
+        ? `scan_md "$H/.codex/prompts" custom; scan_sk "$H/.codex/skills"; scan_sk "$H/.agents/skills"`
+        : agent === 'agy'
+          ? `scan_sk "$H/.agents/skills"; scan_sk "$H/.gemini/antigravity-cli/skills"`
+          : `scan_sk "$H/.agents/skills"`,
+  ].join('; ');
+  const res = await conn.exec(script, { timeoutMs });
+  const items: RawDiscoveredCmd[] = [];
+  for (const line of res.stdout.split(/\r?\n/)) {
+    if (!line.startsWith('CMD\t')) continue;
+    const parts = line.split('\t');
+    if (parts.length < 5) continue;
+    items.push({
+      category: parts[1] === 'skill' ? 'skill' : 'custom',
+      name: parts[2],
+      label: parts[3],
+      sourcePath: parts[4],
+    });
+  }
+  return items;
 }
 
 interface RawDiscoveredCmd {
@@ -144,64 +173,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ items = @($out) } | ConvertTo-Json -Depth 4
       const parsed = extractMarkedJson<{ items?: RawDiscoveredCmd[] }>(res.stdout);
       rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
     } else {
-      const py = `
-import os, json, re
-home = os.path.expanduser('~')
-cwd_raw = ${JSON.stringify(cwd || '~')}
-cwd = os.path.expanduser(cwd_raw) if cwd_raw else home
-agent = ${JSON.stringify(agent)}
-out = []
-
-def extract_desc(path):
-    try:
-        with open(path, 'r', encoding='utf-8', errors='replace') as fp:
-            for i, line in enumerate(fp):
-                if i > 14: break
-                t = line.strip()
-                m = re.match(r'^description:\\s*(.+)$', t, re.I)
-                if m:
-                    return m.group(1).strip().strip('"\\' ')[:60]
-                if t and not t.startswith('---') and not t.lower().startswith('name:'):
-                    return t.lstrip('# ').strip()[:60]
-    except Exception:
-        pass
-    return ''
-
-def scan_md(d, cat):
-    if not os.path.isdir(d): return
-    for fn in sorted(os.listdir(d))[:35]:
-        if not fn.endswith('.md'): continue
-        p = os.path.join(d, fn)
-        if not os.path.isfile(p): continue
-        stem = os.path.splitext(fn)[0]
-        out.append({'name': '/' + stem, 'label': extract_desc(p) or stem, 'category': cat, 'sourcePath': p})
-
-def scan_skills(d):
-    if not os.path.isdir(d): return
-    for dn in sorted(os.listdir(d))[:35]:
-        sf = os.path.join(d, dn, 'SKILL.md')
-        if os.path.isfile(sf):
-            out.append({'name': '/' + dn, 'label': extract_desc(sf) or dn, 'category': 'skill', 'sourcePath': sf})
-
-if agent == 'claude':
-    scan_md(os.path.join(home, '.claude', 'commands'), 'custom')
-    scan_md(os.path.join(cwd, '.claude', 'commands'), 'custom')
-    scan_skills(os.path.join(home, '.claude', 'skills'))
-    scan_skills(os.path.join(home, '.agents', 'skills'))
-elif agent == 'codex':
-    scan_md(os.path.join(home, '.codex', 'prompts'), 'custom')
-    scan_skills(os.path.join(home, '.codex', 'skills'))
-    scan_skills(os.path.join(home, '.agents', 'skills'))
-elif agent == 'agy':
-    scan_skills(os.path.join(home, '.agents', 'skills'))
-    scan_skills(os.path.join(home, '.gemini', 'antigravity-cli', 'skills'))
-else:
-    scan_skills(os.path.join(home, '.agents', 'skills'))
-
-print('AGENTHUB_JSON:' + json.dumps({'items': out}, ensure_ascii=False))
-`;
-      const parsed = await runPosixPython<{ items?: RawDiscoveredCmd[] }>(conn, py, 10_000);
-      rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
+      rawItems = await runPosixCommandScan(conn, agent, cwd || '~', 8000);
     }
 
     for (const item of rawItems) {

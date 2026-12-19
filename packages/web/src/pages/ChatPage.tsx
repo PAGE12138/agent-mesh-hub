@@ -365,15 +365,6 @@ function AssistantMessageBlock({
             <Loader2 className="h-3 w-3 animate-spin" /> 执行中
           </span>
         )}
-        {msg.status === 'streaming' && msg.usage && (msg.usage.tokensPerSec || msg.usage.outputTokens > 0) && (
-          <span className="font-mono-code inline-flex items-center gap-1 rounded-md border border-sky-400/25 bg-sky-400/10 px-1.5 py-0.5 text-[10.5px] text-sky-300 tabular-nums">
-            <Zap className="h-2.5 w-2.5" />
-            {msg.usage.tokensPerSec ? `${msg.usage.tokensPerSec.toFixed(1)} tok/s` : ''}
-            {msg.usage.outputTokens > 0
-              ? `${msg.usage.tokensPerSec ? ' · ' : ''}${msg.usage.estimated ? '~' : ''}${formatCompactTokens(msg.usage.outputTokens)}`
-              : ''}
-          </span>
-        )}
         {msg.durationMs != null && msg.status === 'done' && (
           <span className="font-mono-code text-[11px] text-zinc-500 tabular-nums">
             {(msg.durationMs / 1000).toFixed(1)}s
@@ -455,30 +446,20 @@ function AssistantMessageBlock({
               />
             </div>
           )}
-          <span className="font-mono-code text-[10.5px] text-zinc-500 tabular-nums">
+          <span
+            title={
+              msg.usage && (msg.usage.outputTokens > 0 || msg.usage.inputTokens > 0)
+                ? `输入 ${msg.usage.inputTokens.toLocaleString()} · 输出 ${msg.usage.outputTokens.toLocaleString()}${
+                    msg.usage.cachedTokens ? ` · 缓存 ${msg.usage.cachedTokens.toLocaleString()}` : ''
+                  }${msg.usage.thinkingTokens ? ` · 思考 ${msg.usage.thinkingTokens.toLocaleString()}` : ''}${
+                    msg.usage.tokensPerSec ? ` · ${msg.usage.tokensPerSec.toFixed(1)} tok/s` : ''
+                  }`
+                : undefined
+            }
+            className="font-mono-code text-[10.5px] text-zinc-500 tabular-nums"
+          >
             {formatMsgTime(msg.createdAt)}
           </span>
-          {msg.usage && (msg.usage.outputTokens > 0 || msg.usage.inputTokens > 0) && (
-            <span
-              title={`输入 ${msg.usage.inputTokens.toLocaleString()} · 输出 ${msg.usage.outputTokens.toLocaleString()}${
-                msg.usage.cachedTokens ? ` · 缓存 ${msg.usage.cachedTokens.toLocaleString()}` : ''
-              }${msg.usage.thinkingTokens ? ` · 思考 ${msg.usage.thinkingTokens.toLocaleString()}` : ''}`}
-              className="font-mono-code inline-flex items-center gap-1.5 text-[10.5px] text-zinc-500 tabular-nums"
-            >
-              {msg.usage.tokensPerSec != null && msg.usage.tokensPerSec > 0 && (
-                <span className="text-zinc-400">
-                  {msg.usage.estimated ? '~' : ''}
-                  {msg.usage.tokensPerSec.toFixed(1)} tok/s
-                </span>
-              )}
-              <span>
-                {msg.usage.inputTokens > 0 ? `↑${formatCompactTokens(msg.usage.inputTokens)} ` : ''}
-                {msg.usage.outputTokens > 0
-                  ? `↓${msg.usage.estimated ? '~' : ''}${formatCompactTokens(msg.usage.outputTokens)}`
-                  : ''}
-              </span>
-            </span>
-          )}
         </div>
       </div>
     </motion.div>
@@ -664,7 +645,8 @@ export function ChatPage({
   const activeConv = conversations.find((c) => c.id === activeChatId) || null;
   const messages = activeChatId ? messagesByChat[activeChatId] || [] : [];
   const chatQueue = activeChatId ? queuedByChat[activeChatId] || [] : [];
-  const isStreaming = messages.some((m) => m.status === 'streaming');
+  const streamingMsg = messages.find((m) => m.status === 'streaming') || null;
+  const isStreaming = Boolean(streamingMsg);
 
   const defaultNode =
     nodes.find((n) => n.status === 'online' && n.agents.includes('agy')) ||
@@ -722,8 +704,8 @@ export function ChatPage({
   }, [slashQuery, selectedNodeId, selectedAgent]);
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, messages[messages.length - 1]?.content?.length, approvals.length]);
+    scrollEndRef.current?.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth', block: 'end' });
+  }, [messages.length, messages[messages.length - 1]?.content?.length, approvals.length, isStreaming]);
 
   const handleSelectAgent = async (nodeId: string, agent: AgentType) => {
     const switchingNode = nodeId !== selectedNodeId;
@@ -1277,10 +1259,20 @@ export function ChatPage({
 
   const contextStats = useMemo(() => {
     const defaultLimit = inferClientContextWindow(selectedAgent, selectedModel);
+    // Find latest /compact boundary so pre-compaction messages are never counted
+    let startIdx = 0;
     for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'user' && /^\/compact(?:\s|$)/i.test(messages[i].content.trim())) {
+        startIdx = i + 1;
+        break;
+      }
+    }
+    for (let i = messages.length - 1; i >= startIdx; i--) {
       const u = messages[i].usage;
       if (u && u.contextTokens && u.contextTokens > 0) {
         const limit = u.contextWindow && u.contextWindow > 0 ? u.contextWindow : defaultLimit;
+        // Guard against legacy Codex cumulative total_token_usage rows (> 1.5x context window)
+        if (u.contextTokens > limit * 1.5) continue;
         const pct = Math.min(100, Math.round((u.contextTokens / Math.max(1, limit)) * 100));
         return {
           used: u.contextTokens,
@@ -1292,9 +1284,10 @@ export function ChatPage({
         };
       }
     }
-    if (messages.length > 0) {
+    const activeSlice = messages.slice(startIdx);
+    if (activeSlice.length > 0) {
       let est = 0;
-      for (const m of messages) est += estimateClientTokens(m.content);
+      for (const m of activeSlice) est += estimateClientTokens(m.content);
       if (est > 0) {
         const pct = Math.min(100, Math.round((est / Math.max(1, defaultLimit)) * 100));
         return {
@@ -1309,6 +1302,56 @@ export function ChatPage({
     }
     return null;
   }, [messages, selectedAgent, selectedModel]);
+
+  const telemetryStats = useMemo(() => {
+    const defaultLimit = inferClientContextWindow(selectedAgent, selectedModel);
+    let totalInput = 0;
+    let totalOutput = 0;
+    let totalCached = 0;
+    let totalThinking = 0;
+    let hasExact = false;
+    let speed: number | null = null;
+    let speedEstimated = false;
+
+    for (const m of messages) {
+      if (m.role !== 'assistant' || !m.usage) continue;
+      const u = m.usage;
+      const limit = u.contextWindow && u.contextWindow > 0 ? u.contextWindow : defaultLimit;
+      // Guard against legacy Codex cumulative thread totals saved before the fix
+      if (u.inputTokens <= limit * 3) totalInput += Math.max(0, u.inputTokens || 0);
+      if (u.outputTokens <= limit) totalOutput += Math.max(0, u.outputTokens || 0);
+      if (u.cachedTokens && u.cachedTokens <= limit * 3) totalCached += Math.max(0, u.cachedTokens);
+      if (u.thinkingTokens && u.thinkingTokens <= limit) totalThinking += Math.max(0, u.thinkingTokens);
+      if (!u.estimated && (u.inputTokens > 0 || u.outputTokens > 0)) hasExact = true;
+    }
+
+    if (streamingMsg?.usage?.tokensPerSec && streamingMsg.usage.tokensPerSec > 0 && streamingMsg.usage.tokensPerSec < 5000) {
+      speed = streamingMsg.usage.tokensPerSec;
+      speedEstimated = Boolean(streamingMsg.usage.estimated);
+    } else {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const u = messages[i].usage;
+        if (messages[i].role === 'assistant' && u?.tokensPerSec && u.tokensPerSec > 0 && u.tokensPerSec < 5000) {
+          speed = u.tokensPerSec;
+          speedEstimated = Boolean(u.estimated);
+          break;
+        }
+      }
+    }
+
+    const totalTokens = totalInput + totalOutput;
+    return {
+      totalInput,
+      totalOutput,
+      totalCached,
+      totalThinking,
+      totalTokens,
+      hasEstimatedOnly: !hasExact && totalTokens > 0,
+      speed,
+      speedEstimated,
+      hasData: (speed != null && speed > 0) || totalTokens > 0,
+    };
+  }, [messages, streamingMsg, selectedAgent, selectedModel]);
 
   return (
     <div className="flex h-full flex-col">
@@ -1527,7 +1570,7 @@ export function ChatPage({
       </div>
 
       {/* Bottom Floating Glass Composer */}
-      <div className="shrink-0 px-6 pb-6 pt-2">
+      <div className="shrink-0 px-6 pb-3 pt-2">
         <div className="relative mx-auto max-w-[780px]">
           <AnimatePresence>
             {slashQuery !== null && nodes.length > 0 && (
@@ -1724,31 +1767,6 @@ export function ChatPage({
                 >
                   <AtSign className="h-3.5 w-3.5" /> 协同派发
                 </button>
-                {contextStats && contextStats.used > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInput('/compact ');
-                      textareaRef.current?.focus();
-                    }}
-                    title={`上下文 ${contextStats.estimated ? '约 ' : ''}${contextStats.used.toLocaleString()} / ${contextStats.limit.toLocaleString()} tokens (${contextStats.pct}%) · 点击输入 /compact`}
-                    className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.025] px-2 py-1 text-[11px] text-zinc-400 transition-colors hover:border-white/[0.16] hover:text-zinc-200 cursor-pointer"
-                  >
-                    <span className="meter-track h-1.5 w-8 overflow-hidden rounded-full">
-                      <span
-                        className={`block h-full rounded-full transition-all duration-300 ${contextStats.barClass}`}
-                        style={{ width: `${Math.max(4, contextStats.pct)}%` }}
-                      />
-                    </span>
-                    <span className={`font-mono-code tabular-nums ${contextStats.textClass}`}>
-                      {contextStats.estimated ? '~' : ''}
-                      {formatCompactTokens(contextStats.used)} / {formatCompactTokens(contextStats.limit)}
-                    </span>
-                    <span className="font-mono-code text-[10px] text-zinc-500 tabular-nums">
-                      {contextStats.pct}%
-                    </span>
-                  </button>
-                )}
               </div>
 
               {isStreaming ? (
@@ -1778,6 +1796,61 @@ export function ChatPage({
               )}
             </div>
           </Card>
+
+          {(telemetryStats.hasData || (contextStats && contextStats.used > 0)) && (
+            <div className="font-mono-code mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1.5 text-[11px] text-zinc-500 tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                {telemetryStats.speed != null && telemetryStats.speed > 0 && (
+                  <span className={`inline-flex items-center gap-1 ${isStreaming ? 'text-sky-400' : 'text-zinc-400'}`}>
+                    <Zap className={`h-3 w-3 ${isStreaming ? 'animate-pulse' : ''}`} />
+                    <span>
+                      {telemetryStats.speedEstimated ? '~' : ''}
+                      {telemetryStats.speed.toFixed(1)} tok/s
+                    </span>
+                  </span>
+                )}
+                {telemetryStats.totalTokens > 0 && (
+                  <span
+                    title={`累计输入 ${telemetryStats.totalInput.toLocaleString()} · 输出 ${telemetryStats.totalOutput.toLocaleString()}${
+                      telemetryStats.totalCached > 0 ? ` · 缓存 ${telemetryStats.totalCached.toLocaleString()}` : ''
+                    }${telemetryStats.totalThinking > 0 ? ` · 思考 ${telemetryStats.totalThinking.toLocaleString()}` : ''}`}
+                    className="inline-flex items-center gap-1.5 text-zinc-500"
+                  >
+                    <span>↑{formatCompactTokens(telemetryStats.totalInput)}</span>
+                    <span>
+                      ↓{telemetryStats.hasEstimatedOnly ? '~' : ''}
+                      {formatCompactTokens(telemetryStats.totalOutput)}
+                    </span>
+                    <span className="text-zinc-400">总 {formatCompactTokens(telemetryStats.totalTokens)}</span>
+                  </span>
+                )}
+              </div>
+
+              {contextStats && contextStats.used > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInput('/compact ');
+                    textareaRef.current?.focus();
+                  }}
+                  title={`上下文 ${contextStats.estimated ? '约 ' : ''}${contextStats.used.toLocaleString()} / ${contextStats.limit.toLocaleString()} tokens (${contextStats.pct}%) · 点击输入 /compact`}
+                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] transition-colors hover:bg-white/[0.06] hover:text-zinc-200 cursor-pointer"
+                >
+                  <span className="meter-track h-1.5 w-10 overflow-hidden rounded-full">
+                    <span
+                      className={`block h-full rounded-full transition-all duration-300 ${contextStats.barClass}`}
+                      style={{ width: `${Math.max(4, contextStats.pct)}%` }}
+                    />
+                  </span>
+                  <span className={contextStats.textClass}>
+                    {contextStats.estimated ? '~' : ''}
+                    {formatCompactTokens(contextStats.used)} / {formatCompactTokens(contextStats.limit)}
+                  </span>
+                  <span className="text-[10.5px] text-zinc-500">{contextStats.pct}%</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

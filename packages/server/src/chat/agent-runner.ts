@@ -10,6 +10,7 @@ import { config } from '../config.js';
 
 export interface HeadlessRunCallbacks {
   onSessionId?: (sid: string) => void;
+  onCompactComplete?: () => void;
   onUpdate: (state: {
     content: string;
     steps: ChatStep[];
@@ -26,6 +27,7 @@ export interface HeadlessRunResult {
   sessionId: string | null;
   durationMs: number;
   error: string | null;
+  nativeCompacted?: boolean;
 }
 
 function inferContextWindow(agent: AgentType, model?: string): number {
@@ -39,7 +41,7 @@ function inferContextWindow(agent: AgentType, model?: string): number {
   return 200_000;
 }
 
-function estimateTokens(text: string): number {
+function estimateTokensFloat(text: string): number {
   if (!text) return 0;
   let cjk = 0;
   for (let i = 0; i < text.length; i++) {
@@ -47,7 +49,108 @@ function estimateTokens(text: string): number {
     if (code >= 0x4e00 && code <= 0x9fff) cjk++;
   }
   const other = text.length - cjk;
-  return Math.max(1, Math.round(cjk * 0.65 + other * 0.28));
+  return cjk * 0.65 + other * 0.28;
+}
+
+export function estimateTokens(text: string): number {
+  if (!text) return 0;
+  return Math.max(1, Math.round(estimateTokensFloat(text)));
+}
+
+function formatTokensShort(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 10_000) return `${(n / 1000).toFixed(0)}k`;
+  if (n >= 1_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${Math.round(n)}`;
+}
+
+async function fetchCodexLastUsage(
+  conn: ReturnType<SshPoolManager['get']>,
+  winNode: boolean,
+  sessionId: string,
+  turnStartMs: number,
+): Promise<{
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  contextWindow?: number;
+} | null> {
+  const safeSid = sessionId.replace(/[^a-zA-Z0-9._-]/g, '');
+  if (!safeSid) return null;
+  try {
+    const cmd = winNode
+      ? encodePowerShell(
+          `$f = Get-ChildItem -Path (Join-Path $env:USERPROFILE '.codex\\sessions') -Recurse -Filter '*${safeSid}*.jsonl' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1\n` +
+            `if ($f) {\n` +
+            `  $tc = Get-Content -Path $f.FullName -Encoding UTF8 | Select-String -Pattern '"token_count"' | Select-Object -Last 1 | ForEach-Object { $_.Line }\n` +
+            `  $tu = Get-Content -Path $f.FullName -Encoding UTF8 | Select-String -Pattern '"token_usage_record"' | Select-Object -Last 1 | ForEach-Object { $_.Line }\n` +
+            `  if ($tc) { Write-Output ('TC:' + $tc) }\n` +
+            `  if ($tu) { Write-Output ('TU:' + $tu) }\n` +
+            `}`,
+          false,
+        )
+      : `f=$(ls -t "$HOME"/.codex/sessions/*/*/*/*${safeSid}*.jsonl 2>/dev/null | head -n 1); if [ -n "$f" ]; then tc=$(grep -a '"token_count"' "$f" | tail -n 1); tu=$(grep -a '"token_usage_record"' "$f" | tail -n 1); [ -n "$tc" ] && printf 'TC:%s\\n' "$tc"; [ -n "$tu" ] && printf 'TU:%s\\n' "$tu"; fi`;
+    const res = await conn.exec(cmd, { timeoutMs: 5000 });
+    const lines = res.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const tcLine = lines.filter((l) => l.startsWith('TC:{')).pop()?.slice(3);
+    const tuLine = lines.filter((l) => l.startsWith('TU:{')).pop()?.slice(3);
+
+    let ctxInput = 0;
+    let cached = 0;
+    let lastOut = 0;
+    let lastThink = 0;
+    let ctxWin: number | undefined;
+
+    if (tcLine) {
+      const tcObj = JSON.parse(tcLine) as {
+        payload?: { info?: { last_token_usage?: Record<string, unknown>; model_context_window?: number } };
+        info?: { last_token_usage?: Record<string, unknown>; model_context_window?: number };
+      };
+      const info = tcObj.payload?.info || tcObj.info;
+      const last = info?.last_token_usage;
+      if (last && typeof last === 'object') {
+        ctxInput = Number(last.input_tokens || 0);
+        cached = Number(last.cached_input_tokens || 0);
+        lastOut = Number(last.output_tokens || 0);
+        lastThink = Number(last.reasoning_output_tokens || 0);
+      }
+      if (typeof info?.model_context_window === 'number' && info.model_context_window > 0) {
+        ctxWin = Math.floor(info.model_context_window);
+      }
+    }
+
+    let turnOut = lastOut;
+    let turnThink = lastThink;
+    if (tuLine) {
+      try {
+        const tuObj = JSON.parse(tuLine) as {
+          timestamp?: string;
+          payload?: { turn_token_usage?: Record<string, unknown> };
+        };
+        const tsMs = tuObj.timestamp ? Date.parse(tuObj.timestamp) : NaN;
+        const turnUsage = tuObj.payload?.turn_token_usage;
+        if (turnUsage && (!Number.isFinite(tsMs) || tsMs >= turnStartMs - 5000)) {
+          const to = Number(turnUsage.output_tokens || 0);
+          const tt = Number(turnUsage.reasoning_output_tokens || 0);
+          if (to > 0) turnOut = to;
+          if (tt >= 0) turnThink = tt;
+        }
+      } catch {}
+    }
+
+    if (ctxInput <= 0 && turnOut <= 0) return null;
+    return {
+      inputTokens: ctxInput,
+      cachedTokens: cached,
+      outputTokens: turnOut,
+      thinkingTokens: turnThink,
+      contextWindow: ctxWin,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function cleanStderr(raw: string): string {
@@ -232,6 +335,7 @@ export async function runHeadlessAgent(opts: {
   messageId: string;
   permissionMode?: PermissionMode;
   remoteSessionId?: string | null;
+  isCompactCmd?: boolean;
   depth?: number;
   signal?: AbortSignal;
   callbacks: HeadlessRunCallbacks;
@@ -276,20 +380,93 @@ export async function runHeadlessAgent(opts: {
   let sessionId: string | null = opts.remoteSessionId || null;
   const defaultCtxWindow = inferContextWindow(opts.agent, model);
   let firstOutputAt: number | null = null;
+  let lastTokenAt = 0;
+  let activeGenMs = 0;
+  let liveTokensFloat = 0;
+  let speedSamples: Array<{ ts: number; total: number }> = [];
   let usage: MessageUsage | null = null;
+
+  const recordStreamDelta = (deltaText: string) => {
+    if (!deltaText) return;
+    const now = Date.now();
+    const deltaTok = estimateTokensFloat(deltaText);
+    if (deltaTok <= 0) return;
+
+    if (!firstOutputAt) {
+      firstOutputAt = now;
+      speedSamples = [{ ts: now, total: 0 }];
+    } else if (lastTokenAt > 0) {
+      const gap = now - lastTokenAt;
+      if (gap <= 2500) {
+        activeGenMs += gap;
+      } else {
+        // New generation burst after tool execution pause
+        speedSamples = [{ ts: now, total: liveTokensFloat }];
+      }
+    }
+    lastTokenAt = now;
+    liveTokensFloat += deltaTok;
+    speedSamples.push({ ts: now, total: liveTokensFloat });
+
+    // Keep a ~3.5s sliding window for smooth real-time instantaneous tok/s
+    const cutoff = now - 3500;
+    while (speedSamples.length > 2 && speedSamples[1].ts < cutoff) {
+      speedSamples.shift();
+    }
+    const anchor = speedSamples[0];
+    const winSec = Math.max(0.25, (now - anchor.ts) / 1000);
+    const winTok = liveTokensFloat - anchor.total;
+    const liveTps =
+      winTok > 0
+        ? Math.round((winTok / winSec) * 10) / 10
+        : Math.round((liveTokensFloat / Math.max(0.3, (now - firstOutputAt) / 1000)) * 10) / 10;
+
+    const estOut = Math.max(1, Math.round(liveTokensFloat));
+    const prevOut = usage && !usage.estimated ? usage.outputTokens : 0;
+    usage = {
+      inputTokens: usage?.inputTokens || 0,
+      outputTokens: Math.max(prevOut, estOut),
+      ...(usage?.cachedTokens ? { cachedTokens: usage.cachedTokens } : {}),
+      ...(usage?.thinkingTokens ? { thinkingTokens: usage.thinkingTokens } : {}),
+      ...(usage?.contextTokens ? { contextTokens: usage.contextTokens } : {}),
+      contextWindow: usage?.contextWindow || defaultCtxWindow,
+      tokensPerSec: liveTps,
+      estimated: usage ? usage.estimated : true,
+    };
+  };
 
   const updateLiveEstimatedSpeed = () => {
     if (!content) return;
+    const targetFloat = estimateTokensFloat(content);
+    if (targetFloat > liveTokensFloat) {
+      const now = Date.now();
+      if (!firstOutputAt) {
+        firstOutputAt = now;
+        speedSamples = [{ ts: now, total: 0 }];
+      } else if (lastTokenAt > 0) {
+        const gap = now - lastTokenAt;
+        if (gap <= 2500) activeGenMs += gap;
+        else speedSamples = [{ ts: now, total: liveTokensFloat }];
+      }
+      lastTokenAt = now;
+      liveTokensFloat = targetFloat;
+      speedSamples.push({ ts: now, total: liveTokensFloat });
+      const cutoff = now - 3500;
+      while (speedSamples.length > 2 && speedSamples[1].ts < cutoff) speedSamples.shift();
+    }
     const now = Date.now();
-    if (!firstOutputAt) firstOutputAt = now;
-    const elapsedSec = Math.max(0.35, (now - firstOutputAt) / 1000);
-    const estOut = estimateTokens(content);
+    const anchor = speedSamples[0] || { ts: firstOutputAt || now, total: 0 };
+    const winSec = Math.max(0.3, (now - anchor.ts) / 1000);
+    const winTok = Math.max(0, liveTokensFloat - anchor.total);
+    const tps =
+      winTok > 0
+        ? Math.round((winTok / winSec) * 10) / 10
+        : Math.round((Math.max(1, liveTokensFloat) / Math.max(0.35, (now - (firstOutputAt || startedAt)) / 1000)) * 10) / 10;
+    const estOut = Math.max(1, Math.round(liveTokensFloat));
     const prevOut = usage && !usage.estimated ? usage.outputTokens : 0;
-    const outTok = Math.max(prevOut, estOut);
-    const tps = Math.round((outTok / elapsedSec) * 10) / 10;
     usage = {
       inputTokens: usage?.inputTokens || 0,
-      outputTokens: outTok,
+      outputTokens: Math.max(prevOut, estOut),
       ...(usage?.cachedTokens ? { cachedTokens: usage.cachedTokens } : {}),
       ...(usage?.thinkingTokens ? { thinkingTokens: usage.thinkingTokens } : {}),
       ...(usage?.contextTokens ? { contextTokens: usage.contextTokens } : {}),
@@ -306,6 +483,7 @@ export async function runHeadlessAgent(opts: {
     thinkingTokens?: number;
     contextTokens?: number;
     contextWindow?: number;
+    durationSecOverride?: number;
   }) => {
     const now = Date.now();
     const out = Math.max(0, Math.floor(u.outputTokens ?? usage?.outputTokens ?? 0));
@@ -314,8 +492,15 @@ export async function runHeadlessAgent(opts: {
     const cached = Math.max(0, Math.floor(u.cachedTokens ?? usage?.cachedTokens ?? 0));
     const ctxTok = Math.max(0, Math.floor(u.contextTokens ?? (inp > 0 ? inp : usage?.contextTokens ?? 0)));
     const ctxWin = u.contextWindow && u.contextWindow > 0 ? Math.floor(u.contextWindow) : usage?.contextWindow || defaultCtxWindow;
-    const genAnchor = firstOutputAt || startedAt;
-    const elapsedSec = Math.max(0.4, (now - genAnchor) / 1000);
+    const genMs =
+      u.durationSecOverride && u.durationSecOverride > 0
+        ? u.durationSecOverride * 1000
+        : activeGenMs >= 300
+          ? activeGenMs
+          : firstOutputAt && now - firstOutputAt >= 400
+            ? now - firstOutputAt
+            : now - startedAt;
+    const elapsedSec = Math.max(0.4, genMs / 1000);
     const effectiveOut = out + think;
     const tps = effectiveOut > 0 ? Math.round((effectiveOut / elapsedSec) * 10) / 10 : usage?.tokensPerSec;
     usage = {
@@ -330,7 +515,14 @@ export async function runHeadlessAgent(opts: {
     };
   };
 
+  let lastEmitAt = 0;
+  let emitTimer: NodeJS.Timeout | null = null;
   const emit = (done = false) => {
+    if (emitTimer) {
+      clearTimeout(emitTimer);
+      emitTimer = null;
+    }
+    lastEmitAt = Date.now();
     opts.callbacks.onUpdate({
       content,
       steps: [...steps],
@@ -339,8 +531,27 @@ export async function runHeadlessAgent(opts: {
     });
   };
 
+  const emitThrottled = () => {
+    const now = Date.now();
+    const wait = 110 - (now - lastEmitAt);
+    if (wait <= 0) {
+      emit(false);
+    } else if (!emitTimer) {
+      emitTimer = setTimeout(() => {
+        emitTimer = null;
+        if (!terminalReceived && !internalAbort.signal.aborted) emit(false);
+      }, wait);
+    }
+  };
+
   let terminalReceived = false;
   let graceTimer: NodeJS.Timeout | null = null;
+  let claudeNativeCompacted = false;
+  let codexToolMs = 0;
+  let codexFirstEventAt: number | null = null;
+  let codexSawLastTokenCount = false;
+  let codexUsageFetched = false;
+  let compactFinalized = false;
   const winNode = isWindowsNode(opts.node);
   const internalAbort = new AbortController();
   const killRemoteProcess = () => {
@@ -372,17 +583,66 @@ if (Test-Path $pf) {
     else opts.signal.addEventListener('abort', onParentAbort);
   }
 
+  const applyNonNativeCompact = () => {
+    if (compactFinalized) return;
+    if (opts.isCompactCmd && !claudeNativeCompacted && content.trim()) {
+      compactFinalized = true;
+      opts.callbacks.onCompactComplete?.();
+      const cTok = estimateTokens(content);
+      usage = {
+        inputTokens: usage?.inputTokens || 0,
+        outputTokens: usage?.outputTokens || cTok,
+        ...(usage?.cachedTokens ? { cachedTokens: usage.cachedTokens } : {}),
+        ...(usage?.thinkingTokens ? { thinkingTokens: usage.thinkingTokens } : {}),
+        contextTokens: cTok,
+        contextWindow: usage?.contextWindow || defaultCtxWindow,
+        ...(usage?.tokensPerSec !== undefined ? { tokensPerSec: usage.tokensPerSec } : {}),
+        estimated: true,
+      };
+    }
+  };
+
   const markTurnComplete = () => {
     for (let i = 0; i < steps.length; i++) {
       if (steps[i].status === 'running') steps[i] = { ...steps[i], status: 'done' };
     }
     if (!terminalReceived) {
       terminalReceived = true;
-      emit(true);
       // Allow 2s for remote CLI (e.g. Codex SQLite thread-store) to flush & release writer lock cleanly
       graceTimer = setTimeout(() => {
         internalAbort.abort();
       }, 2000);
+
+      if (opts.agent === 'codex' && !codexSawLastTokenCount && sessionId) {
+        const sidSnapshot = sessionId;
+        void fetchCodexLastUsage(conn, winNode, sidSnapshot, startedAt)
+          .then((exactLast) => {
+            const codexGenSec = Math.max(
+              0.5,
+              ((Date.now() - (codexFirstEventAt || startedAt)) - codexToolMs) / 1000,
+            );
+            if (exactLast) {
+              applyReportedUsage({
+                inputTokens: exactLast.inputTokens,
+                outputTokens: exactLast.outputTokens,
+                cachedTokens: exactLast.cachedTokens,
+                thinkingTokens: exactLast.thinkingTokens,
+                contextTokens: exactLast.inputTokens,
+                contextWindow: exactLast.contextWindow,
+                durationSecOverride: codexGenSec,
+              });
+            }
+          })
+          .finally(() => {
+            codexUsageFetched = true;
+            applyNonNativeCompact();
+            emit(true);
+          });
+        return;
+      }
+
+      applyNonNativeCompact();
+      emit(true);
     } else {
       emit(true);
     }
@@ -404,11 +664,11 @@ if (Test-Path $pf) {
     let effectiveUserPrompt = opts.prompt;
 
     if (!winNode && imgPayloads.length > 0) {
-      // Transfer attached images to remote tmpDir in 1 single SSH exec over stdin
-      const imgBundle = JSON.stringify(imgPayloads.map((img) => ({ name: img.name, b64: img.b64 })));
+      // Pure POSIX sh + base64 transfer (avoids python3 startup & [gpu-queue] GPU allocation wait!)
+      const imgLinesStdin = imgPayloads.map((img) => `${img.name}\t${img.b64}`).join('\n') + '\n';
       await conn.exec(
-        `mkdir -p ${shellQuote(tmpDir)} && python3 -c 'import sys,json,base64,os; p=sys.argv[1]; [open(os.path.join(p,i["name"]),"wb").write(base64.b64decode(i["b64"])) for i in json.load(sys.stdin)]' ${shellQuote(tmpDir)}`,
-        { stdin: imgBundle, timeoutMs: 15_000 },
+        `mkdir -p ${shellQuote(tmpDir)} && while IFS='\t' read -r fn data; do [ -n "$fn" ] && printf '%s' "$data" | (base64 -d 2>/dev/null || base64 -D) > ${shellQuote(tmpDir)}"/$fn"; done`,
+        { stdin: imgLinesStdin, timeoutMs: 15_000 },
       );
       const imgLines = posixRemoteImagePaths.map((p, idx) => `- 图片 ${idx + 1} (${imgPayloads[idx].origName}): ${p}`);
       effectiveUserPrompt = `${opts.prompt}\n\n[用户附带了 ${imgPayloads.length} 张图片，已上传至本机临时路径，请直接读取查看图片内容后作答：\n${imgLines.join('\n')}\n]`;
@@ -498,6 +758,7 @@ exit $LASTEXITCODE
           `'-p'`,
           `'--output-format'`, `'stream-json'`,
           `'--verbose'`,
+          `'--include-partial-messages'`,
           ...(permissionMode === 'ask'
             ? [`'--permission-prompt-tool'`, `'mcp__agenthub__permission_prompt'`]
             : [`'--dangerously-skip-permissions'`]),
@@ -576,11 +837,11 @@ exit $LASTEXITCODE
           : effectiveUserPrompt
         : `${sysPrompt}\n\n---\n\nUser Request:\n${effectiveUserPrompt}`;
 
-      // Single SSH roundtrip for prompt + MCP registration
+      // Write prompt immediately; guard agy mcp add so slow low-mem startup never fails the run
       const prepCmd =
         `mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/agy-prompt.md`)} && ` +
-        `${envInit}agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} agenthub ${shellQuote(mcpUrl)} >/dev/null 2>&1 || true`;
-      await conn.exec(prepCmd, { stdin: combinedPrompt, timeoutMs: 10_000 });
+        `(${envInit}(command -v timeout >/dev/null 2>&1 && timeout 12 agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} agenthub ${shellQuote(mcpUrl)} || agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} agenthub ${shellQuote(mcpUrl)}) >/dev/null 2>&1 || true)`;
+      await conn.exec(prepCmd, { stdin: combinedPrompt, timeoutMs: 25_000 });
 
       const flags = ['--output-format=stream-json', '--dangerously-skip-permissions'];
       if (model) flags.push(`--model=${shellQuote(model)}`);
@@ -601,16 +862,22 @@ exit $LASTEXITCODE
         null,
         2,
       );
-      const bundle = JSON.stringify({ sys: sysPrompt, prompt: effectiveUserPrompt, mcp: mcpJson });
+      // Pure POSIX sh + base64 (ZERO python3 startup -> immune to [gpu-queue] GPU allocation wait!)
+      const b64Lines = [
+        Buffer.from(sysPrompt, 'utf8').toString('base64'),
+        Buffer.from(effectiveUserPrompt, 'utf8').toString('base64'),
+        Buffer.from(mcpJson, 'utf8').toString('base64'),
+      ].join('\n') + '\n';
       await conn.exec(
-        `mkdir -p ${shellQuote(tmpDir)} && python3 -c 'import sys,json,os; d=json.load(sys.stdin); p=sys.argv[1]; open(p+"/sys.md","w").write(d["sys"]); open(p+"/prompt.md","w").write(d["prompt"]); open(p+"/mcp.json","w").write(d["mcp"])' ${shellQuote(tmpDir)}`,
-        { stdin: bundle, timeoutMs: 10_000 },
+        `mkdir -p ${shellQuote(tmpDir)} && { IFS= read -r a; printf '%s' "$a" | (base64 -d 2>/dev/null || base64 -D) > ${shellQuote(`${tmpDir}/sys.md`)}; IFS= read -r b; printf '%s' "$b" | (base64 -d 2>/dev/null || base64 -D) > ${shellQuote(`${tmpDir}/prompt.md`)}; IFS= read -r c; printf '%s' "$c" | (base64 -d 2>/dev/null || base64 -D) > ${shellQuote(`${tmpDir}/mcp.json`)}; }`,
+        { stdin: b64Lines, timeoutMs: 12_000 },
       );
 
       const flags = [
         '-p',
         '--output-format stream-json',
         '--verbose',
+        '--include-partial-messages',
         permissionMode === 'ask'
           ? '--permission-prompt-tool mcp__agenthub__permission_prompt'
           : '--dangerously-skip-permissions',
@@ -621,7 +888,7 @@ exit $LASTEXITCODE
       if (opts.node.lowMemoryMode) flags.push('--bare');
       if (opts.remoteSessionId) flags.push(`--resume ${shellQuote(opts.remoteSessionId)}`);
 
-      cmd = `${pidWrap}${envInit}${cdSafe} && exec env ${memPrefix}claude ${flags.join(' ')} "$(cat ${shellQuote(`${tmpDir}/prompt.md`)})" < /dev/null`;
+      cmd = `${pidWrap}${envInit}${cdSafe} && exec env IS_SANDBOX=1 ${memPrefix}claude ${flags.join(' ')} "$(cat ${shellQuote(`${tmpDir}/prompt.md`)})" < /dev/null`;
     } else if (opts.agent === 'codex') {
       const combinedPrompt = opts.remoteSessionId
         ? opts.mentions.length > 0
@@ -703,6 +970,24 @@ exit $LASTEXITCODE
     const seenThoughtHashes = new Set<string>();
     const rawFallbackLines: string[] = [];
     let lastEventAt = Date.now();
+
+    // Claude partial stream state (for live token-by-token streaming + tok/s without duplication)
+    let claudeTurnSeq = 0;
+    let claudeTurnBaseContent = '';
+    let claudeTurnStreamedText = false;
+    let claudeActiveThinkingIdx: number | null = null;
+    let claudeTurnHadStreamedThinking = false;
+    let claudeBaseOutputTokens = 0;
+    let claudeLastMsgOutTokens = 0;
+    let claudeCompactPostTokens: number | null = null;
+    let agyGenSec = 0;
+    let agySawStepUsage = false;
+    let agyTurnOutSum = 0;
+    let agyTurnThinkSum = 0;
+    const agyThoughtLens = new Map<string, number>();
+    const codexItemTextLens = new Map<string, number>();
+    const codexToolStarts = new Map<string, number>();
+    let codexTurnCompletedRaw: { inputTokens: number; outputTokens: number; cachedTokens: number } | null = null;
 
     const clearStallWarn = () => {
       const idx = steps.findIndex((s) => s.id === 'stall-warn');
@@ -799,16 +1084,40 @@ exit $LASTEXITCODE
           const stepKey = `agy-${String(su.step_index ?? steps.length)}`;
 
           if (stepType === 'agent_response') {
+            if (state === 'DONE' && typeof su.duration_seconds === 'number' && su.duration_seconds > 0) {
+              agyGenSec += su.duration_seconds;
+            }
             if (typeof su.text_delta === 'string') {
-              if (!firstOutputAt && su.text_delta) firstOutputAt = Date.now();
               content += su.text_delta;
-              updateLiveEstimatedSpeed();
-              emit();
+              recordStreamDelta(su.text_delta);
+              emitThrottled();
             } else if (typeof su.text === 'string' && su.text) {
-              if (!firstOutputAt) firstOutputAt = Date.now();
+              const prevLen = content.length;
               content = su.text;
-              updateLiveEstimatedSpeed();
-              emit();
+              if (su.text.length > prevLen) recordStreamDelta(su.text.slice(prevLen));
+              else updateLiveEstimatedSpeed();
+              emitThrottled();
+            }
+            if (state === 'DONE' && su.usage && typeof su.usage === 'object') {
+              const u = su.usage as Record<string, unknown>;
+              const inp = Number(u.input_tokens || 0);
+              const cached = Number(u.cache_read_tokens || 0);
+              const out = Number(u.output_tokens || 0);
+              const think = Number(u.thinking_tokens || 0);
+              if (inp > 0 || out > 0 || cached > 0) {
+                agySawStepUsage = true;
+                agyTurnOutSum += out;
+                agyTurnThinkSum += think;
+                applyReportedUsage({
+                  inputTokens: inp + cached,
+                  outputTokens: agyTurnOutSum,
+                  cachedTokens: cached,
+                  thinkingTokens: agyTurnThinkSum,
+                  contextTokens: inp + cached,
+                  durationSecOverride: agyGenSec > 0 ? agyGenSec : undefined,
+                });
+                emit();
+              }
             }
             return;
           }
@@ -874,12 +1183,31 @@ exit $LASTEXITCODE
             status,
             ts: startTs,
           };
+          if (isThinking) {
+            const thoughtDelta =
+              typeof su.thought_delta === 'string'
+                ? su.thought_delta
+                : typeof su.text_delta === 'string'
+                  ? su.text_delta
+                  : '';
+            if (thoughtDelta) {
+              recordStreamDelta(thoughtDelta);
+            } else {
+              const fullThought = typeof su.thought === 'string' ? su.thought : typeof su.text === 'string' ? su.text : '';
+              const prevLen = agyThoughtLens.get(stepKey) || 0;
+              if (fullThought.length > prevLen) {
+                recordStreamDelta(fullThought.slice(prevLen));
+                agyThoughtLens.set(stepKey, fullThought.length);
+              }
+            }
+          }
           if (existingIdx !== undefined) steps[existingIdx] = st;
           else {
             toolStepMap.set(stepKey, steps.length);
             steps.push(st);
           }
-          emit();
+          if (isThinking && status === 'running') emitThrottled();
+          else emit();
           return;
         }
 
@@ -893,18 +1221,24 @@ exit $LASTEXITCODE
             content = r.response.trim();
           }
           const u = (r.usage || obj.usage) as Record<string, unknown> | undefined;
-          if (u && typeof u === 'object') {
+          if (!agySawStepUsage && u && typeof u === 'object') {
             const inp = Number(u.input_tokens || 0);
             const cached = Number(u.cache_read_tokens || 0);
             const out = Number(u.output_tokens || 0);
             const think = Number(u.thinking_tokens || 0);
             if (inp > 0 || out > 0 || cached > 0) {
+              // Note: result.duration_seconds on resumed sessions is total conversation age, not turn latency!
+              const rDur =
+                !opts.remoteSessionId && typeof r.duration_seconds === 'number' && r.duration_seconds > 0
+                  ? r.duration_seconds
+                  : undefined;
               applyReportedUsage({
-                inputTokens: inp,
+                inputTokens: inp + cached,
                 outputTokens: out,
                 cachedTokens: cached,
                 thinkingTokens: think,
                 contextTokens: inp + cached,
+                durationSecOverride: agyGenSec > 0 ? agyGenSec : rDur,
               });
             }
           }
@@ -913,11 +1247,203 @@ exit $LASTEXITCODE
         }
 
         // ---- 2. Claude Code ----
+        if (obj.type === 'system' && obj.subtype === 'status' && obj.status === 'compacting') {
+          const cid = 'claude-compact';
+          if (!toolStepMap.has(cid)) {
+            toolStepMap.set(cid, steps.length);
+            steps.push({
+              id: cid,
+              kind: 'info',
+              title: '正在压缩会话上下文...',
+              status: 'running',
+              ts: Date.now(),
+            });
+            emit();
+          }
+          return;
+        }
+
+        if (obj.type === 'system' && obj.subtype === 'compact_boundary') {
+          const meta = (obj.compact_metadata && typeof obj.compact_metadata === 'object'
+            ? obj.compact_metadata
+            : {}) as Record<string, unknown>;
+          const preTok = Math.max(0, Math.floor(Number(meta.pre_tokens || 0)));
+          const postTok = Math.max(0, Math.floor(Number(meta.post_tokens || 0)));
+          const dropped = Math.max(0, Math.floor(Number(meta.cumulative_dropped_tokens || Math.max(0, preTok - postTok))));
+          const durMs = typeof meta.duration_ms === 'number' && meta.duration_ms > 0 ? Math.floor(meta.duration_ms) : undefined;
+          claudeNativeCompacted = true;
+          claudeCompactPostTokens = postTok > 0 ? postTok : null;
+
+          const summaryLabel =
+            preTok > 0 && postTok > 0
+              ? `上下文已压缩：${formatTokensShort(preTok)} → ${formatTokensShort(postTok)} tokens（释放 ${formatTokensShort(dropped)}）`
+              : '上下文已压缩';
+          const cIdx = toolStepMap.get('claude-compact');
+          const cStep: ChatStep = {
+            id: 'claude-compact',
+            kind: 'info',
+            title: summaryLabel,
+            durationMs: durMs,
+            status: 'done',
+            ts: cIdx !== undefined ? steps[cIdx].ts : Date.now(),
+          };
+          if (cIdx !== undefined) steps[cIdx] = cStep;
+          else steps.push(cStep);
+          if (!content.trim()) content = summaryLabel;
+          usage = {
+            inputTokens: preTok,
+            outputTokens: 0,
+            ...(postTok > 0 ? { contextTokens: postTok } : {}),
+            contextWindow: usage?.contextWindow || defaultCtxWindow,
+            estimated: false,
+          };
+          emit();
+          return;
+        }
+
         if (obj.type === 'system' && typeof obj.session_id === 'string') {
           sessionId = obj.session_id;
           opts.callbacks.onSessionId?.(sessionId);
+          if (typeof obj.model === 'string' && obj.model) {
+            const detectedWin = inferContextWindow('claude', obj.model);
+            if (detectedWin > 0) {
+              usage = {
+                inputTokens: usage?.inputTokens || 0,
+                outputTokens: usage?.outputTokens || 0,
+                ...(usage?.cachedTokens ? { cachedTokens: usage.cachedTokens } : {}),
+                ...(usage?.thinkingTokens ? { thinkingTokens: usage.thinkingTokens } : {}),
+                ...(usage?.contextTokens ? { contextTokens: usage.contextTokens } : {}),
+                contextWindow: detectedWin,
+                ...(usage?.tokensPerSec !== undefined ? { tokensPerSec: usage.tokensPerSec } : {}),
+                estimated: usage ? usage.estimated : true,
+              };
+            }
+          }
           markInitDone(`已接入 ${opts.node.name} (claude)`);
           emit();
+          return;
+        }
+
+        // Live partial streaming events from `claude --include-partial-messages`
+        if (obj.type === 'stream_event' && obj.event && typeof obj.event === 'object') {
+          const ev = obj.event as Record<string, unknown>;
+          const evType = String(ev.type || '');
+
+          if (evType === 'message_start') {
+            claudeTurnSeq++;
+            claudeBaseOutputTokens += claudeLastMsgOutTokens;
+            claudeLastMsgOutTokens = 0;
+            claudeTurnBaseContent = content;
+            claudeTurnStreamedText = false;
+            claudeActiveThinkingIdx = null;
+            claudeTurnHadStreamedThinking = false;
+            const msgObj = ev.message as { usage?: Record<string, unknown> } | undefined;
+            if (msgObj?.usage && typeof msgObj.usage === 'object') {
+              const u = msgObj.usage;
+              const inp = Number(u.input_tokens || 0);
+              const cacheCreate = Number(u.cache_creation_input_tokens || 0);
+              const cacheRead = Number(u.cache_read_input_tokens || 0);
+              const ctxTok = inp + cacheCreate + cacheRead;
+              if (ctxTok > 0) {
+                usage = {
+                  inputTokens: ctxTok,
+                  outputTokens: usage?.outputTokens || 0,
+                  ...(cacheRead > 0 ? { cachedTokens: cacheRead } : {}),
+                  ...(usage?.thinkingTokens ? { thinkingTokens: usage.thinkingTokens } : {}),
+                  contextTokens: ctxTok,
+                  contextWindow: usage?.contextWindow || defaultCtxWindow,
+                  ...(usage?.tokensPerSec !== undefined ? { tokensPerSec: usage.tokensPerSec } : {}),
+                  estimated: true,
+                };
+                emitThrottled();
+              }
+            }
+            return;
+          }
+
+          if (evType === 'content_block_start') {
+            const cb = ev.content_block as Record<string, unknown> | undefined;
+            if (cb?.type === 'thinking') {
+              claudeTurnHadStreamedThinking = true;
+              const stId = `cl-th-${claudeTurnSeq}-${String(ev.index ?? steps.length)}`;
+              const st: ChatStep = {
+                id: stId,
+                kind: 'thinking',
+                title: '思考推理',
+                detail: '',
+                inputPreview: '',
+                status: 'running',
+                ts: Date.now(),
+              };
+              claudeActiveThinkingIdx = steps.length;
+              steps.push(st);
+              emitThrottled();
+            } else if (cb?.type === 'text') {
+              if (!claudeTurnStreamedText) {
+                claudeTurnBaseContent = content;
+                claudeTurnStreamedText = true;
+                if (content) content = `${content}\n\n`;
+              }
+            }
+            return;
+          }
+
+          if (evType === 'content_block_delta') {
+            const delta = ev.delta as Record<string, unknown> | undefined;
+            if (delta?.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
+              if (!claudeTurnStreamedText) {
+                claudeTurnBaseContent = content;
+                claudeTurnStreamedText = true;
+                if (content) content = `${content}\n\n`;
+              }
+              content += delta.text;
+              recordStreamDelta(delta.text);
+              emitThrottled();
+            } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking) {
+              if (claudeActiveThinkingIdx !== null && steps[claudeActiveThinkingIdx]) {
+                const cur = steps[claudeActiveThinkingIdx];
+                const nextFull = `${cur.inputPreview || ''}${delta.thinking}`;
+                steps[claudeActiveThinkingIdx] = {
+                  ...cur,
+                  detail: nextFull.slice(0, 260),
+                  inputPreview: nextFull.slice(0, 1400),
+                };
+              }
+              recordStreamDelta(delta.thinking);
+              emitThrottled();
+            } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string' && delta.partial_json) {
+              recordStreamDelta(delta.partial_json);
+              emitThrottled();
+            }
+            return;
+          }
+
+          if (evType === 'content_block_stop') {
+            if (claudeActiveThinkingIdx !== null && steps[claudeActiveThinkingIdx]) {
+              const cur = steps[claudeActiveThinkingIdx];
+              steps[claudeActiveThinkingIdx] = {
+                ...cur,
+                status: 'done',
+                durationMs: Date.now() - cur.ts,
+              };
+              claudeActiveThinkingIdx = null;
+              emit();
+            }
+            return;
+          }
+
+          if (evType === 'message_delta') {
+            const u = ev.usage as Record<string, unknown> | undefined;
+            if (u && typeof u === 'object') {
+              const out = Number(u.output_tokens || 0);
+              if (out > 0) {
+                claudeLastMsgOutTokens = Math.max(claudeLastMsgOutTokens, out);
+                applyReportedUsage({ outputTokens: claudeBaseOutputTokens + claudeLastMsgOutTokens });
+                emitThrottled();
+              }
+            }
+            return;
+          }
           return;
         }
 
@@ -930,19 +1456,27 @@ exit $LASTEXITCODE
             const out = Number(msg.usage.output_tokens || 0);
             const ctxTok = inp + cacheCreate + cacheRead;
             if (ctxTok > 0 || out > 0) {
+              if (out > 0) claudeLastMsgOutTokens = Math.max(claudeLastMsgOutTokens, out);
               applyReportedUsage({
                 inputTokens: ctxTok,
-                outputTokens: out,
+                outputTokens: claudeBaseOutputTokens + claudeLastMsgOutTokens,
                 cachedTokens: cacheRead,
                 contextTokens: ctxTok,
               });
             }
           }
           if (Array.isArray(msg.content)) {
+            const hasTextBlock = msg.content.some((b) => b.type === 'text' && typeof b.text === 'string' && b.text.trim());
+            if (hasTextBlock && claudeTurnStreamedText) {
+              content = claudeTurnBaseContent;
+              claudeTurnStreamedText = false;
+            }
+            const skipThinkingDup = claudeTurnHadStreamedThinking;
+            claudeTurnHadStreamedThinking = false;
             for (const block of msg.content) {
               if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
                 appendVisibleText(block.text, 'append');
-              } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+              } else if (block.type === 'thinking' && typeof block.thinking === 'string' && !skipThinkingDup) {
                 steps.push({
                   id: `th-${steps.length}`,
                   kind: 'thinking',
@@ -1023,15 +1557,31 @@ exit $LASTEXITCODE
               }
             }
           }
+          if (obj.local_command === 'compact' || claudeNativeCompacted) {
+            if (claudeCompactPostTokens !== null) {
+              usage = {
+                inputTokens: usage?.inputTokens || 0,
+                outputTokens: usage?.outputTokens || 0,
+                contextTokens: claudeCompactPostTokens,
+                contextWindow: reportedCtxWin || usage?.contextWindow || defaultCtxWindow,
+                estimated: false,
+              };
+            } else if (reportedCtxWin && usage) {
+              usage = { ...usage, contextWindow: reportedCtxWin };
+            }
+            markTurnComplete();
+            return;
+          }
           if (obj.usage && typeof obj.usage === 'object') {
             const u = obj.usage as Record<string, unknown>;
             const inp = Number(u.input_tokens || 0);
             const cacheCreate = Number(u.cache_creation_input_tokens || 0);
             const cacheRead = Number(u.cache_read_input_tokens || 0);
             const out = Number(u.output_tokens || 0);
+            const finalOut = Math.max(out, claudeBaseOutputTokens + claudeLastMsgOutTokens);
             applyReportedUsage({
               inputTokens: inp + cacheCreate + cacheRead,
-              outputTokens: out,
+              outputTokens: finalOut,
               cachedTokens: cacheRead,
               contextTokens: usage?.contextTokens || inp + cacheCreate + cacheRead,
               contextWindow: reportedCtxWin,
@@ -1051,6 +1601,7 @@ exit $LASTEXITCODE
         }
 
         if (obj.type === 'turn.started') {
+          if (!codexFirstEventAt) codexFirstEventAt = Date.now();
           const waitId = 'codex-turn';
           if (!toolStepMap.has(waitId)) {
             toolStepMap.set(waitId, steps.length);
@@ -1073,12 +1624,10 @@ exit $LASTEXITCODE
             const cached = Number(u.cached_input_tokens || 0);
             const out = Number(u.output_tokens || 0);
             if (inp > 0 || out > 0) {
-              applyReportedUsage({
-                inputTokens: inp,
-                outputTokens: out,
-                cachedTokens: cached,
-                contextTokens: inp,
-              });
+              // Note: Codex CLI's turn.completed.usage reports session-lifetime cumulative totals
+              // (total_token_usage), NOT single-turn context size. Save as fallback only; we read
+              // exact last_token_usage from the rollout JSONL right after the stream completes.
+              codexTurnCompletedRaw = { inputTokens: inp, outputTokens: out, cachedTokens: cached };
             }
           }
           markTurnComplete();
@@ -1087,16 +1636,19 @@ exit $LASTEXITCODE
 
         if (obj.type === 'token_count' && obj.info && typeof obj.info === 'object') {
           const info = obj.info as Record<string, unknown>;
-          const last = (info.last_token_usage || info.total_token_usage) as Record<string, unknown> | undefined;
+          const last = info.last_token_usage as Record<string, unknown> | undefined;
           const ctxWin = typeof info.model_context_window === 'number' ? info.model_context_window : undefined;
           if (last && typeof last === 'object') {
+            codexSawLastTokenCount = true;
             const inp = Number(last.input_tokens || 0);
             const cached = Number(last.cached_input_tokens || 0);
             const out = Number(last.output_tokens || 0);
+            const think = Number(last.reasoning_output_tokens || 0);
             applyReportedUsage({
               inputTokens: inp,
               outputTokens: out,
               cachedTokens: cached,
+              thinkingTokens: think,
               contextTokens: inp,
               contextWindow: ctxWin,
             });
@@ -1105,7 +1657,11 @@ exit $LASTEXITCODE
           return;
         }
 
-        if ((obj.type === 'item.completed' || obj.type === 'item.started') && obj.item && typeof obj.item === 'object') {
+        if (
+          (obj.type === 'item.completed' || obj.type === 'item.started' || obj.type === 'item.updated') &&
+          obj.item &&
+          typeof obj.item === 'object'
+        ) {
           const item = obj.item as Record<string, unknown>;
           const turnIdx = toolStepMap.get('codex-turn');
           if (turnIdx !== undefined && steps[turnIdx]?.status === 'running') {
@@ -1113,10 +1669,34 @@ exit $LASTEXITCODE
           }
 
           if (item.type === 'agent_message' && typeof item.text === 'string') {
-            appendVisibleText(item.text, 'append');
-            emit();
+            const itemId = String(item.id || 'cx-msg');
+            const prevLen = codexItemTextLens.get(itemId) || 0;
+            if (obj.type === 'item.updated') {
+              if (item.text.length > prevLen) {
+                const delta = item.text.slice(prevLen);
+                codexItemTextLens.set(itemId, item.text.length);
+                content += prevLen === 0 && content ? `\n\n${delta}` : delta;
+                recordStreamDelta(delta);
+                emitThrottled();
+              }
+            } else if (obj.type === 'item.completed') {
+              if (prevLen === 0) {
+                appendVisibleText(item.text, 'append');
+              } else if (item.text.length > prevLen) {
+                const delta = item.text.slice(prevLen);
+                content += delta;
+                recordStreamDelta(delta);
+              }
+              codexItemTextLens.set(itemId, item.text.length);
+              emit();
+            }
           } else if (item.type === 'reasoning' && typeof item.text === 'string') {
             const id = String(item.id || `rs-${steps.length}`);
+            const prevLen = codexItemTextLens.get(id) || 0;
+            if (item.text.length > prevLen) {
+              recordStreamDelta(item.text.slice(prevLen));
+              codexItemTextLens.set(id, item.text.length);
+            }
             const existingIdx = toolStepMap.get(id);
             const startTs = existingIdx !== undefined ? steps[existingIdx].ts : Date.now();
             const isDone = obj.type === 'item.completed';
@@ -1135,7 +1715,8 @@ exit $LASTEXITCODE
               toolStepMap.set(id, steps.length);
               steps.push(st);
             }
-            emit();
+            if (obj.type === 'item.updated') emitThrottled();
+            else emit();
           } else if (
             typeof item.type === 'string' &&
             item.type !== 'user_message' &&
@@ -1146,6 +1727,15 @@ exit $LASTEXITCODE
             const prev = existingIdx !== undefined ? steps[existingIdx] : undefined;
             const startTs = prev?.ts || Date.now();
             const isDone = obj.type === 'item.completed';
+            if (obj.type === 'item.started') {
+              codexToolStarts.set(id, Date.now());
+            } else if (isDone) {
+              const t0 = codexToolStarts.get(id);
+              if (t0) {
+                codexToolMs += Math.max(0, Date.now() - t0);
+                codexToolStarts.delete(id);
+              }
+            }
             const isErr = item.status === 'failed' || (typeof item.exit_code === 'number' && item.exit_code !== 0);
 
             let toolName = String(item.name || item.tool || item.type);
@@ -1292,6 +1882,7 @@ exit $LASTEXITCODE
     });
     } finally {
       clearInterval(stallTimer);
+      if (emitTimer) clearTimeout(emitTimer);
     }
 
     if (graceTimer) clearTimeout(graceTimer);
@@ -1311,12 +1902,48 @@ exit $LASTEXITCODE
       }
     }
 
+    // For Codex, fetch exact single-request context occupancy (last_token_usage + model_context_window)
+    // and current-turn output tokens (turn_token_usage) from rollout JSONL so context meter never shows cumulative thread totals.
+    if (!err && opts.agent === 'codex' && !codexSawLastTokenCount && !codexUsageFetched && sessionId) {
+      const exactLast = await fetchCodexLastUsage(conn, winNode, sessionId, startedAt);
+      codexUsageFetched = true;
+      const codexGenSec = Math.max(
+        0.5,
+        ((Date.now() - (codexFirstEventAt || startedAt)) - codexToolMs) / 1000,
+      );
+      const codexFallback = codexTurnCompletedRaw as {
+        inputTokens: number;
+        outputTokens: number;
+        cachedTokens: number;
+      } | null;
+      if (exactLast) {
+        applyReportedUsage({
+          inputTokens: exactLast.inputTokens,
+          outputTokens: exactLast.outputTokens,
+          cachedTokens: exactLast.cachedTokens,
+          thinkingTokens: exactLast.thinkingTokens,
+          contextTokens: exactLast.inputTokens,
+          contextWindow: exactLast.contextWindow,
+          durationSecOverride: codexGenSec,
+        });
+      } else if (codexFallback && codexFallback.inputTokens <= defaultCtxWindow) {
+        applyReportedUsage({
+          inputTokens: codexFallback.inputTokens,
+          outputTokens: codexFallback.outputTokens,
+          cachedTokens: codexFallback.cachedTokens,
+          contextTokens: codexFallback.inputTokens,
+          durationSecOverride: codexGenSec,
+        });
+      }
+      applyNonNativeCompact();
+    }
+
     for (let i = 0; i < steps.length; i++) {
       if (steps[i].status === 'running') steps[i] = { ...steps[i], status: err ? 'error' : 'done' };
     }
     if (!err) emit(true);
 
-    return { content, steps, usage, sessionId, durationMs, error: err };
+    return { content, steps, usage, sessionId, durationMs, error: err, nativeCompacted: claudeNativeCompacted };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return {

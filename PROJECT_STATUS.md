@@ -184,3 +184,14 @@ agent-mesh-hub/
   - Built `packages/web/src/components/AgyQuotaPopover.tsx` (top-bar compact `5h / 周` pill + expandable dual-group progress bar popover with reset countdowns & manual refresh) and wired live streaming `tok/s`, message footer `tok/s · ↑in ↓out` telemetry, and a clickable composer **Context Window Meter** (with dark/light `.meter-track` styling) into `packages/web/src/pages/ChatPage.tsx`, `store.ts`, `api.ts`, and `index.css`.
 - **Verification**:
   - Full `npm run build` (`shared` + `server` + `web`) + live `GET /api/nodes/:id/quota` roundtrip verified (first fetch live via SSH, second fetch served from cache in <4ms).
+
+### 2026-12-19 | Antigravity (`agy`) | True Real-Time Streaming, dsh Bottom Status Bar, GPU-Queue Fix & Accurate `/compact` (v0.6.13)
+- **Changes**:
+  - Eliminated `python3` from POSIX `claude` prep, image transfer, and `/` command scanning (`agent-runner.ts`, `remote-commands.ts`), fixing `SSH exec timeout after 10000ms` on GPU-queued hosts; added `IS_SANDBOX=1` for `claude` running as `root`.
+  - Added Claude `--include-partial-messages` live `stream_event` parsing (`text_delta`, `thinking_delta`, `input_json_delta`, multi-turn output accumulation) with smooth `110ms` throttled SSE broadcasts and sliding-window instantaneous `tok/s`.
+  - Fixed `agy` resumed multi-turn usage & speed accounting (uses per-step `step_update` `DONE` usage & `duration_seconds` instead of cumulative `result` conversation totals/age).
+  - Fixed Codex context inflation & `/compact` reset: reads exact `last_token_usage`, `model_context_window`, and `turn_token_usage` from rollout JSONL atomically before `done: true`; handles Claude native `compact_boundary` (`post_tokens`, preserving `remoteSessionId`) and detaches `remoteSessionId` cleanly on non-native `/compact` (`codex`/`agy`/`penguin`) so follow-up turns seed strictly from `<compacted_context_summary>`.
+  - Moved live `tok/s`, cumulative session token totals (`↑in ↓out 总 total`), and clickable context window meter into a unified **dsh-style bottom status bar** right below the composer card (`ChatPage.tsx`), with smooth auto-scroll (`'auto'` while streaming) and guards against legacy corrupted cumulative rows.
+- **Verification**:
+  - Full `npm run build -w packages/server && npm run build -w packages/web` passed cleanly.
+  - End-to-end SSE verification passed across Claude (live ticks, `IS_SANDBOX=1`, native `/compact` `19k → 3.6k` keeping `remoteSessionId`), Codex (exact `8722 / 258400`, atomic `/compact` detach `8782 → ~66`, new-thread memory recall), and `agy` (live `text_delta` ticks + accurate resumed Turn 2 step speed/context), plus fast no-python `/` command discovery.
