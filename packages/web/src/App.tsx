@@ -167,11 +167,11 @@ export function App() {
           setRenamingId(c.id);
           setRenameDraft(c.title);
         }}
-        className={`group flex cursor-pointer items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 transition-all ${
+        className={`group flex cursor-pointer items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 transition-all duration-150 ${
           isUnread
             ? 'chat-unread-ring text-zinc-100'
             : active
-              ? 'bg-white/[0.085] text-zinc-100'
+              ? 'ovis-active-rail-pill bg-white/[0.085] pl-3 text-zinc-100'
               : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200'
         }`}
       >
@@ -215,7 +215,7 @@ export function App() {
         </div>
 
         {!isRenaming && (
-          <div className="flex shrink-0 items-center gap-0.5 opacity-60 group-hover:opacity-100">
+          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
             <button
               type="button"
               onClick={(e) => {
@@ -584,8 +584,27 @@ export function App() {
           </div>
         </div>
 
-        {/* Bottom Quick Connect Action */}
-        <div className="mt-3 border-t border-white/[0.06] pt-3">
+        {/* Bottom Fleet Summary & Quick Connect Action */}
+        <div className="mt-3 space-y-2 border-t border-white/[0.06] pt-3">
+          {nodes.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setTab('fleet')}
+              className="flex w-full items-center justify-between rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-200 cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    nodes.some((n) => n.status === 'online') ? 'bg-emerald-400' : 'bg-zinc-500'
+                  }`}
+                />
+                <span>节点在线</span>
+              </span>
+              <span className="font-mono-code tabular-nums text-zinc-400">
+                {nodes.filter((n) => n.status === 'online').length} / {nodes.length}
+              </span>
+            </button>
+          )}
           <Button variant="secondary" size="sm" className="w-full" onClick={() => setConnectOpen(true)}>
             <PlugZap className="h-3.5 w-3.5 text-sky-400" /> 连接新设备
           </Button>

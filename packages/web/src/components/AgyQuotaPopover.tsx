@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ChevronDown, Gauge, Loader2, RefreshCw } from 'lucide-react';
 import type { AgyQuotaBucket, AgyQuotaGroup } from '@agenthub/shared';
 import { useAppStore } from '../store';
+import { useEscapeKey } from './ui/primitives';
 
 function formatResetCountdown(iso?: string): string {
   if (!iso) return '';
@@ -76,6 +77,7 @@ export function AgyQuotaPopover({
   const { quotaCache, loadNodeQuota } = useAppStore();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  useEscapeKey(open, () => setOpen(false));
 
   const entry = nodeId ? quotaCache[nodeId] : undefined;
   const quota = entry?.quota || null;

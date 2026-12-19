@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  FileCode2,
   FileText,
   GitBranch,
   GitFork,
@@ -23,9 +24,9 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
-  Server,
   Shield,
   ShieldCheck,
+  Sigma,
   Slash,
   Sparkles,
   Square,
@@ -46,7 +47,8 @@ import { MarkdownView } from '../components/MarkdownView';
 import { ArtifactPreviewModal, type PreviewArtifact } from '../components/ArtifactPreviewModal';
 import { MentionCascadeMenu, type MentionSelection } from '../components/MentionCascadeMenu';
 import { SlashCommandMenu } from '../components/SlashCommandMenu';
-import { Button, Card, Modal, useEscapeKey } from '../components/ui/primitives';
+import { SheepLogo } from '../components/SheepLogo';
+import { Button, Modal, useEscapeKey } from '../components/ui/primitives';
 import { copyToClipboard } from '../lib/clipboard';
 
 const PASTE_CHIP_MIN_CHARS = 600;
@@ -639,12 +641,12 @@ function UserMessageBlock({
         )}
       </div>
 
-      {/* User Action Toolbar + Timestamp */}
+        {/* User Action Toolbar + Timestamp */}
       <div className="flex items-center gap-2">
         <span className="font-mono-code text-[10.5px] text-zinc-500 tabular-nums">
           {formatMsgTime(msg.createdAt)}
         </span>
-        <div className="flex items-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100">
+        <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
           <ActionIconBtn
             icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
             label={copied ? '已复制' : '复制'}
@@ -742,11 +744,13 @@ export function ChatPage({
   } | null>(null);
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [dragActive, setDragActive] = useState(false);
+  const [showScrollDown, setShowScrollDown] = useState(false);
   const dragDepthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const slashToggleBtnRef = useRef<HTMLButtonElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
+  const lastSnappedChatRef = useRef<string | null>(null);
   const dispatchingQueueRef = useRef(false);
 
   useEscapeKey(Boolean(lightboxImage), () => setLightboxImage(null));
@@ -791,13 +795,21 @@ export function ChatPage({
 
   useEffect(() => {
     stickToBottomRef.current = true;
+    lastSnappedChatRef.current = null;
+    setShowScrollDown(false);
     scrollEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
   }, [activeChatId]);
 
   useEffect(() => {
-    if (!stickToBottomRef.current) return;
+    if (!stickToBottomRef.current || messages.length === 0) return;
+    const isInitialForChat = activeChatId && lastSnappedChatRef.current !== activeChatId;
+    if (isInitialForChat) {
+      lastSnappedChatRef.current = activeChatId;
+      scrollEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+      return;
+    }
     scrollEndRef.current?.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth', block: 'end' });
-  }, [messages.length, messages[messages.length - 1]?.content?.length, chatApprovals.length, isStreaming]);
+  }, [activeChatId, messages.length, messages[messages.length - 1]?.content?.length, chatApprovals.length, isStreaming]);
 
   const handleSelectAgent = async (nodeId: string, agent: AgentType) => {
     const switchingNode = nodeId !== selectedNodeId;
@@ -1386,18 +1398,21 @@ export function ChatPage({
   const peerMention = peerNode ? `@${peerNode.id}/${peerNode.agents[0] || 'agy'}` : '@node/agy';
   const starterCards = [
     {
+      icon: Network,
       title: '跨设备联合巡检',
-      desc: `让当前 Agent 派发任务给 ${peerMention} 并汇总成 Markdown 对比表`,
+      desc: `让当前 Agent 派发任务给 ${peerMention} 并汇总对比表`,
       prompt: `请先检查当前服务器状态，再通过 SSH 分派给 ${peerMention} 检查它的内存与系统负载，最后输出一张 Markdown 对比表。`,
     },
     {
-      title: '交互式 SVG / HTML 预览',
-      desc: '直接输出纯 SVG 动画或 HTML 交互页面并在聊天中实时预览',
+      icon: FileCode2,
+      title: '交互式 SVG / HTML',
+      desc: '输出纯 SVG 动画或 HTML 并在对话中实时预览',
       prompt: '请用纯 SVG+CSS 动画写一段优雅的太阳系行星公转动画代码（直接用 ```svg 代码块输出），让我实时预览。',
     },
     {
-      title: '数学公式与推导',
-      desc: '支持完整 KaTeX 行内与块级公式渲染、表格与代码高亮',
+      icon: Sigma,
+      title: '公式推导与代码',
+      desc: '支持 KaTeX 行内/块级公式、表格与高亮',
       prompt: '请推导标准 Attention 公式 $$\\text{Attention}(Q,K,V)=\\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V$$ 中除以 $\\sqrt{d_k}$ 的方差原因，并给一段 Python 示例。',
     },
   ];
@@ -1552,7 +1567,7 @@ export function ChatPage({
       </AnimatePresence>
 
       {/* Top Control Strip */}
-      <div className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-6 py-2">
+      <div className="ovis-header relative z-20 flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-6 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <AgentPickerPopover
             nodes={nodes}
@@ -1596,7 +1611,7 @@ export function ChatPage({
                 ? '当前为审批确认模式：点击切换回自动执行'
                 : '当前为自动执行模式：点击开启网页端权限审批'
             }
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs transition-colors cursor-pointer outline-none ${
+            className={`inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 text-xs transition-colors cursor-pointer outline-none ${
               selectedPermissionMode === 'ask'
                 ? 'border-amber-400/40 bg-amber-400/12 text-amber-300'
                 : 'border-white/[0.08] bg-white/[0.025] text-zinc-400 hover:border-white/[0.16] hover:bg-white/[0.05] hover:text-zinc-100'
@@ -1623,7 +1638,7 @@ export function ChatPage({
                 onOpenHistory(selectedNodeId, selectedAgent);
               }}
               title="历史对话"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-1.5 text-xs text-zinc-300 transition-colors hover:border-white/[0.16] hover:bg-white/[0.05] hover:text-zinc-100 cursor-pointer outline-none"
+              className="inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 text-xs text-zinc-300 transition-colors hover:border-white/[0.16] hover:bg-white/[0.05] hover:text-zinc-100 cursor-pointer outline-none"
             >
               <History className="h-3.5 w-3.5 text-zinc-400" />
               <span>历史对话</span>
@@ -1637,7 +1652,7 @@ export function ChatPage({
                 e.currentTarget.blur();
                 setMeshDrawerOpen(!meshDrawerOpen);
               }}
-              className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors cursor-pointer outline-none ${
+              className={`inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-2 rounded-xl border px-3 text-xs transition-colors cursor-pointer outline-none ${
                 meshDrawerOpen
                   ? 'border-sky-400/35 bg-sky-400/12 text-sky-200'
                   : 'border-white/[0.08] bg-white/[0.025] text-zinc-300 hover:border-white/[0.16] hover:bg-white/[0.05]'
@@ -1668,46 +1683,81 @@ export function ChatPage({
         ref={scrollContainerRef}
         onScroll={(e) => {
           const el = e.currentTarget;
-          stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+          const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+          stickToBottomRef.current = dist < 120;
+          setShowScrollDown((prev) => {
+            const next = dist > 220;
+            return prev === next ? prev : next;
+          });
         }}
-        className="flex-1 overflow-y-auto px-6 py-8"
+        className="flex-1 overflow-y-auto px-6 pt-8 pb-10"
       >
         <div className="mx-auto max-w-[780px]">
           {messages.length === 0 ? (
             <motion.div
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.28 }}
-              className="pt-10 pb-8"
+              transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+              className="flex flex-col items-center pt-14 pb-8 text-center"
             >
-              <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 text-[11px] text-zinc-400">
-                <Server className="h-3 w-3 text-sky-400" />
-                <span>已连接 {nodes.filter((n) => n.status === 'online').length} 台 EasyTier 服务器</span>
+              <div className="ovis-welcome-crest mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border border-white/[0.1] bg-white/[0.04]">
+                <SheepLogo className="h-9 w-9 text-zinc-100" />
               </div>
-              <h1 className="mt-2 text-2xl font-semibold tracking-[-0.025em] text-zinc-100">
-                开始跨设备协作
+              <h1 className="text-[28px] font-semibold tracking-[-0.035em] text-zinc-100">
+                Ovis
               </h1>
+              {nodes.length > 0 && (
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
+                  {nodes.map((n) => (
+                    <span
+                      key={n.id}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-zinc-400"
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          n.status === 'online'
+                            ? 'bg-emerald-400'
+                            : n.status === 'degraded'
+                              ? 'bg-amber-400'
+                              : 'bg-zinc-500'
+                        }`}
+                      />
+                      <span className="max-w-[130px] truncate">{n.name}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
 
-              <div className="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                {starterCards.map((card, i) => (
-                  <motion.button
-                    key={card.title}
-                    type="button"
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.24, delay: i * 0.05 }}
-                    onClick={() => {
-                      setInput(card.prompt);
-                      textareaRef.current?.focus();
-                    }}
-                    className="group rounded-2xl border border-white/[0.07] bg-white/[0.025] p-4 text-left transition-all hover:-translate-y-0.5 hover:border-white/[0.16] hover:bg-white/[0.045] cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
-                  >
-                    <div className="text-[13px] font-medium text-zinc-100 group-hover:text-white">{card.title}</div>
-                    <p className="mt-1.5 text-[11.5px] leading-relaxed text-zinc-500 group-hover:text-zinc-400">
-                      {card.desc}
-                    </p>
-                  </motion.button>
-                ))}
+              <div className="mt-10 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-3">
+                {starterCards.map((card, i) => {
+                  const Icon = card.icon;
+                  return (
+                    <motion.button
+                      key={card.title}
+                      type="button"
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.24, delay: i * 0.05 }}
+                      onClick={() => {
+                        setInput(card.prompt);
+                        textareaRef.current?.focus();
+                      }}
+                      className="ovis-surface-card ovis-surface-card-interactive group flex flex-col gap-3 rounded-2xl p-4 text-left cursor-pointer"
+                    >
+                      <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.035] text-sky-400 transition-transform duration-150 group-hover:scale-105">
+                        <Icon className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <div className="text-[13px] font-semibold tracking-tight text-zinc-100">
+                          {card.title}
+                        </div>
+                        <p className="mt-1 text-[11.5px] leading-relaxed text-zinc-500">
+                          {card.desc}
+                        </p>
+                      </div>
+                    </motion.button>
+                  );
+                })}
               </div>
             </motion.div>
           ) : (
@@ -1774,7 +1824,28 @@ export function ChatPage({
       </div>
 
       {/* Bottom Floating Glass Composer */}
-      <div className="shrink-0 px-6 pb-3 pt-2">
+      <div className="relative shrink-0 px-6 pb-3.5 pt-2">
+        <div className="ovis-scroll-fade pointer-events-none absolute -top-14 left-0 right-0 h-14" aria-hidden="true" />
+        <AnimatePresence>
+          {showScrollDown && messages.length > 0 && (
+            <motion.button
+              type="button"
+              initial={{ opacity: 0, y: 6, scale: 0.92 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 6, scale: 0.92 }}
+              transition={{ duration: 0.14 }}
+              onClick={() => {
+                stickToBottomRef.current = true;
+                setShowScrollDown(false);
+                scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+              }}
+              title="回到底部"
+              className="ovis-surface-card absolute -top-12 left-1/2 z-30 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full text-zinc-300 transition-colors hover:text-zinc-100 cursor-pointer"
+            >
+              <ChevronDown className="h-4 w-4" />
+            </motion.button>
+          )}
+        </AnimatePresence>
         <div className="relative mx-auto max-w-[780px]">
           <AnimatePresence>
             {slashQuery !== null && nodes.length > 0 && (
@@ -1804,9 +1875,9 @@ export function ChatPage({
             )}
           </AnimatePresence>
 
-          <Card
-            className={`overflow-hidden border-white/[0.1] bg-[#121216]/90 p-3 shadow-[0_20px_60px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.06)] focus-within:border-white/[0.2] ${
-              dragActive ? 'border-sky-400/60 ring-1 ring-sky-400/35' : ''
+          <div
+            className={`ovis-composer overflow-hidden rounded-[22px] p-3.5 ${
+              dragActive ? 'border-sky-400/60 ring-2 ring-sky-400/25' : ''
             }`}
           >
             {chatQueue.length > 0 && activeChatId && (
@@ -2103,7 +2174,7 @@ export function ChatPage({
                 </button>
               )}
             </div>
-          </Card>
+          </div>
 
           {(telemetryStats.hasData || (contextStats && contextStats.used > 0)) && (
             <div className="font-mono-code mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1.5 text-[11px] text-zinc-500 tabular-nums">

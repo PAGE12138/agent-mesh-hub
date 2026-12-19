@@ -214,3 +214,14 @@ agent-mesh-hub/
 - **Verification**:
   - Full `npm run build` (`shared` + `server` + `web`) passed cleanly; automated light-mode selector audit returned `0` missing selectors.
   - Live-verified `GET`/`DELETE /mcp -> 405`, `PATCH /api/nodes/:id` Zod `400`, `agy` quota `200`, `GET /api/nodes/:id/raw` PNG `200`, streaming CSV upload + `nosniff`/`attachment` + SVG forced `attachment`, end-to-end Claude SFTP CSV read (`OVIS-SFTP-9421`, `102.8 tok/s`) + orphan cleanup (`true -> false`), Codex `env_http_headers` smoke (`status: 'done', error: null, 12182/258400`), `agy` smoke (`status: 'done', error: null, 66.4 tok/s`), and confirmed peer `code-server` `codex app-server` stayed untouched.
+
+### 2026-12-19 | Antigravity (`agy`) | Frontend Visual Elevation — Design Tokens, Welcome Stage, Bento Fleet & Light-Mode Audit (v0.6.16)
+- **Changes**:
+  - Added semantic dual-theme CSS tokens (`--ovis-canvas`, `--ovis-rail`, `--ovis-header`, `--ovis-composer-*`, `--ovis-card-*`, `--ovis-scroll-fade`, `--ovis-active-bar`, `::selection`) in `packages/web/src/index.css`, replacing Tailwind `!important` collisions on the floating composer and Bento cards with dedicated `.ovis-composer`, `.ovis-surface-card`, `.ovis-header`, `.ovis-scroll-fade`, `.ovis-active-rail-pill`, and `.meter-fill-normal` classes. Fixed light-mode paste-chip metadata contrast (`text-sky-300/80`) and accent icons (`violet`, `cyan`, `indigo`).
+  - Redesigned the empty welcome stage in `packages/web/src/pages/ChatPage.tsx` with a centered Ovis crest, live online device pill strip, and 3 sculpted Bento starter cards; added translucent sticky top bar with uniform `h-8` controls, taller `.ovis-scroll-fade` veil above the composer, floating scroll-to-bottom pill, and snap-on-open (`lastSnappedChatRef`) scroll behavior eliminating jarring 50k-px smooth-scroll jumps.
+  - Upgraded `packages/web/src/App.tsx` left rail with active Cobalt/Sky left accent pill bar, hover-only action buttons, and bottom live fleet online summary (`N / M`).
+  - Upgraded `packages/web/src/pages/FleetPage.tsx` with a 4-card Bento metrics summary strip (`在线设备`, `总可用内存`, `可用 Agent`, `低内存节点`), symmetrical 2×2 grid for 4 nodes, and high-contrast `.meter-fill-normal` memory gauges.
+  - Removed remaining popover explanatory hints and added `Escape` dismissal across `AgentPickerPopover.tsx`, `ModelPickerPopover.tsx`, `FolderPickerPopover.tsx`, and `AgyQuotaPopover.tsx`.
+- **Verification**:
+  - `npm run build -w packages/web` passed cleanly (`0` missing light-mode selectors, `0` modal `subtitle=` clutter).
+  - Visually verified rendered headless Chromium screenshots (`1440×900`) across Obsidian Dark & Studio Paper Light (active chat, empty welcome + Codex paste chip, 2×2 Fleet dashboard): `LIGHT_COMPOSER_BG: rgb(255, 255, 255)`, `DARK_COMPOSER_BG: rgba(18, 18, 22, 0.92)`, `PASTE_CHIP_VISIBLE: 1`, `BROWSER_ERRORS: []`.

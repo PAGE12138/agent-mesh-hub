@@ -4,7 +4,7 @@ import { ArrowUp, BookmarkPlus, Check, ChevronDown, Folder, Loader2 } from 'luci
 import type { AgentType, NodeRecord, RemoteDirEntry, WorkspaceRecord } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
-import { Button, Input } from './ui/primitives';
+import { Button, Input, useEscapeKey } from './ui/primitives';
 
 export function FolderPickerPopover({
   nodes,
@@ -32,6 +32,7 @@ export function FolderPickerPopover({
   const [entries, setEntries] = useState<RemoteDirEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  useEscapeKey(open, () => setOpen(false));
 
   const currentNode = nodes.find((n) => n.id === nodeId);
   const activeWs = workspaces.find((w) => w.id === workspaceId);
@@ -107,7 +108,7 @@ export function FolderPickerPopover({
             {/* Saved Workspaces across ALL servers */}
             {workspaces.length > 0 && (
               <div>
-                <div className="mb-1.5 text-[10.5px] font-medium text-zinc-500">切换已保存工作区（跨服务器）</div>
+                <div className="mb-1.5 text-[10.5px] font-medium text-zinc-500">已保存工作区</div>
                 <div className="max-h-28 space-y-1 overflow-y-auto">
                   {workspaces.map((ws) => {
                     const wsNode = nodes.find((n) => n.id === ws.nodeId);
@@ -145,7 +146,7 @@ export function FolderPickerPopover({
             {/* Live SSH Directory Browser on CURRENT Agent's Server */}
             <div className="space-y-2 border-t border-white/[0.07] pt-2.5">
               <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span>浏览当前服务器目录：{currentNode?.name || nodeId}</span>
+                <span>{currentNode?.name || nodeId}</span>
                 {loading && <Loader2 className="h-3 w-3 animate-spin" />}
               </div>
 

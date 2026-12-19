@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Check, ChevronDown, Loader2, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import type { AgentType } from '@agenthub/shared';
 import { useAppStore } from '../store';
-import { Button, Input } from './ui/primitives';
+import { Button, Input, useEscapeKey } from './ui/primitives';
 
 export function ModelPickerPopover({
   nodeId,
@@ -21,6 +21,7 @@ export function ModelPickerPopover({
   const [filterText, setFilterText] = useState('');
   const [customModel, setCustomModel] = useState('');
   const ref = useRef<HTMLDivElement | null>(null);
+  useEscapeKey(open, () => setOpen(false));
 
   const cacheKey = `${nodeId}:${agent}`;
   const entry = modelsCache[cacheKey];
@@ -135,7 +136,7 @@ export function ModelPickerPopover({
               {loading && models.length === 0 && (
                 <div className="flex items-center gap-2 px-2.5 py-3 text-xs text-zinc-500">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-                  <span>首次读取节点配置文件与模型列表...</span>
+                  <span>读取中...</span>
                 </div>
               )}
 

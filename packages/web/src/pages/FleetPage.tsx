@@ -4,7 +4,7 @@ import { Check, Cpu, MessageSquare, PlugZap, Radar, RefreshCw, ShieldAlert, Tras
 import type { AgentType, NodeRecord } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
-import { Badge, Button, Card, EmptyState } from '../components/ui/primitives';
+import { Badge, Button, EmptyState } from '../components/ui/primitives';
 
 const ALL_AGENTS: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
 
@@ -74,14 +74,45 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
     }
   };
 
+  const onlineCount = nodes.filter((n) => n.status === 'online').length;
+  const totalAvailMb = nodes.reduce((acc, n) => acc + (n.memAvailMb ?? 0), 0);
+  const totalAgentSlots = nodes.reduce((acc, n) => acc + Math.max(1, n.agents.length), 0);
+  const lowMemCount = nodes.filter((n) => n.lowMemoryMode).length;
+
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-6 py-6 overflow-y-auto h-full">
+    <div className="mx-auto h-full max-w-6xl space-y-6 overflow-y-auto px-6 py-7">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-xl font-semibold tracking-[-0.02em] text-zinc-100">设备管理</h1>
+        <div className="flex items-center gap-3">
+          <h1 className="text-xl font-semibold tracking-[-0.025em] text-zinc-100">设备管理</h1>
+          {nodes.length > 0 && (
+            <span className="font-mono-code inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-0.5 text-[11px] text-zinc-400 tabular-nums">
+              <span className={`h-1.5 w-1.5 rounded-full ${onlineCount > 0 ? 'bg-emerald-400' : 'bg-zinc-500'}`} />
+              {onlineCount}/{nodes.length}
+            </span>
+          )}
+        </div>
         <Button variant="primary" onClick={onOpenConnect}>
           <PlugZap className="h-3.5 w-3.5" /> 连接新设备
         </Button>
       </div>
+
+      {nodes.length > 0 && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {[
+            { label: '在线设备', value: `${onlineCount} / ${nodes.length}`, accent: onlineCount > 0 ? 'text-emerald-400' : 'text-zinc-400' },
+            { label: '总可用内存', value: formatMem(totalAvailMb), accent: 'text-zinc-100' },
+            { label: '可用 Agent', value: String(totalAgentSlots), accent: 'text-sky-400' },
+            { label: '低内存节点', value: String(lowMemCount), accent: lowMemCount > 0 ? 'text-amber-400' : 'text-zinc-400' },
+          ].map((stat) => (
+            <div key={stat.label} className="ovis-surface-card rounded-2xl px-4 py-3.5">
+              <div className="text-[11px] font-medium text-zinc-500">{stat.label}</div>
+              <div className={`font-mono-code mt-1.5 text-xl font-semibold tracking-tight tabular-nums ${stat.accent}`}>
+                {stat.value}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {nodes.length === 0 ? (
         <EmptyState
@@ -95,7 +126,11 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
           }
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div
+          className={`grid grid-cols-1 gap-4 md:grid-cols-2 ${
+            nodes.length === 4 ? 'xl:grid-cols-2' : 'xl:grid-cols-3'
+          }`}
+        >
           {nodes.map((node, idx) => {
             const usedPct =
               node.memTotalMb && node.memAvailMb != null
@@ -106,7 +141,7 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                 ? 'bg-red-400'
                 : usedPct > 78
                   ? 'bg-amber-400'
-                  : 'bg-zinc-200';
+                  : 'meter-fill-normal';
 
             const agents = (node.agents.length > 0 ? node.agents : ['agy']).filter(
               (a): a is AgentType => a === 'agy' || a === 'claude' || a === 'codex' || a === 'penguin',
@@ -119,7 +154,7 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.22, delay: idx * 0.04 }}
               >
-                <Card className="flex h-full flex-col justify-between gap-4 p-5 hover:border-white/[0.15]">
+                <div className="ovis-surface-card ovis-surface-card-interactive flex h-full flex-col justify-between gap-4 rounded-2xl p-5">
                   <div className="space-y-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
@@ -256,7 +291,7 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                       {confirmDeleteId === node.id ? '确认删除' : ''}
                     </Button>
                   </div>
-                </Card>
+                </div>
               </motion.div>
             );
           })}

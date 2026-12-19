@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, ChevronDown, Cpu, Server, Sparkles } from 'lucide-react';
+import { Check, ChevronDown, Server, Sparkles } from 'lucide-react';
 import type { AgentType, NodeRecord } from '@agenthub/shared';
+import { useEscapeKey } from './ui/primitives';
 
 const AGENT_LABELS: Record<string, string> = {
   agy: 'Antigravity (agy)',
@@ -25,6 +26,7 @@ export function AgentPickerPopover({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  useEscapeKey(open, () => setOpen(false));
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -41,7 +43,7 @@ export function AgentPickerPopover({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-2.5 rounded-xl border border-white/[0.09] bg-white/[0.035] px-3 py-1.5 text-left transition-all hover:border-white/[0.18] hover:bg-white/[0.06] cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+        className="inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-2 rounded-xl border border-white/[0.09] bg-white/[0.035] px-3 text-left transition-all hover:border-white/[0.18] hover:bg-white/[0.06] cursor-pointer"
       >
         <span
           className={`h-2 w-2 rounded-full ${
@@ -65,10 +67,6 @@ export function AgentPickerPopover({
             transition={{ duration: 0.14 }}
             className="absolute left-0 top-full z-40 mt-2 w-84 overflow-hidden rounded-2xl border border-white/[0.1] bg-[#121216]/95 p-2 shadow-[0_24px_70px_rgba(0,0,0,0.75)] backdrop-blur-2xl"
           >
-            <div className="px-2.5 py-1.5 text-[11px] font-medium text-zinc-500">
-              选择响应当前对话的服务器与 Agent
-            </div>
-
             {nodes.length === 0 ? (
               <div className="px-3 py-6 text-center text-xs text-zinc-500">尚未连接任何 EasyTier 设备</div>
             ) : (
@@ -119,11 +117,6 @@ export function AgentPickerPopover({
                 })}
               </div>
             )}
-
-            <div className="mt-1.5 flex items-center gap-1.5 border-t border-white/[0.06] px-2.5 pt-2 pb-1 text-[10.5px] text-zinc-500">
-              <Cpu className="h-3 w-3" />
-              <span>对话中输入 @ 可让当前 Agent 通过 SSH 分派给其他设备</span>
-            </div>
           </motion.div>
         )}
       </AnimatePresence>

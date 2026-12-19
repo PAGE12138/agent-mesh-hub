@@ -206,8 +206,8 @@ function RichCodeBlock({
   };
 
   return (
-    <div className="my-3.5 overflow-hidden rounded-xl border border-white/[0.09] bg-[#0b0b0f] shadow-[0_6px_24px_rgba(0,0,0,0.28)]">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-white/[0.025] px-3.5 py-1.5">
+    <div className="my-4 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#0b0b0f] shadow-[0_10px_28px_-12px_rgba(0,0,0,0.42)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-white/[0.025] px-4 py-2">
         <div className="flex items-center gap-2">
           <span className="font-mono-code text-[11px] font-medium text-zinc-400">
             {language || previewKind || 'text'}
@@ -463,7 +463,7 @@ export const MarkdownView = memo(function MarkdownView({
           },
           table({ children }) {
             return (
-              <div className="my-3.5 overflow-x-auto rounded-xl border border-white/[0.08] bg-white/[0.015]">
+              <div className="my-4 overflow-x-auto rounded-2xl border border-white/[0.08] bg-white/[0.015]">
                 <table>{children}</table>
               </div>
             );
