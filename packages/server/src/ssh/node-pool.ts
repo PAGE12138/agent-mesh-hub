@@ -1,4 +1,4 @@
-import { Client, type ClientChannel, type ConnectConfig } from 'ssh2';
+import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -264,6 +264,45 @@ export class SshNodeConnection {
         if (opts.stdin !== undefined) {
           stream.end(opts.stdin);
         }
+      });
+    });
+  }
+
+  /**
+   * Open an SFTP session on the dedicated stream pool so large file downloads
+   * (e.g. multi-hundred-MB archives) and inline images never block control execQueue probes.
+   */
+  public async openSftp(): Promise<{ sftp: SFTPWrapper; release: () => void }> {
+    let slot = this.streamClients.find((p) => p.activeChannels < 5);
+    if (!slot) {
+      const client = await this.connectNewClient();
+      slot = { client, activeChannels: 0 };
+      this.streamClients.push(slot);
+      const remove = () => {
+        this.streamClients = this.streamClients.filter((p) => p.client !== client);
+      };
+      client.on('close', remove);
+      client.on('error', remove);
+    }
+    slot.activeChannels++;
+    const targetSlot = slot;
+    let released = false;
+
+    return new Promise((resolve, reject) => {
+      targetSlot.client.sftp((err, sftp) => {
+        if (err) {
+          targetSlot.activeChannels = Math.max(0, targetSlot.activeChannels - 1);
+          return reject(err);
+        }
+        const release = () => {
+          if (released) return;
+          released = true;
+          targetSlot.activeChannels = Math.max(0, targetSlot.activeChannels - 1);
+          try {
+            sftp.end();
+          } catch {}
+        };
+        resolve({ sftp, release });
       });
     });
   }

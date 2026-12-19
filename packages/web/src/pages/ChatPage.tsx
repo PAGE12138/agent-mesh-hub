@@ -319,6 +319,7 @@ function AssistantMessageBlock({
   onAbort,
   onRetryStalled,
   onOpenArtifact,
+  onPreviewImage,
 }: {
   msg: ChatMessageRecord;
   nodes: NodeRecord[];
@@ -332,6 +333,7 @@ function AssistantMessageBlock({
   onAbort?: () => void;
   onRetryStalled?: () => void;
   onOpenArtifact: (artifact: PreviewArtifact) => void;
+  onPreviewImage?: (att: ChatAttachment) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const node = nodes.find((n) => n.id === msg.nodeId);
@@ -404,7 +406,12 @@ function AssistantMessageBlock({
 
       <div className="ml-8">
         {msg.content ? (
-          <MarkdownView content={msg.content} nodeId={msg.nodeId} onOpenArtifact={onOpenArtifact} />
+          <MarkdownView
+            content={msg.content}
+            nodeId={msg.nodeId}
+            onOpenArtifact={onOpenArtifact}
+            onPreviewImage={onPreviewImage}
+          />
         ) : msg.status === 'streaming' ? (
           <div className="flex items-center gap-2 py-1 text-xs text-zinc-500">
             <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 animate-pulse" />
@@ -1560,6 +1567,7 @@ export function ChatPage({
                       })();
                     }}
                     onOpenArtifact={(art) => setPreviewArtifact(art)}
+                    onPreviewImage={(att) => setLightboxImage(att)}
                   />
                 ),
               )}

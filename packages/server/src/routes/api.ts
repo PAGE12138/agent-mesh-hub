@@ -545,6 +545,176 @@ Write-Output ('AGENTHUB_JSON:' + (@{ content = $raw } | ConvertTo-Json -Compress
     }
   });
 
+  // ---------- Remote Binary File & Image Streaming via SFTP (supports large downloads & Range) ----------
+  const RAW_MIME_MAP: Record<string, string> = {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    gif: 'image/gif',
+    webp: 'image/webp',
+    bmp: 'image/bmp',
+    ico: 'image/x-icon',
+    svg: 'image/svg+xml',
+    pdf: 'application/pdf',
+    zip: 'application/zip',
+    tar: 'application/x-tar',
+    gz: 'application/gzip',
+    tgz: 'application/gzip',
+    '7z': 'application/x-7z-compressed',
+    rar: 'application/vnd.rar',
+    json: 'application/json; charset=utf-8',
+    csv: 'text/csv; charset=utf-8',
+    txt: 'text/plain; charset=utf-8',
+    log: 'text/plain; charset=utf-8',
+    md: 'text/markdown; charset=utf-8',
+    html: 'text/html; charset=utf-8',
+    htm: 'text/html; charset=utf-8',
+    xml: 'application/xml; charset=utf-8',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    xls: 'application/vnd.ms-excel',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    doc: 'application/msword',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    mp4: 'video/mp4',
+    webm: 'video/webm',
+    mp3: 'audio/mpeg',
+    wav: 'audio/wav',
+  };
+
+  function normalizeRemoteRawPath(rawInput: string, winNode: boolean): string {
+    let p = rawInput.trim();
+    if (/^sandbox:/i.test(p)) p = p.slice('sandbox:'.length);
+    else if (/^file:\/\//i.test(p)) {
+      p = p.slice('file://'.length);
+      try {
+        p = decodeURIComponent(p);
+      } catch {}
+    }
+    if (winNode) {
+      p = p.replace(/\\/g, '/');
+      if (/^[a-zA-Z]:\//.test(p)) p = `/${p}`;
+    } else if (/^\/[a-zA-Z]:\//.test(p)) {
+      p = p.slice(1);
+    }
+    return p;
+  }
+
+  app.get('/api/nodes/:id/raw', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const q = request.query as { path?: string; download?: string };
+    const node = store.getNode(id);
+    if (!node) return reply.code(404).send({ error: 'Node not found' });
+    const rawPath = String(q.path || '').trim();
+    if (!rawPath) return reply.code(400).send({ error: 'path is required' });
+
+    const sftpPath = normalizeRemoteRawPath(rawPath, isWindowsNode(node));
+    if (!sftpPath || sftpPath.includes('\0')) {
+      return reply.code(400).send({ error: 'Invalid path' });
+    }
+    const forceDownload = q.download === '1' || q.download === 'true';
+
+    let session: Awaited<ReturnType<ReturnType<SshPoolManager['get']>['openSftp']>> | null = null;
+    try {
+      session = await pools.get(node).openSftp();
+      const { sftp, release } = session;
+
+      const stats = await new Promise<{ size: number; isDirectory: () => boolean }>((resolve, reject) => {
+        sftp.stat(sftpPath, (err, st) => {
+          if (err) reject(err);
+          else resolve(st);
+        });
+      });
+
+      if (stats.isDirectory()) {
+        release();
+        return reply.code(400).send({ error: 'Path is a directory' });
+      }
+
+      const fileName = sftpPath.split('/').filter(Boolean).pop() || 'download';
+      const ext = path.extname(fileName).slice(1).toLowerCase();
+      const mime = RAW_MIME_MAP[ext] || 'application/octet-stream';
+      const totalSize = Number(stats.size || 0);
+      const asciiName = fileName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+      const utf8Name = encodeURIComponent(fileName).replace(/['()]/g, escape).replace(/\*/g, '%2A');
+
+      const headers: Record<string, string | number> = {
+        'Content-Type': forceDownload ? (RAW_MIME_MAP[ext] || 'application/octet-stream') : mime,
+        'X-Content-Type-Options': 'nosniff',
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'private, max-age=60',
+      };
+      if (forceDownload) {
+        headers['Content-Disposition'] = `attachment; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`;
+      } else {
+        headers['Content-Disposition'] = `inline; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`;
+        if (ext === 'svg') {
+          headers['Content-Security-Policy'] = "default-src 'none'; img-src data:; style-src 'unsafe-inline'";
+        } else if (ext === 'html' || ext === 'htm') {
+          headers['Content-Security-Policy'] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+        }
+      }
+
+      let start = 0;
+      let end = Math.max(0, totalSize - 1);
+      let statusCode = 200;
+      const rangeHeader = request.headers.range;
+      if (rangeHeader && totalSize > 0) {
+        const m = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+        if (m) {
+          if (m[1] === '' && m[2] !== '') {
+            const suffix = Number(m[2]);
+            start = Math.max(0, totalSize - suffix);
+          } else {
+            start = m[1] ? Number(m[1]) : 0;
+            end = m[2] ? Math.min(totalSize - 1, Number(m[2])) : totalSize - 1;
+          }
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= totalSize) {
+            release();
+            reply.raw.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+            reply.raw.end();
+            return;
+          }
+          statusCode = 206;
+          headers['Content-Range'] = `bytes ${start}-${end}/${totalSize}`;
+        }
+      }
+      headers['Content-Length'] = totalSize === 0 ? 0 : end - start + 1;
+
+      reply.hijack();
+      reply.raw.writeHead(statusCode, headers);
+
+      if (totalSize === 0) {
+        reply.raw.end();
+        release();
+        return;
+      }
+
+      const rs = sftp.createReadStream(sftpPath, { start, end });
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        try {
+          rs.destroy();
+        } catch {}
+        release();
+      };
+      rs.on('error', () => {
+        cleanup();
+        if (!reply.raw.writableEnded) reply.raw.end();
+      });
+      rs.on('end', cleanup);
+      reply.raw.on('close', cleanup);
+      rs.pipe(reply.raw);
+    } catch (err) {
+      session?.release();
+      if (!reply.raw.headersSent) {
+        return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
+      }
+      if (!reply.raw.writableEnded) reply.raw.end();
+    }
+  });
+
   // ---------- Remote Directory Browser (Any EasyTier Server) ----------
   app.get('/api/nodes/:id/ls', async (request, reply) => {
     const { id } = request.params as { id: string };

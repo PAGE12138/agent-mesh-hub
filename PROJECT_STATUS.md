@@ -195,3 +195,12 @@ agent-mesh-hub/
 - **Verification**:
   - Full `npm run build -w packages/server && npm run build -w packages/web` passed cleanly.
   - End-to-end SSE verification passed across Claude (live ticks, `IS_SANDBOX=1`, native `/compact` `19k → 3.6k` keeping `remoteSessionId`), Codex (exact `8722 / 258400`, atomic `/compact` detach `8782 → ~66`, new-thread memory recall), and `agy` (live `text_delta` ticks + accurate resumed Turn 2 step speed/context), plus fast no-python `/` command discovery.
+
+### 2026-12-19 | Antigravity (`agy`) | SFTP Inline Image Rendering & Large-File Download Streaming (v0.6.14)
+- **Changes**:
+  - Added `openSftp()` on the dedicated SSH stream pool in `packages/server/src/ssh/node-pool.ts` so binary image reads and large archive downloads never block control-queue probes.
+  - Added `GET /api/nodes/:id/raw?path=...&download=1` in `packages/server/src/routes/api.ts` supporting `sandbox:`, `file://`, POSIX, and Windows drive paths, UTF-8 `Content-Disposition`, `Range` / `206 Partial Content`, `X-Content-Type-Options: nosniff`, and restrictive CSP for inline SVG/HTML.
+  - Updated `packages/web/src/components/MarkdownView.tsx` and `packages/web/src/pages/ChatPage.tsx` with `safeUrlTransform`, inline responsive remote image rendering with click-to-zoom lightbox & hover download button, downloadable remote file chips, `target="_blank" rel="noopener noreferrer"` external links, and tightened `remotePreviewPaths` regex (excluding `http(s)://` URL fragments).
+- **Verification**:
+  - Full `npm run build -w packages/server && npm run build -w packages/web` passed cleanly.
+  - Live-verified `200 OK` inline PNG (`214,959` bytes) and `206 Partial Content` streaming range reads on a 563 MB zip (`sandbox:/` and absolute POSIX paths).
