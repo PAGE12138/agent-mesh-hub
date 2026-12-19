@@ -45,6 +45,15 @@ export interface ChatAttachment {
   mimeType: string;
   size: number;
   url: string;
+  kind?: 'image' | 'file';
+}
+
+export interface PastedTextBlock {
+  id: string;
+  text: string;
+  lines: number;
+  chars: number;
+  createdAt: number;
 }
 
 export interface ChatStep {

@@ -6,6 +6,7 @@ import type { AgentType } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { fastRemoteExec, fastRemoteReadFile, fastRemoteWriteFile } from '../ssh/agent-comms.js';
+import { isWindowsNode } from '../ssh/windows-ps.js';
 import { runHeadlessAgent } from '../chat/agent-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
 import { approvalRegistry } from '../chat/approval-registry.js';
@@ -26,6 +27,22 @@ function inferRiskLevel(toolName: string, detail: string): 'low' | 'medium' | 'h
 }
 
 export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, pools: SshPoolManager) {
+  // MCP Streamable HTTP stateless spec: GET / DELETE return 405 Method Not Allowed (not 404)
+  app.get('/mcp', async (_request, reply) =>
+    reply.code(405).header('Allow', 'POST').send({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Method not allowed on stateless MCP server.' },
+      id: null,
+    }),
+  );
+  app.delete('/mcp', async (_request, reply) =>
+    reply.code(405).header('Allow', 'POST').send({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Session termination not supported on stateless MCP server.' },
+      id: null,
+    }),
+  );
+
   app.post('/mcp', async (request, reply) => {
     const auth = request.headers.authorization || '';
     const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
@@ -43,7 +60,10 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
       riskLevel?: 'low' | 'medium' | 'high',
     ) => {
       const conv = store.getConversation(ctx.conversationId);
-      if (!conv || conv.permissionMode !== 'ask') {
+      if (!conv) {
+        return { approved: false, note: '会话已不存在，已拒绝操作' };
+      }
+      if (conv.permissionMode !== 'ask') {
         return { approved: true };
       }
       const outcome = await approvalRegistry.request({
@@ -56,6 +76,9 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
         detail,
         riskLevel: riskLevel || inferRiskLevel(toolName, detail),
       });
+      if (!store.resolveRunToken(token)) {
+        return { approved: false, note: '当前任务已停止或结束' };
+      }
       if (outcome.allowAlways) {
         const updated = store.updateConversation(ctx.conversationId, { permissionMode: 'auto' });
         if (updated) hubEvents.broadcast('conversation.updated', updated);
@@ -201,6 +224,7 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
 
         const subCtrl = new AbortController();
         runRegistry.registerDelegation(delegation.id, ctx.conversationId, subCtrl);
+        const parentConv = store.getConversation(ctx.conversationId);
         let result;
         try {
           result = await runHeadlessAgent({
@@ -214,15 +238,15 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
             mentions: [],
             conversationId: ctx.conversationId,
             messageId: ctx.messageId,
+            permissionMode: parentConv?.permissionMode || 'auto',
             depth: ctx.depth + 1,
             signal: subCtrl.signal,
             callbacks: {
-              onUpdate: ({ content, steps, done, durationMs }) => {
+              onUpdate: ({ content, steps }) => {
                 if (subCtrl.signal.aborted) return;
                 const live = store.updateDelegation(delegation.id, {
                   resultText: content,
                   steps,
-                  ...(done ? { status: 'done', finishedAt: Date.now(), durationMs } : {}),
                 });
                 if (live) hubEvents.broadcast('delegation.updated', live);
               },
@@ -304,7 +328,7 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
         const t0 = Date.now();
 
         try {
-          const res = await fastRemoteExec(pools.get(node), command, cwd, timeout_sec * 1000);
+          const res = await fastRemoteExec(pools.get(node), command, cwd, timeout_sec * 1000, isWindowsNode(node));
           const out = `exitCode=${res.code}\n${res.stdout.slice(0, 30_000)}${res.stderr ? `\nSTDERR:\n${res.stderr.slice(0, 8000)}` : ''}`;
           const done = store.updateDelegation(delegation.id, {
             status: res.code === 0 ? 'done' : 'error',
@@ -335,8 +359,19 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
       async ({ target_node_id, remote_path }) => {
         const node = store.getNode(target_node_id);
         if (!node) return { content: [{ type: 'text', text: `Node "${target_node_id}" not found.` }] };
+        const approval = await requireApprovalIfAsk(
+          'remote_file_read',
+          `从 ${node.name} 读取文件`,
+          `路径: ${remote_path}`,
+          'low',
+        );
+        if (!approval.approved) {
+          return {
+            content: [{ type: 'text', text: `Denied by user in Web UI: ${approval.note || '用户拒绝读取该远端文件'}` }],
+          };
+        }
         try {
-          const text = await fastRemoteReadFile(pools.get(node), remote_path);
+          const text = await fastRemoteReadFile(pools.get(node), remote_path, 120_000, isWindowsNode(node));
           return { content: [{ type: 'text', text }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Read failed: ${(err as Error).message}` }] };
@@ -364,21 +399,48 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
           };
         }
         try {
-          await fastRemoteWriteFile(pools.get(node), remote_path, content);
-          return { content: [{ type: 'text', text: `Wrote ${content.length} bytes to ${node.id}:${remote_path}` }] };
+          await fastRemoteWriteFile(pools.get(node), remote_path, content, isWindowsNode(node));
+          return {
+            content: [{ type: 'text', text: `Wrote ${Buffer.byteLength(content, 'utf8')} bytes to ${node.id}:${remote_path}` }],
+          };
         } catch (err) {
           return { content: [{ type: 'text', text: `Write failed: ${(err as Error).message}` }] };
         }
       },
     );
 
-    reply.hijack();
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    await mcp.connect(transport);
-    await transport.handleRequest(request.raw, reply.raw, request.body);
-    reply.raw.on('close', () => {
-      void transport.close();
-      void mcp.close();
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
     });
+    let closed = false;
+    const closeMcp = () => {
+      if (closed) return;
+      closed = true;
+      void transport.close().catch(() => {});
+      void mcp.close().catch(() => {});
+    };
+
+    reply.hijack();
+    reply.raw.once('close', closeMcp);
+    try {
+      await mcp.connect(transport);
+      await transport.handleRequest(request.raw, reply.raw, request.body);
+    } catch (err) {
+      app.log.error({ err }, 'MCP handleRequest failed');
+      if (!reply.raw.headersSent) {
+        reply.raw.writeHead(500, { 'Content-Type': 'application/json' });
+        reply.raw.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            error: { code: -32603, message: err instanceof Error ? err.message : 'Internal MCP error' },
+            id: null,
+          }),
+        );
+      } else if (!reply.raw.writableEnded) {
+        reply.raw.end();
+      }
+      closeMcp();
+    }
   });
 }

@@ -10,6 +10,7 @@ import type {
   MentionRef,
   ModelOption,
   NodeRecord,
+  PastedTextBlock,
   PermissionMode,
   SlashCommandOption,
   WorkspaceRecord,
@@ -20,6 +21,7 @@ export interface QueuedMessage {
   id: string;
   content: string;
   attachments: ChatAttachment[];
+  pastedBlocks?: PastedTextBlock[];
   mentions: MentionRef[];
   nodeId: string;
   agent: AgentType;
@@ -35,18 +37,62 @@ export interface CachedModelsEntry {
   models: ModelOption[];
   live: boolean;
   loading: boolean;
+  errorAt?: number;
 }
 
 export interface CachedCommandsEntry {
   commands: SlashCommandOption[];
   loading: boolean;
+  errorAt?: number;
 }
 
 export interface CachedQuotaEntry {
   quota: AgyQuotaReport | null;
   loading: boolean;
   error?: string | null;
+  errorAt?: number;
 }
+
+const ERROR_COOLDOWN_MS = 30_000;
+const QUEUE_STORAGE_KEY = 'ovis_queued_by_chat';
+const QUEUE_PAUSED_STORAGE_KEY = 'ovis_queue_paused_by_chat';
+
+function readInitialQueuedByChat(): Record<string, QueuedMessage[]> {
+  try {
+    const raw = localStorage.getItem(QUEUE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, QueuedMessage[]>;
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {};
+}
+
+function saveQueuedByChat(map: Record<string, QueuedMessage[]>) {
+  try {
+    localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function readInitialQueuePaused(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(QUEUE_PAUSED_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, boolean>;
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {};
+}
+
+function saveQueuePaused(map: Record<string, boolean>) {
+  try {
+    localStorage.setItem(QUEUE_PAUSED_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+let activeChatReqSeq = 0;
+let refreshAllReqSeq = 0;
 
 function readInitialTheme(): ThemeMode {
   try {
@@ -95,8 +141,10 @@ interface AppState {
   activeChatId: string | null;
   messagesByChat: Record<string, ChatMessageRecord[]>;
   queuedByChat: Record<string, QueuedMessage[]>;
+  queuePausedByChat: Record<string, boolean>;
   runningChatIds: Record<string, boolean>;
   unreadChatIds: Record<string, boolean>;
+  sseConnected: boolean;
   delegations: DelegationRecord[];
   approvals: ApprovalRecord[];
   selectedDelegationId: string | null;
@@ -110,6 +158,7 @@ interface AppState {
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   toggleSidebar: () => void;
+  setSseConnected: (connected: boolean) => void;
   setMeshDrawerOpen: (open: boolean) => void;
   openDelegationDrawer: (id?: string) => void;
   loadNodeModels: (nodeId: string, agent: AgentType, forceRefresh?: boolean) => Promise<void>;
@@ -139,6 +188,7 @@ interface AppState {
   enqueueMessage: (chatId: string, item: QueuedMessage) => void;
   shiftQueuedMessage: (chatId: string) => QueuedMessage | null;
   removeQueuedMessage: (chatId: string, itemId: string) => void;
+  setQueuePaused: (chatId: string, paused: boolean) => void;
   upsertDelegationLocal: (d: DelegationRecord) => void;
   upsertApprovalLocal: (a: ApprovalRecord) => void;
 }
@@ -152,9 +202,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   conversations: [],
   activeChatId: null,
   messagesByChat: {},
-  queuedByChat: {},
+  queuedByChat: readInitialQueuedByChat(),
+  queuePausedByChat: readInitialQueuePaused(),
   runningChatIds: {},
   unreadChatIds: readInitialUnreadChats(),
+  sseConnected: true,
   delegations: [],
   approvals: [],
   selectedDelegationId: null,
@@ -174,6 +226,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       return { tab };
     }),
+
+  setSseConnected: (sseConnected) => set({ sseConnected }),
 
   setMeshDrawerOpen: (meshDrawerOpen) => set({ meshDrawerOpen }),
 
@@ -210,8 +264,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!nodeId) return;
     const key = `${nodeId}:${agent}`;
     const existing = get().modelsCache[key];
-    if (!forceRefresh && existing && (existing.loading || existing.models.length > 0)) {
-      return;
+    if (!forceRefresh && existing) {
+      if (existing.loading || existing.models.length > 0) return;
+      if (existing.errorAt && Date.now() - existing.errorAt < ERROR_COOLDOWN_MS) return;
     }
     set((s) => ({
       modelsCache: {
@@ -239,6 +294,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             models: existing?.models || [],
             live: existing?.live || false,
             loading: false,
+            errorAt: Date.now(),
           },
         },
       }));
@@ -249,8 +305,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!nodeId) return;
     const key = `${nodeId}:${agent}:${cwd || '~'}`;
     const existing = get().commandsCache[key];
-    if (!forceRefresh && existing && (existing.loading || existing.commands.length > 0)) {
-      return;
+    if (!forceRefresh && existing) {
+      if (existing.loading || existing.commands.length > 0) return;
+      if (existing.errorAt && Date.now() - existing.errorAt < ERROR_COOLDOWN_MS) return;
     }
     set((s) => ({
       commandsCache: {
@@ -270,7 +327,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({
         commandsCache: {
           ...s.commandsCache,
-          [key]: { commands: existing?.commands || [], loading: false },
+          [key]: { commands: existing?.commands || [], loading: false, errorAt: Date.now() },
         },
       }));
     }
@@ -279,8 +336,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   loadNodeQuota: async (nodeId, forceRefresh = false) => {
     if (!nodeId) return;
     const existing = get().quotaCache[nodeId];
-    if (!forceRefresh && existing && (existing.loading || existing.quota)) {
-      return;
+    if (!forceRefresh && existing) {
+      if (existing.loading || existing.quota) return;
+      if (existing.errorAt && Date.now() - existing.errorAt < ERROR_COOLDOWN_MS) return;
     }
     set((s) => ({
       quotaCache: {
@@ -304,6 +362,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             quota: existing?.quota || null,
             loading: false,
             error: err instanceof Error ? err.message : String(err),
+            errorAt: Date.now(),
           },
         },
       }));
@@ -311,6 +370,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setActiveChatId: async (id) => {
+    const seq = ++activeChatReqSeq;
     set((s) => {
       if (id && s.unreadChatIds[id]) {
         const nextUnread = { ...s.unreadChatIds };
@@ -323,6 +383,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!id) return;
     try {
       const { conversation, messages } = await api.getChatMessages(id);
+      if (seq !== activeChatReqSeq && get().activeChatId !== id) return;
       const isRunning = messages.some((m) => m.status === 'streaming');
       set((s) => ({
         conversations: s.conversations.map((c) => (c.id === conversation.id ? conversation : c)),
@@ -342,6 +403,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshAll: async () => {
+    const seq = ++refreshAllReqSeq;
     const [{ nodes }, { workspaces }, { conversations, runningChatIds: runningList }, { delegations }, { approvals }] =
       await Promise.all([
         api.listNodes(),
@@ -350,6 +412,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         api.listDelegations(),
         api.listApprovals(),
       ]);
+    if (seq !== refreshAllReqSeq) return;
     let activeId = get().activeChatId;
     if (!activeId || !conversations.some((c) => c.id === activeId)) {
       activeId = conversations[0]?.id || null;
@@ -373,6 +436,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     if (activeId) {
       const { messages } = await api.getChatMessages(activeId);
+      if (seq !== refreshAllReqSeq) return;
       set((s) => ({
         messagesByChat: { ...s.messagesByChat, [activeId!]: messages },
         runningChatIds: { ...s.runningChatIds, [activeId!]: messages.some((m) => m.status === 'streaming') },
@@ -422,7 +486,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     }),
 
   removeNodeLocal: (id) =>
-    set((s) => ({ nodes: s.nodes.filter((n) => n.id !== id) })),
+    set((s) => {
+      const nextModels = { ...s.modelsCache };
+      for (const k of Object.keys(nextModels)) {
+        if (k.startsWith(`${id}:`)) delete nextModels[k];
+      }
+      const nextCmds = { ...s.commandsCache };
+      for (const k of Object.keys(nextCmds)) {
+        if (k.startsWith(`${id}:`)) delete nextCmds[k];
+      }
+      const nextQuota = { ...s.quotaCache };
+      delete nextQuota[id];
+      return {
+        nodes: s.nodes.filter((n) => n.id !== id),
+        modelsCache: nextModels,
+        commandsCache: nextCmds,
+        quotaCache: nextQuota,
+      };
+    }),
 
   upsertWorkspaceLocal: (ws) =>
     set((s) => {
@@ -448,11 +529,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { conversations: next };
     }),
 
-  removeConversationLocal: (id) =>
+  removeConversationLocal: (id) => {
+    const prevActive = get().activeChatId;
+    const nextActive =
+      prevActive === id ? get().conversations.filter((c) => c.id !== id)[0]?.id || null : prevActive;
     set((s) => {
       const next = s.conversations.filter((c) => c.id !== id);
-      const nextActive = s.activeChatId === id ? next[0]?.id || null : s.activeChatId;
-      const { [id]: _, ...restMsgs } = s.messagesByChat;
+      const { [id]: _m, ...restMsgs } = s.messagesByChat;
+      const { [id]: _q, ...restQueued } = s.queuedByChat;
+      const { [id]: _p, ...restPaused } = s.queuePausedByChat;
+      saveQueuedByChat(restQueued);
+      saveQueuePaused(restPaused);
       const nextRunning = { ...s.runningChatIds };
       delete nextRunning[id];
       const nextUnread = { ...s.unreadChatIds };
@@ -464,10 +551,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         conversations: next,
         activeChatId: nextActive,
         messagesByChat: restMsgs,
+        queuedByChat: restQueued,
+        queuePausedByChat: restPaused,
         runningChatIds: nextRunning,
         unreadChatIds: nextUnread,
       };
-    }),
+    });
+    if (prevActive === id && nextActive) {
+      void get().setActiveChatId(nextActive);
+    }
+  },
 
   setMessagesLocal: (chatId, messages) =>
     set((s) => ({
@@ -480,6 +573,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       const list = s.messagesByChat[msg.conversationId] || [];
       const idx = list.findIndex((m) => m.id === msg.id);
       const nextList = idx === -1 ? [...list, msg] : list.map((m, i) => (i === idx ? msg : m));
+      if (idx === -1) {
+        nextList.sort((a, b) => (a.createdAt !== b.createdAt ? a.createdAt - b.createdAt : a.id.localeCompare(b.id)));
+      }
 
       const wasRunning = Boolean(s.runningChatIds[msg.conversationId]);
       const nextRunning = { ...s.runningChatIds };
@@ -516,30 +612,46 @@ export const useAppStore = create<AppState>((set, get) => ({
     }),
 
   enqueueMessage: (chatId, item) =>
-    set((s) => ({
-      queuedByChat: {
+    set((s) => {
+      const next = {
         ...s.queuedByChat,
         [chatId]: [...(s.queuedByChat[chatId] || []), item],
-      },
-    })),
+      };
+      saveQueuedByChat(next);
+      return { queuedByChat: next };
+    }),
 
   shiftQueuedMessage: (chatId) => {
     const cur = get().queuedByChat[chatId] || [];
     if (cur.length === 0) return null;
     const [head, ...rest] = cur;
-    set((s) => ({
-      queuedByChat: { ...s.queuedByChat, [chatId]: rest },
-    }));
+    set((s) => {
+      const next = { ...s.queuedByChat, [chatId]: rest };
+      if (rest.length === 0) delete next[chatId];
+      saveQueuedByChat(next);
+      return { queuedByChat: next };
+    });
     return head;
   },
 
   removeQueuedMessage: (chatId, itemId) =>
-    set((s) => ({
-      queuedByChat: {
-        ...s.queuedByChat,
-        [chatId]: (s.queuedByChat[chatId] || []).filter((x) => x.id !== itemId),
-      },
-    })),
+    set((s) => {
+      const rest = (s.queuedByChat[chatId] || []).filter((x) => x.id !== itemId);
+      const next = { ...s.queuedByChat };
+      if (rest.length === 0) delete next[chatId];
+      else next[chatId] = rest;
+      saveQueuedByChat(next);
+      return { queuedByChat: next };
+    }),
+
+  setQueuePaused: (chatId, paused) =>
+    set((s) => {
+      const next = { ...s.queuePausedByChat };
+      if (paused) next[chatId] = true;
+      else delete next[chatId];
+      saveQueuePaused(next);
+      return { queuePausedByChat: next };
+    }),
 
   upsertDelegationLocal: (d) =>
     set((s) => {

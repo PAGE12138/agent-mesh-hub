@@ -1,7 +1,10 @@
 import type { FastifyInstance } from 'fastify';
+import type { ServerResponse } from 'node:http';
+import type { Readable } from 'node:stream';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
 import type { AgentType, AgyQuotaGroup, AgyQuotaReport, ChatAttachment, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, RemoteSessionMessage, SlashCommandOption } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
@@ -43,9 +46,39 @@ const PRESET_MODELS: Record<AgentType, ModelOption[]> = {
   ],
 };
 
-export function registerApiRoutes(app: FastifyInstance, store: HubStore, pools: SshPoolManager) {
+const patchNodeSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+  agents: z.array(z.enum(['agy', 'claude', 'codex', 'penguin'])).max(10).optional(),
+  maxConcurrency: z.number().int().min(1).max(32).optional(),
+  lowMemoryMode: z.boolean().optional(),
+});
+
+export function registerApiRoutes(
+  app: FastifyInstance,
+  store: HubStore,
+  pools: SshPoolManager,
+  sseResponses?: Set<ServerResponse>,
+) {
   const slashCommandsCache = new Map<string, { commands: SlashCommandOption[]; updatedAt: number }>();
   const agyQuotaCache = new Map<string, AgyQuotaReport>();
+
+  app.addContentTypeParser(
+    'application/octet-stream',
+    { bodyLimit: 52 * 1024 * 1024 },
+    (_req, payload, done) => {
+      done(null, payload);
+    },
+  );
+
+  const stopConversationRuns = (id: string, reason = '已手动停止运行') => {
+    approvalRegistry.denyAllForConversation(id, reason);
+    runRegistry.abortAll(id);
+    const { messages, delegations } = store.abortConversationRunningState(id);
+    for (const m of messages) hubEvents.broadcast('message.updated', m);
+    for (const d of delegations) hubEvents.broadcast('delegation.updated', d);
+    return { messages, delegations };
+  };
 
   app.get('/api/health', async () => ({
     ok: true,
@@ -60,20 +93,35 @@ export function registerApiRoutes(app: FastifyInstance, store: HubStore, pools: 
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
     });
-    reply.raw.write(`data: ${JSON.stringify({ type: 'connected', ts: Date.now() })}\n\n`);
+    sseResponses?.add(reply.raw);
+    const safeWrite = (chunk: string) => {
+      if (reply.raw.destroyed || reply.raw.writableEnded) return;
+      try {
+        reply.raw.write(chunk);
+      } catch {}
+    };
+    safeWrite(`data: ${JSON.stringify({ type: 'connected', ts: Date.now() })}\n\n`);
 
     const onEvent = (ev: HubBroadcastEvent) => {
-      reply.raw.write(`data: ${JSON.stringify(ev)}\n\n`);
+      safeWrite(`data: ${JSON.stringify(ev)}\n\n`);
     };
     const keepalive = setInterval(() => {
-      reply.raw.write(': keepalive\n\n');
+      safeWrite(': keepalive\n\n');
     }, 20_000);
+    keepalive.unref?.();
 
-    hubEvents.on('event', onEvent);
-    request.raw.on('close', () => {
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       clearInterval(keepalive);
       hubEvents.off('event', onEvent);
-    });
+      sseResponses?.delete(reply.raw);
+    };
+
+    hubEvents.on('event', onEvent);
+    request.raw.on('close', cleanup);
+    request.raw.on('error', cleanup);
     reply.hijack();
   });
 
@@ -120,14 +168,11 @@ export function registerApiRoutes(app: FastifyInstance, store: HubStore, pools: 
 
   app.patch('/api/nodes/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const b = (request.body || {}) as {
-      name?: string;
-      tags?: string[];
-      agents?: string[];
-      maxConcurrency?: number;
-      lowMemoryMode?: boolean;
-    };
-    const updated = store.patchNode(id, b);
+    const parsed = patchNodeSchema.safeParse(request.body || {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: `参数校验失败: ${parsed.error.issues[0]?.message || 'invalid input'}` });
+    }
+    const updated = store.patchNode(id, parsed.data);
     if (!updated) return reply.code(404).send({ error: 'Node not found' });
     hubEvents.broadcast('node.updated', updated);
     return { node: updated };
@@ -314,7 +359,7 @@ Write-Output ('AGENTHUB_JSON:' + (ConvertTo-Json -InputObject @($out) -Compress)
       } catch {
         // Fallback to presets
       }
-      return { models: PRESET_MODELS[agent] || [], live: false, cached: false };
+      return { models: Object.hasOwn(PRESET_MODELS, agent) ? PRESET_MODELS[agent] : [], live: false, cached: false };
     }
 
     const envInit =
@@ -376,10 +421,15 @@ Write-Output ('AGENTHUB_JSON:' + (ConvertTo-Json -InputObject @($out) -Compress)
 
         if (baseUrl) {
           const modelsUrl = baseUrl.endsWith('/v1') ? `${baseUrl}/models` : `${baseUrl}/v1/models`;
-          const authHdr = token ? `-H ${shellQuote(`Authorization: Bearer ${token}`)}` : '';
+          const curlCfgLines = ['header = "Accept: application/json"'];
+          if (token) {
+            const safeTok = token.replace(/[\r\n"\\]/g, '');
+            curlCfgLines.push(`header = "Authorization: Bearer ${safeTok}"`);
+          }
           const curlRes = await pools
             .get(node)
-            .exec(`curl -sS --max-time 4 -H 'Accept: application/json' ${authHdr} ${shellQuote(modelsUrl)} 2>/dev/null || true`, {
+            .exec(`curl -sS --max-time 4 -K - ${shellQuote(modelsUrl)} 2>/dev/null || true`, {
+              stdin: curlCfgLines.join('\n') + '\n',
               timeoutMs: 6000,
             });
           try {
@@ -434,12 +484,16 @@ Write-Output ('AGENTHUB_JSON:' + (ConvertTo-Json -InputObject @($out) -Compress)
         const token = (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY || '').trim();
         if (baseUrl) {
           const modelsUrl = baseUrl.endsWith('/v1') ? `${baseUrl}/models` : `${baseUrl}/v1/models`;
-          const hdrs = token
-            ? `-H ${shellQuote(`Authorization: Bearer ${token}`)} -H ${shellQuote(`x-api-key: ${token}`)}`
-            : '';
+          const curlCfgLines = ['header = "Accept: application/json"'];
+          if (token) {
+            const safeTok = token.replace(/[\r\n"\\]/g, '');
+            curlCfgLines.push(`header = "Authorization: Bearer ${safeTok}"`);
+            curlCfgLines.push(`header = "x-api-key: ${safeTok}"`);
+          }
           const curlRes = await pools
             .get(node)
-            .exec(`curl -sS --max-time 4 -H 'Accept: application/json' ${hdrs} ${shellQuote(modelsUrl)} 2>/dev/null || true`, {
+            .exec(`curl -sS --max-time 4 -K - ${shellQuote(modelsUrl)} 2>/dev/null || true`, {
+              stdin: curlCfgLines.join('\n') + '\n',
               timeoutMs: 6000,
             });
           try {
@@ -506,11 +560,22 @@ Write-Output ('AGENTHUB_JSON:' + (ConvertTo-Json -InputObject @($out) -Compress)
       }
     }
 
-    return { models: PRESET_MODELS[agent] || [], live: false, cached: false };
+    return { models: Object.hasOwn(PRESET_MODELS, agent) ? PRESET_MODELS[agent] : [], live: false, cached: false };
   });
 
   app.delete('/api/nodes/:id', async (request) => {
     const { id } = request.params as { id: string };
+    approvalRegistry.denyAllForNode(id, '节点已删除');
+    for (const conv of store.listConversations()) {
+      if (conv.nodeId === id) {
+        stopConversationRuns(conv.id, '节点已删除');
+      }
+    }
+    for (const k of slashCommandsCache.keys()) {
+      if (k.startsWith(`${id}:`)) slashCommandsCache.delete(k);
+    }
+    agyQuotaCache.delete(id);
+    store.deleteModelCacheForNode(id);
     pools.remove(id);
     store.deleteNode(id);
     return { ok: true, id };
@@ -778,8 +843,9 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     }
   });
 
-  // ---------- Image Uploads for Multimodal Chat ----------
+  // ---------- Image & Generic File Uploads for Multimodal Chat ----------
   const uploadsDir = path.join(config.dataDir, 'uploads');
+  const MAX_GENERIC_UPLOAD_BYTES = 50 * 1024 * 1024;
   const MIME_TO_EXT: Record<string, string> = {
     'image/png': 'png',
     'image/jpeg': 'jpg',
@@ -826,23 +892,116 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       mimeType: EXT_TO_MIME[ext] || 'image/png',
       size: buf.length,
       url: `/api/uploads/${filename}`,
+      kind: 'image',
+    };
+    return { attachment };
+  });
+
+  app.post('/api/uploads/file', { bodyLimit: 52 * 1024 * 1024 }, async (request, reply) => {
+    const q = request.query as { name?: string; mime?: string };
+    const origName = path.basename(String(q.name || 'attachment').replace(/[\r\n\0]/g, '')).trim() || 'attachment';
+    const rawExt = path.extname(origName).slice(1).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const safeExt = rawExt.length >= 1 && rawExt.length <= 12 ? rawExt : 'bin';
+    const reqMime = String(q.mime || '').trim().toLowerCase();
+    const isRasterImage = safeExt in EXT_TO_MIME;
+    const mimeType = reqMime || RAW_MIME_MAP[safeExt] || 'application/octet-stream';
+
+    const bodyStream = request.body as Readable | Buffer | undefined;
+    if (!bodyStream) return reply.code(400).send({ error: '文件内容为空' });
+
+    mkdirSync(uploadsDir, { recursive: true });
+    const id = `${isRasterImage ? 'img' : 'file'}-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
+    const filename = `${id}.${safeExt}`;
+    const destPath = path.join(uploadsDir, filename);
+
+    let totalBytes = 0;
+    try {
+      if (Buffer.isBuffer(bodyStream)) {
+        if (bodyStream.length === 0) return reply.code(400).send({ error: '文件内容为空' });
+        if (bodyStream.length > MAX_GENERIC_UPLOAD_BYTES) {
+          return reply.code(413).send({ error: '单个文件不能超过 50 MB' });
+        }
+        totalBytes = bodyStream.length;
+        writeFileSync(destPath, bodyStream);
+      } else if (typeof (bodyStream as Readable).on === 'function') {
+        totalBytes = await new Promise<number>((resolve, reject) => {
+          const ws = createWriteStream(destPath);
+          let bytes = 0;
+          let failed = false;
+          const fail = (err: Error) => {
+            if (failed) return;
+            failed = true;
+            try { ws.destroy(); } catch {}
+            try { if (existsSync(destPath)) unlinkSync(destPath); } catch {}
+            reject(err);
+          };
+          bodyStream.on('data', (chunk: Buffer) => {
+            bytes += chunk.length;
+            if (bytes > MAX_GENERIC_UPLOAD_BYTES) {
+              fail(Object.assign(new Error('单个文件不能超过 50 MB'), { statusCode: 413 }));
+            }
+          });
+          bodyStream.on('error', fail);
+          ws.on('error', fail);
+          ws.on('finish', () => {
+            if (!failed) resolve(bytes);
+          });
+          bodyStream.pipe(ws);
+        });
+        if (totalBytes === 0) {
+          try { if (existsSync(destPath)) unlinkSync(destPath); } catch {}
+          return reply.code(400).send({ error: '文件内容为空' });
+        }
+      } else {
+        return reply.code(400).send({ error: '无效的文件上传请求（请使用 application/octet-stream）' });
+      }
+    } catch (err) {
+      try { if (existsSync(destPath)) unlinkSync(destPath); } catch {}
+      const code = (err as { statusCode?: number })?.statusCode === 413 ? 413 : 500;
+      return reply.code(code).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+
+    const attachment: ChatAttachment = {
+      id,
+      name: origName,
+      mimeType,
+      size: totalBytes,
+      url: `/api/uploads/${filename}`,
+      kind: isRasterImage ? 'image' : 'file',
     };
     return { attachment };
   });
 
   app.get('/api/uploads/:filename', async (request, reply) => {
     const { filename } = request.params as { filename: string };
-    if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|gif)$/i.test(filename)) {
+    const q = request.query as { name?: string; download?: string };
+    if (!/^[a-zA-Z0-9._-]+$/.test(filename) || filename.includes('..')) {
       return reply.code(400).send({ error: 'Invalid filename' });
     }
     const fullPath = path.join(uploadsDir, filename);
     if (!existsSync(fullPath)) {
-      return reply.code(404).send({ error: 'Image not found' });
+      return reply.code(404).send({ error: 'File not found' });
+    }
+    const st = statSync(fullPath);
+    if (!st.isFile()) {
+      return reply.code(404).send({ error: 'File not found' });
     }
     const ext = path.extname(filename).slice(1).toLowerCase();
-    reply.header('Content-Type', EXT_TO_MIME[ext] || 'application/octet-stream');
+    const isRasterImage = ext in EXT_TO_MIME;
+    const forceDownload = q.download === '1' || q.download === 'true' || !isRasterImage;
+    const displayName = path.basename(String(q.name || filename).replace(/[\r\n\0]/g, '')) || filename;
+    const asciiName = displayName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+    const utf8Name = encodeURIComponent(displayName).replace(/['()]/g, escape).replace(/\*/g, '%2A');
+
+    reply.header('Content-Type', isRasterImage ? EXT_TO_MIME[ext] : RAW_MIME_MAP[ext] || 'application/octet-stream');
+    reply.header('Content-Length', st.size);
+    reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Cache-Control', 'public, max-age=31536000, immutable');
-    return reply.send(readFileSync(fullPath));
+    reply.header(
+      'Content-Disposition',
+      `${forceDownload ? 'attachment' : 'inline'}; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`,
+    );
+    return reply.send(createReadStream(fullPath));
   });
 
   // ---------- agy Account Quota / Usage ----------
@@ -1098,9 +1257,28 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
   app.delete('/api/chats/:id', async (request) => {
     const { id } = request.params as { id: string };
-    approvalRegistry.denyAllForConversation(id, '对话已删除');
-    runRegistry.abortAll(id);
+    const msgs = store.listMessages(id);
+    const candidateUrls = new Set<string>();
+    for (const m of msgs) {
+      for (const att of m.attachments || []) {
+        if (att && typeof att.url === 'string' && att.url.startsWith('/api/uploads/')) {
+          candidateUrls.add(att.url);
+        }
+      }
+    }
+    stopConversationRuns(id, '对话已删除');
     store.deleteConversation(id);
+    for (const url of candidateUrls) {
+      if (store.countAttachmentRefs(url) === 0) {
+        const fname = path.basename(url);
+        if (/^[a-zA-Z0-9._-]+$/.test(fname) && !fname.includes('..')) {
+          try {
+            const p = path.join(uploadsDir, fname);
+            if (existsSync(p)) unlinkSync(p);
+          } catch {}
+        }
+      }
+    }
     return { ok: true, id };
   });
 
@@ -1113,11 +1291,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
   app.post('/api/chats/:id/abort', async (request) => {
     const { id } = request.params as { id: string };
-    approvalRegistry.denyAllForConversation(id, '已手动停止运行');
-    runRegistry.abortAll(id);
-    const { messages, delegations } = store.abortConversationRunningState(id);
-    for (const m of messages) hubEvents.broadcast('message.updated', m);
-    for (const d of delegations) hubEvents.broadcast('delegation.updated', d);
+    const { messages, delegations } = stopConversationRuns(id, '已手动停止运行');
     return { ok: true, stoppedMessages: messages.length, stoppedDelegations: delegations.length };
   });
 
@@ -1169,17 +1343,20 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
         .filter((m) => m.id !== userMessageId && m.status !== 'streaming' && m.content.trim());
       if (prior.length === 0) return expandedPrompt;
 
-      // After /compact, seed the fresh remote session strictly from the compaction summary onward
+      // After a SUCCEEDED /compact, seed the fresh remote session strictly from the compaction summary onward
       let lastCompactUserIdx = -1;
       for (let i = prior.length - 1; i >= 0; i--) {
         if (prior[i].role === 'user' && /^\/compact(?:\s|$)/i.test(prior[i].content.trim())) {
-          lastCompactUserIdx = i;
-          break;
+          const maybeSummary = prior.slice(i + 1).find((m) => m.role === 'assistant');
+          if (maybeSummary && maybeSummary.status !== 'error') {
+            lastCompactUserIdx = i;
+            break;
+          }
         }
       }
       if (lastCompactUserIdx !== -1) {
         const afterCompact = prior.slice(lastCompactUserIdx + 1);
-        const summaryMsg = afterCompact.find((m) => m.role === 'assistant');
+        const summaryMsg = afterCompact.find((m) => m.role === 'assistant' && m.status !== 'error');
         if (summaryMsg) {
           const rest = afterCompact.filter((m) => m.id !== summaryMsg.id).slice(-10);
           const restTranscript = rest
@@ -1208,6 +1385,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     // replay prior conversation turns concisely so the agent has complete memory!
     const effectivePrompt = activeConv.remoteSessionId ? expandedPrompt : buildReplayedPrompt();
 
+    stopConversationRuns(activeConv.id, '已开启新一轮运行');
+
     const assistantMsg = store.createMessage({
       conversationId: activeConv.id,
       role: 'assistant',
@@ -1228,7 +1407,6 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     });
     hubEvents.broadcast('message.updated', assistantMsg);
 
-    runRegistry.abortAll(activeConv.id);
     const abortCtrl = new AbortController();
     runRegistry.register(activeConv.id, abortCtrl);
 
@@ -1308,26 +1486,27 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
           try {
             const conn = pools.get(node);
-            if (isWindowsNode(node)) {
-              const psUnlock = `
-Get-Process -Name codex -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-& taskkill /IM codex.exe /T /F 2>$null | Out-Null
+            const rawSid = activeConv.remoteSessionId.replace(/[^a-zA-Z0-9._-]/g, '');
+            if (rawSid) {
+              if (isWindowsNode(node)) {
+                const psUnlock = `
+$sid = ${psSingleQuote(rawSid)}
+Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  Where-Object { $_.Name -match '^codex(\\.exe)?$' -and $_.CommandLine -and $_.CommandLine.Contains($sid) } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Milliseconds 600
 `;
-              await conn.exec(encodePowerShell(psUnlock, false), { timeoutMs: 8000 }).catch(() => {});
-            } else {
-              const sid = shellQuote(activeConv.remoteSessionId);
-              const posixUnlock =
-                `pkill -TERM -f ${sid} 2>/dev/null || true; ` +
-                `pkill -TERM -x codex 2>/dev/null || true; ` +
-                `sleep 0.6; ` +
-                `pkill -KILL -f ${sid} 2>/dev/null || true; ` +
-                `pkill -KILL -x codex 2>/dev/null || true; ` +
-                `sleep 0.4`;
-              await conn.exec(posixUnlock, { timeoutMs: 8000 }).catch(() => {});
+                await conn.exec(encodePowerShell(psUnlock, false), { timeoutMs: 8000 }).catch(() => {});
+              } else {
+                const sidQ = shellQuote(rawSid);
+                const posixUnlock =
+                  `PIDS=$(ps -eo pid=,args= | grep -F -- ${sidQ} | grep -i codex | awk -v self="$$" -v par="$PPID" '$1 != self && $1 != par {print $1}'); ` +
+                  `if [ -n "$PIDS" ]; then kill -TERM $PIDS 2>/dev/null || true; sleep 0.6; kill -KILL $PIDS 2>/dev/null || true; sleep 0.3; fi`;
+                await conn.exec(posixUnlock, { timeoutMs: 8000 }).catch(() => {});
+              }
             }
           } catch {
-            // Proceed to retry resume even if pkill returned non-zero
+            // Proceed to retry resume even if targeted unlock returned non-zero
           }
 
           if (!abortCtrl.signal.aborted) {
@@ -1391,7 +1570,7 @@ Start-Sleep -Milliseconds 600
     const conv = store.getConversation(id);
     if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
 
-    runRegistry.abortAll(id);
+    stopConversationRuns(id, '已回滚对话');
     const messages = store.rollbackToMessage(id, b.messageId, b.keepTarget !== false);
     const updatedConv = store.getConversation(id)!;
     hubEvents.broadcast('conversation.updated', updatedConv);
@@ -1422,8 +1601,12 @@ Start-Sleep -Milliseconds 600
     if (!target || target.conversationId !== id || target.role !== 'user') {
       return reply.code(400).send({ error: '只能编辑用户消息' });
     }
+    if (!store.getNode(conv.nodeId)) {
+      return reply.code(404).send({ error: `目标设备 ${conv.nodeId} 不存在` });
+    }
 
-    runRegistry.abortAll(id);
+    stopConversationRuns(id, '已编辑并重新运行');
+    const preservedAttachments = target.attachments || [];
     store.rollbackToMessage(id, msgId, false);
     const mentions = parseMentions(promptText);
     const freshConv = store.getConversation(id)!;
@@ -1431,6 +1614,7 @@ Start-Sleep -Milliseconds 600
       conversationId: id,
       role: 'user',
       content: promptText,
+      attachments: preservedAttachments,
       mentions,
       status: 'done',
       nodeId: freshConv.nodeId,
@@ -1438,7 +1622,7 @@ Start-Sleep -Milliseconds 600
       model: freshConv.model,
     });
     hubEvents.broadcast('message.updated', userMsg);
-    const assistantMsg = startAssistantTurn(freshConv, userMsg.id, promptText, mentions);
+    const assistantMsg = startAssistantTurn(freshConv, userMsg.id, promptText, mentions, preservedAttachments);
     return { conversation: freshConv, messages: store.listMessages(id), userMessage: userMsg, assistantMessage: assistantMsg };
   });
 
@@ -1447,6 +1631,9 @@ Start-Sleep -Milliseconds 600
     const { id, msgId } = request.params as { id: string; msgId: string };
     const conv = store.getConversation(id);
     if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
+    if (!store.getNode(conv.nodeId)) {
+      return reply.code(404).send({ error: `目标设备 ${conv.nodeId} 不存在` });
+    }
     const all = store.listMessages(id);
     const idx = all.findIndex((m) => m.id === msgId);
     if (idx === -1) return reply.code(404).send({ error: 'Message not found' });
@@ -1457,7 +1644,7 @@ Start-Sleep -Milliseconds 600
     if (userIdx < 0) return reply.code(400).send({ error: '未找到对应的用户提问' });
     const userMsg = all[userIdx];
 
-    runRegistry.abortAll(id);
+    stopConversationRuns(id, '已重新生成');
     store.rollbackToMessage(id, userMsg.id, true);
     const freshConv = store.getConversation(id)!;
     const assistantMsg = startAssistantTurn(freshConv, userMsg.id, userMsg.content, userMsg.mentions, userMsg.attachments);
@@ -1479,24 +1666,37 @@ Start-Sleep -Milliseconds 600
       cwd?: string;
     };
     const attachments = Array.isArray(b.attachments)
-      ? b.attachments.filter((a) => a && typeof a.url === 'string' && a.url.startsWith('/api/uploads/')).slice(0, 6)
+      ? b.attachments
+          .filter((a) => a && typeof a.url === 'string' && a.url.startsWith('/api/uploads/'))
+          .slice(0, 10)
       : [];
-    const promptText = String(b.content || '').trim() || (attachments.length > 0 ? '请查看附带的图片并进行分析。' : '');
+    const hasGenericFiles = attachments.some((a) => a.kind === 'file');
+    const defaultAttPrompt =
+      attachments.length > 0
+        ? hasGenericFiles
+          ? '请查看并分析附带的文件或图片。'
+          : '请查看附带的图片并进行分析。'
+        : '';
+    const promptText = String(b.content || '').trim() || defaultAttPrompt;
     if (!promptText) return reply.code(400).send({ error: '消息内容不能为空' });
 
-    const activeConv =
-      b.nodeId || b.agent || b.model !== undefined || b.cwd
-        ? store.updateConversation(id, {
-            nodeId: b.nodeId ?? conv.nodeId,
-            agent: b.agent ?? conv.agent,
-            model: b.model !== undefined ? b.model : conv.model,
-            cwd: b.cwd ?? conv.cwd,
-          })!
-        : conv;
-
-    if (!store.getNode(activeConv.nodeId)) {
-      return reply.code(404).send({ error: `目标设备 ${activeConv.nodeId} 不存在` });
+    const targetNodeId = b.nodeId ?? conv.nodeId;
+    if (!store.getNode(targetNodeId)) {
+      return reply.code(404).send({ error: `目标设备 ${targetNodeId} 不存在` });
     }
+
+    const patch: {
+      nodeId?: string;
+      agent?: AgentType;
+      model?: string;
+      cwd?: string;
+    } = {};
+    if (b.nodeId !== undefined) patch.nodeId = b.nodeId;
+    if (b.agent !== undefined) patch.agent = b.agent;
+    if (b.model !== undefined) patch.model = b.model;
+    if (b.cwd !== undefined) patch.cwd = b.cwd;
+
+    const activeConv = Object.keys(patch).length > 0 ? store.updateConversation(id, patch)! : conv;
 
     if (activeConv.title === '新对话') {
       const autoTitle = promptText.replace(/\s+/g, ' ').slice(0, 26);

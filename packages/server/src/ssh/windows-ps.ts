@@ -2,9 +2,10 @@ import type { NodeRecord } from '@agenthub/shared';
 
 export const WINDOWS_PS_PREAMBLE = [
   `$ProgressPreference = 'SilentlyContinue'`,
-  `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`,
-  `[Console]::InputEncoding = [System.Text.Encoding]::UTF8`,
-  `$OutputEncoding = [System.Text.Encoding]::UTF8`,
+  `$utf8NoBom = New-Object System.Text.UTF8Encoding($false)`,
+  `[Console]::OutputEncoding = $utf8NoBom`,
+  `[Console]::InputEncoding = $utf8NoBom`,
+  `$OutputEncoding = $utf8NoBom`,
   `$extra = @(`,
   `  (Join-Path $env:APPDATA 'npm'),`,
   `  (Join-Path $env:USERPROFILE '.local\\bin'),`,
@@ -45,7 +46,7 @@ export function extractMarkedJson<T>(stdout: string, marker = 'AGENTHUB_JSON:'):
       try {
         return JSON.parse(jsonStr) as T;
       } catch {
-        return null;
+        continue;
       }
     }
   }

@@ -11,6 +11,8 @@ import { startHealthProbeLoop } from './ssh/health-probe.js';
 import { registerApiRoutes } from './routes/api.js';
 import { registerCoordinationMcp } from './mcp/server.js';
 import { runRegistry } from './chat/run-registry.js';
+import { approvalRegistry } from './chat/approval-registry.js';
+import type { ServerResponse } from 'node:http';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -21,7 +23,8 @@ async function main() {
 
   await app.register(cors, { origin: true });
 
-  registerApiRoutes(app, store, pools);
+  const sseResponses = new Set<ServerResponse>();
+  registerApiRoutes(app, store, pools, sseResponses);
   registerCoordinationMcp(app, store, pools);
 
   const webDist = path.resolve(__dirname, '../../web/dist');
@@ -46,16 +49,24 @@ async function main() {
 
   const stopProbes = startHealthProbeLoop(pools, store, config.probeIntervalMs);
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     stopProbes();
+    for (const res of sseResponses) {
+      try { res.end(); res.destroy(); } catch {}
+    }
+    sseResponses.clear();
+    approvalRegistry.denyAll('服务正在重启');
     const aborted = runRegistry.abortAllRuns();
     if (aborted > 0) {
       // Give remote kill -TERM SSH commands a brief window to execute before closing pools
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 600));
     }
+    await app.close().catch(() => {});
     pools.closeAll();
     store.close();
-    await app.close();
     process.exit(0);
   };
   process.on('SIGINT', () => void shutdown());

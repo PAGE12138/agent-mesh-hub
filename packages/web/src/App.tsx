@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   ChevronDown,
   ChevronRight,
@@ -22,14 +22,19 @@ import type { AgentType, ApprovalRecord, ChatMessageRecord, ConversationRecord, 
 import { api } from './api';
 import { useAppStore, type NavTab } from './store';
 import { AmbientField3D } from './components/AmbientField3D';
-import { MeshDrawer } from './components/MeshDrawer';
-import { QuickConnectModal } from './components/QuickConnectModal';
-import { RemoteHistoryModal } from './components/RemoteHistoryModal';
 import { SheepLogo } from './components/SheepLogo';
-import { WorkspaceModal } from './components/WorkspaceModal';
 import { Button, ToastBanner } from './components/ui/primitives';
 import { ChatPage } from './pages/ChatPage';
-import { FleetPage } from './pages/FleetPage';
+
+const FleetPage = lazy(() => import('./pages/FleetPage').then((m) => ({ default: m.FleetPage })));
+const MeshDrawer = lazy(() => import('./components/MeshDrawer').then((m) => ({ default: m.MeshDrawer })));
+const QuickConnectModal = lazy(() =>
+  import('./components/QuickConnectModal').then((m) => ({ default: m.QuickConnectModal })),
+);
+const RemoteHistoryModal = lazy(() =>
+  import('./components/RemoteHistoryModal').then((m) => ({ default: m.RemoteHistoryModal })),
+);
+const WorkspaceModal = lazy(() => import('./components/WorkspaceModal').then((m) => ({ default: m.WorkspaceModal })));
 
 const NAV_ITEMS: { key: NavTab; label: string; icon: typeof MessageSquare }[] = [
   { key: 'chat', label: '对话', icon: MessageSquare },
@@ -69,6 +74,8 @@ export function App() {
     upsertMessageLocal,
     upsertDelegationLocal,
     upsertApprovalLocal,
+    sseConnected,
+    setSseConnected,
     showToast,
   } = useAppStore();
 
@@ -79,6 +86,9 @@ export function App() {
   const [collapsedWs, setCollapsedWs] = useState<Record<string, boolean>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null);
+  const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
+  const hasConnectedOnceRef = useRef(false);
 
   const openRemoteHistory = (opts?: { nodeId?: string; agent?: AgentType }) => {
     const activeConv = conversations.find((c) => c.id === activeChatId);
@@ -92,6 +102,17 @@ export function App() {
   useEffect(() => {
     void refreshAll();
     const es = new EventSource('/api/events');
+    es.onopen = () => {
+      setSseConnected(true);
+      if (hasConnectedOnceRef.current) {
+        void refreshAll();
+      } else {
+        hasConnectedOnceRef.current = true;
+      }
+    };
+    es.onerror = () => {
+      setSseConnected(false);
+    };
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data) as { type: string; payload: unknown };
@@ -103,7 +124,15 @@ export function App() {
       } catch {}
     };
     return () => es.close();
-  }, [refreshAll, upsertNodeLocal, upsertConversationLocal, upsertMessageLocal, upsertDelegationLocal, upsertApprovalLocal]);
+  }, [
+    refreshAll,
+    setSseConnected,
+    upsertNodeLocal,
+    upsertConversationLocal,
+    upsertMessageLocal,
+    upsertDelegationLocal,
+    upsertApprovalLocal,
+  ]);
 
   const commitRename = async (chatId: string) => {
     const clean = renameDraft.trim();
@@ -203,6 +232,12 @@ export function App() {
               type="button"
               onClick={async (e) => {
                 e.stopPropagation();
+                if (confirmDeleteChatId !== c.id) {
+                  setConfirmDeleteChatId(c.id);
+                  setTimeout(() => setConfirmDeleteChatId((cur) => (cur === c.id ? null : cur)), 3200);
+                  return;
+                }
+                setConfirmDeleteChatId(null);
                 try {
                   await api.deleteChat(c.id);
                   removeConversationLocal(c.id);
@@ -211,10 +246,14 @@ export function App() {
                   showToast(`删除失败: ${(err as Error).message}`);
                 }
               }}
-              className="rounded p-1 text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-red-400 cursor-pointer"
-              title="删除对话"
+              className={`rounded p-1 transition-colors cursor-pointer ${
+                confirmDeleteChatId === c.id
+                  ? 'bg-red-500/18 text-red-300 text-[10px] font-medium px-1.5 whitespace-nowrap'
+                  : 'text-zinc-500 hover:bg-white/[0.08] hover:text-red-400'
+              }`}
+              title={confirmDeleteChatId === c.id ? '再次点击确认删除' : '删除对话'}
             >
-              <Trash2 className="h-3 w-3" />
+              {confirmDeleteChatId === c.id ? '确认' : <Trash2 className="h-3 w-3" />}
             </button>
           </div>
         )}
@@ -335,6 +374,12 @@ export function App() {
               <div className="flex items-center gap-2">
                 <SheepLogo className="h-7 w-7 shrink-0 text-zinc-100" />
                 <span className="text-[15.5px] font-semibold tracking-[-0.025em] text-zinc-100">Ovis</span>
+                {!sseConnected && (
+                  <span
+                    className="h-2 w-2 rounded-full bg-amber-400 animate-pulse"
+                    title="实时连接断开，正在重连..."
+                  />
+                )}
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -484,6 +529,12 @@ export function App() {
                           <button
                             type="button"
                             onClick={async () => {
+                              if (confirmDeleteWsId !== ws.id) {
+                                setConfirmDeleteWsId(ws.id);
+                                setTimeout(() => setConfirmDeleteWsId((cur) => (cur === ws.id ? null : cur)), 3200);
+                                return;
+                              }
+                              setConfirmDeleteWsId(null);
                               try {
                                 await api.deleteWorkspace(ws.id);
                                 removeWorkspaceLocal(ws.id);
@@ -492,10 +543,14 @@ export function App() {
                                 showToast(`移除失败: ${(err as Error).message}`);
                               }
                             }}
-                            title="移除工作区"
-                            className="rounded p-1 text-zinc-600 opacity-0 transition-opacity hover:text-red-400 group-hover:opacity-100 cursor-pointer"
+                            title={confirmDeleteWsId === ws.id ? '再次点击确认移除' : '移除工作区'}
+                            className={`rounded transition-all cursor-pointer ${
+                              confirmDeleteWsId === ws.id
+                                ? 'bg-red-500/18 px-1.5 py-0.5 text-[10px] font-medium text-red-300 opacity-100 whitespace-nowrap'
+                                : 'p-1 text-zinc-600 opacity-0 hover:text-red-400 group-hover:opacity-100'
+                            }`}
                           >
-                            <Trash2 className="h-3 w-3" />
+                            {confirmDeleteWsId === ws.id ? '确认' : <Trash2 className="h-3 w-3" />}
                           </button>
                         </div>
                       </div>
@@ -539,38 +594,41 @@ export function App() {
         )}
       </aside>
 
-      {/* Main Stage */}
+      {/* Main Stage — keep ChatPage mounted across tab switches so drafts & scroll stay intact */}
       <main className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
-        <AnimatePresence mode="wait">
+        <div className={tab === 'chat' ? 'h-full w-full' : 'hidden'}>
+          <ChatPage
+            onOpenConnect={() => setConnectOpen(true)}
+            onOpenHistory={(nodeId, agent) => openRemoteHistory({ nodeId, agent })}
+          />
+        </div>
+        {tab === 'fleet' && (
           <motion.div
-            key={tab}
-            initial={{ opacity: 0, y: 5 }}
+            initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
             transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             className="h-full w-full"
           >
-            {tab === 'chat' && (
-              <ChatPage
-                onOpenConnect={() => setConnectOpen(true)}
-                onOpenHistory={(nodeId, agent) => openRemoteHistory({ nodeId, agent })}
-              />
-            )}
-            {tab === 'fleet' && <FleetPage onOpenConnect={() => setConnectOpen(true)} />}
+            <Suspense fallback={null}>
+              <FleetPage onOpenConnect={() => setConnectOpen(true)} />
+            </Suspense>
           </motion.div>
-        </AnimatePresence>
+        )}
       </main>
 
-      {tab === 'chat' && <MeshDrawer />}
-
-      <QuickConnectModal open={connectOpen} onClose={() => setConnectOpen(false)} />
-      <WorkspaceModal open={workspaceModalOpen} onClose={() => setWorkspaceModalOpen(false)} />
-      <RemoteHistoryModal
-        open={historyOpen}
-        onClose={() => setHistoryOpen(false)}
-        initialNodeId={historyTarget.nodeId}
-        initialAgent={historyTarget.agent}
-      />
+      <Suspense fallback={null}>
+        {tab === 'chat' && <MeshDrawer />}
+        {connectOpen && <QuickConnectModal open={connectOpen} onClose={() => setConnectOpen(false)} />}
+        {workspaceModalOpen && <WorkspaceModal open={workspaceModalOpen} onClose={() => setWorkspaceModalOpen(false)} />}
+        {historyOpen && (
+          <RemoteHistoryModal
+            open={historyOpen}
+            onClose={() => setHistoryOpen(false)}
+            initialNodeId={historyTarget.nodeId}
+            initialAgent={historyTarget.agent}
+          />
+        )}
+      </Suspense>
       <ToastBanner message={toast} />
     </div>
   );

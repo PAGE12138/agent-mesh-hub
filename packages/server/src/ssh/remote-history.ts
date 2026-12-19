@@ -34,7 +34,7 @@ const PENGUIN_HOME_FALLBACK =
 
 function assertSafeSessionId(sessionId: string): string {
   const clean = sessionId.trim();
-  if (!clean || clean.length > 160 || /[/\\\r\n\0]/.test(clean) || clean.includes('..')) {
+  if (!clean || clean.length > 160 || !/^[a-zA-Z0-9._-]+$/.test(clean) || clean.includes('..')) {
     throw new Error('无效的会话 ID');
   }
   return clean;
@@ -854,13 +854,19 @@ print('AGENTHUB_JSON:' + json.dumps({'cwd': '~', 'messages': msgs[-200:]}, ensur
   if (agent === 'codex') {
     if (winNode) {
       const ps = `
-$root = Join-Path $env:USERPROFILE '.codex'
+$root = [System.IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.codex')).TrimEnd('\\') + '\\'
 $sid = ${psSingleQuote(sessionId)}
 $hint = ${psSingleQuote(sourcePath || '')}
 $target = ''
-if ($hint -and $hint.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path $hint)) {
-  $target = $hint
-} else {
+if ($hint) {
+  try {
+    $resolvedHint = [System.IO.Path]::GetFullPath($hint)
+    if ($resolvedHint.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) -and $resolvedHint.EndsWith('.jsonl', [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $resolvedHint -PathType Leaf)) {
+      $target = $resolvedHint
+    }
+  } catch {}
+}
+if (-not $target) {
   $sessDir = Join-Path $root 'sessions'
   if (Test-Path $sessDir) {
     $found = Get-ChildItem -Path $sessDir -Recurse -Filter "*$sid*.jsonl" -File -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -1009,13 +1015,19 @@ print('AGENTHUB_JSON:' + json.dumps({'cwd': cwd, 'model': model, 'sourcePath': t
   if (agent === 'claude') {
     if (winNode) {
       const ps = `
-$root = Join-Path $env:USERPROFILE '.claude'
+$root = [System.IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.claude')).TrimEnd('\\') + '\\'
 $sid = ${psSingleQuote(sessionId)}
 $hint = ${psSingleQuote(sourcePath || '')}
 $target = ''
-if ($hint -and $hint.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path $hint)) {
-  $target = $hint
-} else {
+if ($hint) {
+  try {
+    $resolvedHint = [System.IO.Path]::GetFullPath($hint)
+    if ($resolvedHint.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) -and $resolvedHint.EndsWith('.jsonl', [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $resolvedHint -PathType Leaf)) {
+      $target = $resolvedHint
+    }
+  } catch {}
+}
+if (-not $target) {
   $projDir = Join-Path $root 'projects'
   if (Test-Path $projDir) {
     $found = Get-ChildItem -Path $projDir -Recurse -Filter "$sid.jsonl" -File -ErrorAction SilentlyContinue | Select-Object -First 1

@@ -1,4 +1,12 @@
 import { SshNodeConnection, shellQuote } from './node-pool.js';
+import { encodePowerShell, extractMarkedJson, psSingleQuote } from './windows-ps.js';
+
+export function posixPathExpr(rawPath: string): string {
+  const clean = (rawPath || '').trim() || '~';
+  if (clean === '~') return '"$HOME"';
+  if (clean.startsWith('~/')) return `"$HOME"/${shellQuote(clean.slice(2))}`;
+  return shellQuote(clean);
+}
 
 /**
  * Inject live guidance/instruction into a running agent's tmux pane.
@@ -57,24 +65,75 @@ export async function fastRemoteExec(
   command: string,
   cwd?: string,
   timeoutMs = 30_000,
+  winNode = false,
 ) {
-  const fullCmd = cwd ? `cd ${shellQuote(cwd)} && ${command}` : command;
-  return conn.exec(fullCmd, { timeoutMs: Math.min(180_000, Math.max(2000, timeoutMs)) });
+  const bounded = Math.min(180_000, Math.max(2000, timeoutMs));
+  if (winNode) {
+    const cd = cwd
+      ? `$t = ${psSingleQuote(cwd)}; if ($t -eq '~') { $t = $env:USERPROFILE } elseif ($t.StartsWith('~/') -or $t.StartsWith('~\\')) { $t = Join-Path $env:USERPROFILE $t.Substring(2) }; Set-Location -LiteralPath $t\n`
+      : '';
+    return conn.exec(encodePowerShell(`${cd}${command}`), { timeoutMs: bounded });
+  }
+  const fullCmd = cwd ? `cd ${posixPathExpr(cwd)} && ${command}` : command;
+  return conn.exec(fullCmd, { timeoutMs: bounded });
 }
 
-export async function fastRemoteWriteFile(conn: SshNodeConnection, remotePath: string, content: string) {
-  const safePath = shellQuote(remotePath);
-  const res = await conn.exec(`mkdir -p "$(dirname ${safePath})" && cat > ${safePath}`, {
-    stdin: content,
-    timeoutMs: 15_000,
-  });
+export async function fastRemoteWriteFile(
+  conn: SshNodeConnection,
+  remotePath: string,
+  content: string,
+  winNode = false,
+) {
+  if (winNode) {
+    const ps = `
+$p = ${psSingleQuote(remotePath)}
+if ($p.StartsWith('~/') -or $p.StartsWith('~\\')) { $p = Join-Path $env:USERPROFILE $p.Substring(2) }
+$dir = Split-Path -Parent $p
+if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+$raw = [Console]::In.ReadToEnd()
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($p, $raw, $utf8)
+`;
+    const res = await conn.exec(encodePowerShell(ps, false), { stdin: content, timeoutMs: 15_000 });
+    if (res.code !== 0) {
+      throw new Error(`Write file failed (${res.code}): ${res.stderr}`);
+    }
+    return;
+  }
+  const targetExpr = posixPathExpr(remotePath);
+  const res = await conn.exec(
+    `TARGET=${targetExpr}; DIR=$(dirname "$TARGET"); mkdir -p "$DIR" && TMP="$TARGET.tmp.$$" && cat > "$TMP" && mv -f "$TMP" "$TARGET"`,
+    {
+      stdin: content,
+      timeoutMs: 15_000,
+    },
+  );
   if (res.code !== 0) {
     throw new Error(`Write file failed (${res.code}): ${res.stderr}`);
   }
 }
 
-export async function fastRemoteReadFile(conn: SshNodeConnection, remotePath: string, maxBytes = 120_000) {
-  const res = await conn.exec(`head -c ${maxBytes} ${shellQuote(remotePath)}`, { timeoutMs: 10_000 });
+export async function fastRemoteReadFile(
+  conn: SshNodeConnection,
+  remotePath: string,
+  maxBytes = 120_000,
+  winNode = false,
+) {
+  if (winNode) {
+    const ps = `
+$p = ${psSingleQuote(remotePath)}
+if ($p.StartsWith('~/') -or $p.StartsWith('~\\')) { $p = Join-Path $env:USERPROFILE $p.Substring(2) }
+if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "File not found: $p" }
+$raw = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
+if ($raw.Length -gt ${maxBytes}) { $raw = $raw.Substring(0, ${maxBytes}) }
+Write-Output ('AGENTHUB_JSON:' + (@{ content = $raw } | ConvertTo-Json -Compress))
+`;
+    const res = await conn.exec(encodePowerShell(ps, false), { timeoutMs: 10_000 });
+    const parsed = extractMarkedJson<{ content: string }>(res.stdout);
+    if (!parsed) throw new Error(res.stderr || `Read file failed (${res.code})`);
+    return parsed.content;
+  }
+  const res = await conn.exec(`head -c ${maxBytes} ${posixPathExpr(remotePath)}`, { timeoutMs: 10_000 });
   if (res.code !== 0) {
     throw new Error(`Read file failed (${res.code}): ${res.stderr}`);
   }

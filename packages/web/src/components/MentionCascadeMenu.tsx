@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { ChevronRight, Cpu, Loader2, RefreshCw, Search, Server, Sparkles } from 'lucide-react';
 import type { AgentType, NodeRecord } from '@agenthub/shared';
 import { useAppStore } from '../store';
+import { useEscapeKey } from './ui/primitives';
 
 export interface MentionSelection {
   nodeId: string;
@@ -58,6 +59,8 @@ export function MentionCascadeMenu({
   const models = entry?.models || [];
   const loadingModels = Boolean(entry?.loading);
 
+  useEscapeKey(true, onClose);
+
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
@@ -110,21 +113,20 @@ export function MentionCascadeMenu({
       className="absolute bottom-full left-0 z-40 mb-2 w-full max-w-[720px] overflow-hidden rounded-2xl border border-white/[0.11] bg-[#111116]/96 shadow-[0_24px_70px_rgba(0,0,0,0.8)] backdrop-blur-2xl select-none"
     >
       {/* Header breadcrumb */}
-      <div className="flex items-center justify-between border-b border-white/[0.06] bg-white/[0.02] px-3.5 py-2 text-[11px] text-zinc-400">
+      <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] bg-white/[0.02] px-3.5 py-2 text-[11px] text-zinc-400">
         <div className="flex items-center gap-1.5 truncate">
-          <span className="font-medium text-zinc-200">@ 跨机派发选择器</span>
+          <span className="font-medium text-zinc-200">@ 跨机派发</span>
           <span className="text-zinc-600">·</span>
           <span className="truncate font-mono-code text-sky-300">
             {activeNode ? `@${activeNode.id}/${resolvedAgent}` : '选择目标'}
           </span>
         </div>
-        <span className="shrink-0 text-[10.5px] text-zinc-500">点击左侧切换设备/智能体，点击右侧插入</span>
       </div>
 
-      {/* Fixed-height 3-Column Cascade so popup NEVER shifts vertically or flickers */}
-      <div className="grid h-[292px] grid-cols-1 divide-y divide-white/[0.06] sm:grid-cols-12 sm:divide-x sm:divide-y-0">
+      {/* Responsive 3-Column Cascade: scrollable stack on narrow screens, fixed columns on sm+ */}
+      <div className="grid max-h-[60vh] grid-cols-1 divide-y divide-white/[0.06] overflow-y-auto sm:h-[292px] sm:grid-cols-12 sm:divide-x sm:divide-y-0 sm:overflow-hidden">
         {/* Level 1: Device / Server (click to select — zero accidental hover jump) */}
-        <div className="sm:col-span-4 h-full overflow-y-auto p-1.5">
+        <div className="max-h-36 overflow-y-auto p-1.5 sm:col-span-4 sm:h-full sm:max-h-none">
           <div className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
             <Server className="h-3 w-3" /> 1. 设备 ({visibleNodes.length})
           </div>
@@ -166,7 +168,7 @@ export function MentionCascadeMenu({
         </div>
 
         {/* Level 2: Agent on Selected Device (click to select — zero accidental hover jump) */}
-        <div className="sm:col-span-3 h-full overflow-y-auto p-1.5">
+        <div className="max-h-32 overflow-y-auto p-1.5 sm:col-span-3 sm:h-full sm:max-h-none">
           <div className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
             <Sparkles className="h-3 w-3" /> 2. 智能体 ({nodeAgents.length})
           </div>
@@ -198,7 +200,7 @@ export function MentionCascadeMenu({
         </div>
 
         {/* Level 3: Models of Selected Agent on Selected Device */}
-        <div className="sm:col-span-5 flex h-full flex-col overflow-hidden p-1.5">
+        <div className="flex max-h-56 flex-col overflow-hidden p-1.5 sm:col-span-5 sm:h-full sm:max-h-none">
           <div className="flex shrink-0 items-center justify-between gap-2 px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
             <span className="inline-flex items-center gap-1.5">
               <Cpu className="h-3 w-3" /> 3. 模型 {loadingModels && models.length === 0 ? '' : `(${models.length})`}

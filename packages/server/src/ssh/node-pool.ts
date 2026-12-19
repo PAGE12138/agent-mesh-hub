@@ -1,10 +1,14 @@
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2';
 import { existsSync, readFileSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import os from 'node:os';
 import path from 'node:path';
 import type { NodeRecord } from '@agenthub/shared';
 
 export const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+const MAX_EXEC_BUFFER_BYTES = 16 * 1024 * 1024;
+const MAX_LINE_BUFFER_BYTES = 4 * 1024 * 1024;
 
 interface QueuedExec {
   cmd: string;
@@ -34,6 +38,7 @@ function resolvePrivateKey(explicitPath: string): Buffer {
 export class SshNodeConnection {
   private controlClient: Client | null = null;
   private controlConnecting: Promise<Client> | null = null;
+  private configGen = 0;
   private streamClients: { client: Client; activeChannels: number }[] = [];
   private activeExecs = 0;
   private readonly maxConcurrentExecs = 4;
@@ -83,6 +88,7 @@ export class SshNodeConnection {
             settled = true;
             reject(err);
           }
+          // Swallow post-ready errors on this listener so EventEmitter never throws unhandled
         })
         .connect(connectCfg);
     });
@@ -91,10 +97,20 @@ export class SshNodeConnection {
   private async ensureControl(): Promise<Client> {
     if (this.controlClient) return this.controlClient;
     if (this.controlConnecting) return this.controlConnecting;
+    const gen = this.configGen;
     this.controlConnecting = this.connectNewClient()
       .then((c) => {
+        if (gen !== this.configGen) {
+          try {
+            c.end();
+          } catch {}
+          throw new Error('SSH connection config changed during connect');
+        }
         this.controlClient = c;
         c.on('close', () => {
+          if (this.controlClient === c) this.controlClient = null;
+        });
+        c.on('end', () => {
           if (this.controlClient === c) this.controlClient = null;
         });
         c.on('error', () => {
@@ -103,7 +119,7 @@ export class SshNodeConnection {
         return c;
       })
       .finally(() => {
-        this.controlConnecting = null;
+        if (gen === this.configGen) this.controlConnecting = null;
       });
     return this.controlConnecting;
   }
@@ -131,43 +147,86 @@ export class SshNodeConnection {
         let settled = false;
         let stdout = '';
         let stderr = '';
+        let outBytes = 0;
+        let errBytes = 0;
+        const outDec = new StringDecoder('utf8');
+        const errDec = new StringDecoder('utf8');
         client.exec(job.cmd, (err, stream) => {
-          if (err) return reject(err);
+          if (err) {
+            // Transport-level exec open error may mean dead socket
+            const e = err as NodeJS.ErrnoException & { level?: string };
+            if (e.level === 'client-socket' || /not connected|socket/i.test(e.message)) {
+              if (this.controlClient === client) {
+                try {
+                  client.end();
+                } catch {}
+                this.controlClient = null;
+              }
+            }
+            return reject(err);
+          }
           const timer = setTimeout(() => {
             if (!settled) {
               settled = true;
-              stream.close();
-              stream.destroy();
+              try {
+                stream.close();
+                stream.destroy();
+              } catch {}
+              // Do NOT tear down the shared controlClient on a single command timeout
               reject(new Error(`SSH exec timeout after ${job.timeoutMs}ms`));
             }
           }, job.timeoutMs);
 
+          stream.on('error', (sErr: Error) => {
+            clearTimeout(timer);
+            if (!settled) {
+              settled = true;
+              reject(sErr);
+            }
+          });
+          stream.stderr.on('error', () => {});
+
           stream.on('data', (d: Buffer) => {
-            stdout += d.toString('utf8');
+            if (outBytes < MAX_EXEC_BUFFER_BYTES) {
+              stdout += outDec.write(d);
+              outBytes += d.length;
+            }
           });
           stream.stderr.on('data', (d: Buffer) => {
-            stderr += d.toString('utf8');
+            if (errBytes < MAX_EXEC_BUFFER_BYTES) {
+              stderr += errDec.write(d);
+              errBytes += d.length;
+            }
           });
           stream.on('close', (code: number | null) => {
             clearTimeout(timer);
-            stream.destroy();
+            stdout += outDec.end();
+            stderr += errDec.end();
+            try {
+              stream.destroy();
+            } catch {}
             if (!settled) {
               settled = true;
               resolve({ stdout, stderr, code: code ?? -1 });
             }
           });
-          if (job.stdin !== undefined) stream.end(job.stdin);
+          if (job.stdin !== undefined) {
+            try {
+              stream.end(job.stdin);
+            } catch {}
+          }
         });
       });
       job.resolve(res);
     } catch (e) {
-      if (this.controlClient) {
+      const errMsg = e instanceof Error ? e.message : String(e);
+      if (!errMsg.startsWith('SSH exec timeout') && this.controlClient && /socket|connection|reset|closed|timeout/i.test(errMsg)) {
         try {
           this.controlClient.end();
         } catch {}
         this.controlClient = null;
       }
-      job.reject(e instanceof Error ? e : new Error(String(e)));
+      job.reject(e instanceof Error ? e : new Error(errMsg));
     } finally {
       this.activeExecs--;
       this.drainQueue();
@@ -187,15 +246,25 @@ export class SshNodeConnection {
       onStderrChunk?: (chunk: string) => void;
     },
   ): Promise<{ code: number; stderr: string }> {
+    if (opts.signal?.aborted) {
+      return { code: 130, stderr: 'Aborted by user' };
+    }
     let slot = this.streamClients.find((p) => p.activeChannels < 5);
     if (!slot) {
       const client = await this.connectNewClient();
+      if (opts.signal?.aborted) {
+        try {
+          client.end();
+        } catch {}
+        return { code: 130, stderr: 'Aborted by user' };
+      }
       slot = { client, activeChannels: 0 };
       this.streamClients.push(slot);
       const remove = () => {
         this.streamClients = this.streamClients.filter((p) => p.client !== client);
       };
       client.on('close', remove);
+      client.on('end', remove);
       client.on('error', remove);
     }
     slot.activeChannels++;
@@ -210,13 +279,24 @@ export class SshNodeConnection {
 
         let buf = '';
         let stderr = '';
+        let errBytes = 0;
         let finished = false;
+        const outDec = new StringDecoder('utf8');
+        const errDec = new StringDecoder('utf8');
 
         const cleanup = () => {
           if (finished) return;
           finished = true;
           targetSlot.activeChannels = Math.max(0, targetSlot.activeChannels - 1);
           if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+        };
+
+        const emitSafeLine = (line: string) => {
+          try {
+            opts.onStdoutLine(line);
+          } catch {
+            // Never let a parser callback exception leak the SSH slot
+          }
         };
 
         const onAbort = () => {
@@ -237,32 +317,50 @@ export class SshNodeConnection {
           opts.signal.addEventListener('abort', onAbort);
         }
 
+        stream.on('error', (sErr: Error) => {
+          cleanup();
+          resolve({ code: -1, stderr: stderr || sErr.message });
+        });
+        stream.stderr.on('error', () => {});
+
         stream.on('data', (d: Buffer) => {
-          buf += d.toString('utf8');
+          buf += outDec.write(d);
           let nl = buf.indexOf('\n');
           while (nl !== -1) {
             const line = buf.slice(0, nl).replace(/\r$/, '');
             buf = buf.slice(nl + 1);
-            if (line.trim()) opts.onStdoutLine(line);
+            if (line.trim()) emitSafeLine(line);
             nl = buf.indexOf('\n');
+          }
+          if (buf.length > MAX_LINE_BUFFER_BYTES) {
+            buf = buf.slice(-65_536);
           }
         });
 
         stream.stderr.on('data', (d: Buffer) => {
-          const text = d.toString('utf8');
-          stderr += text;
+          const text = errDec.write(d);
+          if (errBytes < MAX_EXEC_BUFFER_BYTES) {
+            stderr += text;
+            errBytes += d.length;
+          }
           opts.onStderrChunk?.(text);
         });
 
         stream.on('close', (code: number | null) => {
-          if (buf.trim()) opts.onStdoutLine(buf.trim());
+          buf += outDec.end();
+          stderr += errDec.end();
+          if (buf.trim()) emitSafeLine(buf.trim());
           cleanup();
-          stream.destroy();
+          try {
+            stream.destroy();
+          } catch {}
           resolve({ code: code ?? -1, stderr });
         });
 
         if (opts.stdin !== undefined) {
-          stream.end(opts.stdin);
+          try {
+            stream.end(opts.stdin);
+          } catch {}
         }
       });
     });
@@ -308,6 +406,8 @@ export class SshNodeConnection {
   }
 
   public closeAll() {
+    this.configGen++;
+    this.controlConnecting = null;
     if (this.controlClient) {
       try {
         this.controlClient.end();

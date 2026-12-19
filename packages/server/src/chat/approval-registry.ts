@@ -58,20 +58,26 @@ class ApprovalRegistry {
     };
 
     this.records.set(id, record);
-    // Keep map bounded
-    if (this.records.size > 120) {
+    // Keep non-pending history bounded
+    while (this.records.size > 120) {
       const oldest = Array.from(this.records.values())
         .filter((r) => r.status !== 'pending')
         .sort((a, b) => a.createdAt - b.createdAt)[0];
-      if (oldest) this.records.delete(oldest.id);
+      if (!oldest) break;
+      this.records.delete(oldest.id);
     }
     hubEvents.broadcast('approval.updated', record);
 
     const timeoutMs = input.timeoutMs ?? 10 * 60_000;
+    const timeoutLabel =
+      timeoutMs >= 60_000
+        ? `${Math.round(timeoutMs / 60_000)} 分钟`
+        : `${Math.max(1, Math.round(timeoutMs / 1000))} 秒`;
     return new Promise<ApprovalOutcome>((resolve) => {
       const timer = setTimeout(() => {
-        this.finish(id, false, false, '等待用户审批超时（10 分钟）');
+        this.finish(id, false, false, `等待用户审批超时（${timeoutLabel}）`);
       }, timeoutMs);
+      timer.unref?.();
       this.waiters.set(id, { resolve, timer });
     });
   }
@@ -86,9 +92,9 @@ class ApprovalRegistry {
     this.finish(id, approved, allowAlways, note);
 
     if (allowAlways) {
-      // Auto-approve any other pending requests in the same conversation
+      // Auto-approve other non-high-risk pending requests in the same conversation
       for (const other of this.records.values()) {
-        if (other.conversationId === rec.conversationId && other.status === 'pending') {
+        if (other.conversationId === rec.conversationId && other.status === 'pending' && other.riskLevel !== 'high') {
           this.finish(other.id, true, true, '已开启本对话自动放行');
         }
       }
@@ -99,6 +105,22 @@ class ApprovalRegistry {
   denyAllForConversation(conversationId: string, reason = '已停止当前运行') {
     for (const rec of this.records.values()) {
       if (rec.conversationId === conversationId && rec.status === 'pending') {
+        this.finish(rec.id, false, false, reason);
+      }
+    }
+  }
+
+  denyAllForNode(nodeId: string, reason = '节点已删除') {
+    for (const rec of this.records.values()) {
+      if (rec.nodeId === nodeId && rec.status === 'pending') {
+        this.finish(rec.id, false, false, reason);
+      }
+    }
+  }
+
+  denyAll(reason = '服务正在重启') {
+    for (const rec of this.records.values()) {
+      if (rec.status === 'pending') {
         this.finish(rec.id, false, false, reason);
       }
     }

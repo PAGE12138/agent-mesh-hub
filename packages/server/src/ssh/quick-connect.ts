@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import type { NodeRecord } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshNodeConnection, SshPoolManager } from './node-pool.js';
 import { hubEvents } from '../events.js';
@@ -212,10 +213,16 @@ export async function quickConnectNode(
   const { username, host, port } = parseTarget(input.target);
   const { keyPath, pubKey } = ensureHubPublicKey();
 
-  const hostSuffix = host.split('.').pop() || host.replace(/[^a-zA-Z0-9]/g, '');
-  const slugBase = `${username}-${hostSuffix}`.toLowerCase().replace(/[^a-z0-9._-]/g, '-');
+  // Reuse existing node ID when re-connecting the exact same user@host:port;
+  // otherwise derive a collision-free ID from full username + normalized host (+ port if non-22).
+  const existingMatch = store
+    .listNodes()
+    .find((n) => n.host === host && n.port === port && n.username === username);
+  const safeHost = host.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'host';
+  const portSuffix = port !== 22 ? `-${port}` : '';
+  const slugBase = existingMatch?.id || `${username}-${safeHost}${portSuffix}`.toLowerCase().replace(/[^a-z0-9._-]/g, '-');
 
-  const tempRecord = store.upsertNode({
+  const candidateRecord: NodeRecord = existingMatch || {
     id: slugBase,
     name: input.name?.trim() || `${username}@${host}`,
     host,
@@ -227,17 +234,25 @@ export async function quickConnectNode(
     maxConcurrency: 1,
     minFreeMemMb: 180,
     lowMemoryMode: false,
-  });
+    worktreeRoot: '~/agenthub',
+    status: 'offline',
+    memTotalMb: null,
+    memAvailMb: null,
+    loadAvg: null,
+    hasTmux: false,
+    lastError: null,
+    lastSeenAt: null,
+    createdAt: Date.now(),
+  };
 
-  let conn = pools.get(tempRecord);
+  let conn = pools.get(candidateRecord);
   let info;
 
   try {
     info = await runDiscoveryOnConn(conn);
   } catch (firstErr) {
     if (!input.password) {
-      store.deleteNode(slugBase);
-      pools.remove(slugBase);
+      if (!existingMatch) pools.remove(slugBase);
       throw new Error(
         `免密连接失败（${(firstErr as Error).message}）。请填写一次性 SSH 密码自动配置免密，或在目标机器粘贴中控公钥后再试。`,
       );
@@ -251,11 +266,10 @@ export async function quickConnectNode(
         pubKey,
       });
       pools.remove(slugBase);
-      conn = pools.get(tempRecord);
+      conn = pools.get(candidateRecord);
       info = await runDiscoveryOnConn(conn);
     } catch (pwErr) {
-      store.deleteNode(slugBase);
-      pools.remove(slugBase);
+      if (!existingMatch) pools.remove(slugBase);
       throw pwErr;
     }
   }

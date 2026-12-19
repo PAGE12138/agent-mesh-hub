@@ -1,5 +1,6 @@
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS nodes (
   id TEXT PRIMARY KEY,
@@ -42,6 +43,7 @@ CREATE TABLE IF NOT EXISTS conversations (
   agent TEXT NOT NULL DEFAULT 'agy',
   model TEXT NOT NULL DEFAULT '',
   cwd TEXT NOT NULL DEFAULT '~',
+  permission_mode TEXT NOT NULL DEFAULT 'auto',
   remote_session_id TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -52,8 +54,10 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
   role TEXT NOT NULL,
   content TEXT NOT NULL DEFAULT '',
+  attachments_json TEXT NOT NULL DEFAULT '[]',
   mentions_json TEXT NOT NULL DEFAULT '[]',
   steps_json TEXT NOT NULL DEFAULT '[]',
+  usage_json TEXT,
   status TEXT NOT NULL DEFAULT 'done',
   node_id TEXT NOT NULL,
   agent TEXT NOT NULL,
@@ -88,3 +92,11 @@ CREATE TABLE IF NOT EXISTS model_cache (
   live INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_messages_conv_time ON chat_messages(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_status ON chat_messages(status);
+CREATE INDEX IF NOT EXISTS idx_delegations_conv_status ON delegations(conversation_id, status);
+CREATE INDEX IF NOT EXISTS idx_delegations_started ON delegations(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_conversations_remote_sid ON conversations(node_id, agent, remote_session_id);
+CREATE INDEX IF NOT EXISTS idx_workspaces_node ON workspaces(node_id);

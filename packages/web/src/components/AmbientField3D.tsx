@@ -1,138 +1,146 @@
 import { useEffect, useRef } from 'react';
-import * as THREE from 'three';
 import { useAppStore } from '../store';
 
 /**
- * Ultra-refined Three.js spatial particle horizon.
- * Adapts seamlessly between obsidian dark mode and ceramic light mode.
+ * Lightweight Canvas 2D perspective particle horizon (zero Three.js bundle weight).
+ * Respects prefers-reduced-motion and pauses rAF when tab is hidden.
  */
 export function AmbientField3D() {
-  const mountRef = useRef<HTMLDivElement | null>(null);
-  const matRef = useRef<THREE.PointsMaterial | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const theme = useAppStore((s) => s.theme);
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
 
   useEffect(() => {
-    if (!matRef.current) return;
-    if (theme === 'light') {
-      matRef.current.color.setHex(0x94a3b8);
-      matRef.current.opacity = 0.1;
-    } else {
-      matRef.current.color.setHex(0xd4d4d8);
-      matRef.current.opacity = 0.25;
-    }
-    matRef.current.needsUpdate = true;
-  }, [theme]);
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
 
-  useEffect(() => {
-    const container = mountRef.current;
-    if (!container) return;
+    const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    let reducedMotion = Boolean(motionQuery?.matches);
 
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' });
-    } catch {
-      return;
-    }
-
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 100);
-    camera.position.set(0, 1.4, 9.5);
-
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-    renderer.setSize(container.clientWidth, container.clientHeight);
-    container.appendChild(renderer.domElement);
-
-    // Subtle floating horizon wave of fine dust points
-    const cols = 28;
-    const rows = 14;
-    const count = cols * rows;
-    const positions = new Float32Array(count * 3);
-    const baseY = new Float32Array(count);
-
-    let idx = 0;
-    for (let x = 0; x < cols; x++) {
-      for (let z = 0; z < rows; z++) {
-        const px = (x - cols / 2) * 0.78;
-        const pz = (z - rows / 2) * 0.78 - 2.5;
-        const py = -2.2 + Math.sin(x * 0.25) * 0.25;
-        positions[idx * 3] = px;
-        positions[idx * 3 + 1] = py;
-        positions[idx * 3 + 2] = pz;
-        baseY[idx] = py;
-        idx++;
-      }
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const isLight = document.documentElement.dataset.theme === 'light';
-    const mat = new THREE.PointsMaterial({
-      color: isLight ? 0x94a3b8 : 0xd4d4d8,
-      size: 0.028,
-      transparent: true,
-      opacity: isLight ? 0.1 : 0.25,
-    });
-    matRef.current = mat;
-    const field = new THREE.Points(geo, mat);
-    scene.add(field);
-
+    const cols = 26;
+    const rows = 13;
+    const fov = 340;
+    const camZ = 14;
+    let width = 0;
+    let height = 0;
+    let dpr = 1;
     let targetX = 0;
-    let targetY = 1.4;
-    const onMove = (e: MouseEvent) => {
-      targetX = (e.clientX / window.innerWidth - 0.5) * 0.35;
-      targetY = 1.4 - (e.clientY / window.innerHeight - 0.5) * 0.2;
-    };
-    window.addEventListener('mousemove', onMove, { passive: true });
-
-    const onResize = () => {
-      if (!container) return;
-      camera.aspect = container.clientWidth / container.clientHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(container.clientWidth, container.clientHeight);
-    };
-    window.addEventListener('resize', onResize);
-
-    let rafId = 0;
-    let hidden = document.hidden;
+    let targetY = 0;
+    let curX = 0;
+    let curY = 0;
     let t = 0;
-    const onVisibility = () => {
-      hidden = document.hidden;
-    };
-    document.addEventListener('visibilitychange', onVisibility);
+    let rafId = 0;
+    let disposed = false;
 
-    const animate = () => {
-      rafId = requestAnimationFrame(animate);
-      if (hidden) return;
-      t += 0.008;
-      const posAttr = geo.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < count; i++) {
-        const px = posAttr.getX(i);
-        const pz = posAttr.getZ(i);
-        posAttr.setY(i, baseY[i] + Math.sin(px * 0.32 + t) * 0.16 + Math.cos(pz * 0.38 + t * 0.7) * 0.14);
+    const resize = () => {
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = Math.max(1, Math.floor(width * dpr));
+      canvas.height = Math.max(1, Math.floor(height * dpr));
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (reducedMotion) drawFrame();
+    };
+
+    const drawFrame = () => {
+      ctx.clearRect(0, 0, width, height);
+      const isLight = themeRef.current === 'light';
+      ctx.fillStyle = isLight ? 'rgba(100, 116, 139, 0.16)' : 'rgba(212, 212, 216, 0.24)';
+
+      curX += (targetX - curX) * 0.035;
+      curY += (targetY - curY) * 0.035;
+
+      const horizonY = height * 0.62;
+      for (let x = 0; x < cols; x++) {
+        for (let z = 0; z < rows; z++) {
+          const px = (x - (cols - 1) / 2) * 0.85 - curX * 0.9;
+          const pz = (z - rows / 2) * 0.95 + camZ;
+          if (pz <= 1) continue;
+          const wave = Math.sin(px * 0.34 + t) * 0.22 + Math.cos(pz * 0.38 + t * 0.72) * 0.18;
+          const py = 2.6 + wave - curY * 0.45;
+          const scale = fov / pz;
+          const sx = width / 2 + px * scale * 2.2;
+          const sy = horizonY + py * scale;
+          if (sx < -4 || sx > width + 4 || sy < -4 || sy > height + 4) continue;
+          const r = Math.max(0.7, Math.min(1.65, scale * 0.042));
+          ctx.beginPath();
+          ctx.arc(sx, sy, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
-      posAttr.needsUpdate = true;
-
-      camera.position.x += (targetX - camera.position.x) * 0.02;
-      camera.position.y += (targetY - camera.position.y) * 0.02;
-      camera.lookAt(0, -1.2, -3);
-      renderer.render(scene, camera);
     };
-    animate();
+
+    const tick = () => {
+      rafId = 0;
+      if (disposed || document.hidden || reducedMotion) return;
+      t += 0.0085;
+      drawFrame();
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const start = () => {
+      if (!rafId && !disposed && !document.hidden && !reducedMotion) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    const onMove = (e: MouseEvent) => {
+      targetX = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 1.2;
+      targetY = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 0.8;
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        drawFrame();
+        start();
+      }
+    };
+
+    const onMotionChange = (e: MediaQueryListEvent) => {
+      reducedMotion = e.matches;
+      if (reducedMotion && rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        drawFrame();
+      } else {
+        start();
+      }
+    };
+
+    resize();
+    drawFrame();
+    start();
+
+    window.addEventListener('resize', resize, { passive: true });
+    window.addEventListener('mousemove', onMove, { passive: true });
+    document.addEventListener('visibilitychange', onVisibility);
+    motionQuery?.addEventListener?.('change', onMotionChange);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      disposed = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resize);
       window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('resize', onResize);
       document.removeEventListener('visibilitychange', onVisibility);
-      geo.dispose();
-      mat.dispose();
-      matRef.current = null;
-      renderer.dispose();
-      if (renderer.domElement.parentNode === container) {
-        container.removeChild(renderer.domElement);
-      }
+      motionQuery?.removeEventListener?.('change', onMotionChange);
     };
   }, []);
 
-  return <div ref={mountRef} className="pointer-events-none fixed inset-0 z-0 opacity-75" aria-hidden="true" />;
+  return (
+    <canvas
+      ref={canvasRef}
+      className="pointer-events-none fixed inset-0 z-0 opacity-75"
+      aria-hidden="true"
+    />
+  );
 }

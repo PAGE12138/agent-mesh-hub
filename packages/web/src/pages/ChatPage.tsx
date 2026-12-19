@@ -9,6 +9,8 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
+  FileText,
   GitBranch,
   GitFork,
   History,
@@ -16,6 +18,7 @@ import {
   Network,
   PanelRightClose,
   PanelRightOpen,
+  Paperclip,
   Pencil,
   Play,
   RefreshCw,
@@ -30,7 +33,7 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
-import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, NodeRecord, PermissionMode, SlashCommandOption } from '@agenthub/shared';
+import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, NodeRecord, PastedTextBlock, PermissionMode, SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
 import { AgentActivityFeed } from '../components/AgentActivityFeed';
@@ -43,8 +46,43 @@ import { MarkdownView } from '../components/MarkdownView';
 import { ArtifactPreviewModal, type PreviewArtifact } from '../components/ArtifactPreviewModal';
 import { MentionCascadeMenu, type MentionSelection } from '../components/MentionCascadeMenu';
 import { SlashCommandMenu } from '../components/SlashCommandMenu';
-import { Button, Card } from '../components/ui/primitives';
+import { Button, Card, Modal, useEscapeKey } from '../components/ui/primitives';
 import { copyToClipboard } from '../lib/clipboard';
+
+const PASTE_CHIP_MIN_CHARS = 600;
+const PASTE_CHIP_MIN_LINES = 12;
+const MAX_ATTACHMENTS = 10;
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const IMAGE_FILE_EXT_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
+
+function isImageAttachment(att: ChatAttachment): boolean {
+  if (att.kind === 'image') return true;
+  if (att.kind === 'file') return false;
+  return att.mimeType.startsWith('image/') || IMAGE_FILE_EXT_RE.test(att.name || att.url);
+}
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatCharCount(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${n}`;
+}
+
+function composeOutgoingContent(typedText: string, blocks?: PastedTextBlock[]): string {
+  const parts: string[] = [];
+  if (blocks && blocks.length > 0) {
+    for (const b of blocks) {
+      if (b.text) parts.push(b.text);
+    }
+  }
+  const cleanTyped = typedText.trim();
+  if (cleanTyped) parts.push(cleanTyped);
+  return parts.join('\n\n');
+}
 
 function formatMsgTime(ts: number): string {
   const d = new Date(ts || Date.now());
@@ -146,7 +184,8 @@ function convertPastedHtmlWithTables(html: string): string | null {
 }
 
 function renderUserTextWithMentions(text: string) {
-  const slashMatch = text.match(/^(\/[a-zA-Z0-9._-]+)([\s\S]*)$/);
+  // Match leading slash commands only (never absolute paths like /home/user/foo)
+  const slashMatch = text.match(/^(\/[a-zA-Z0-9._-]+)(?=\s|$)([\s\S]*)$/);
   const leadingSlash = slashMatch ? slashMatch[1] : null;
   const body = slashMatch ? slashMatch[2] : text;
   const parts = body.split(/(@[a-zA-Z0-9._-]+(?:\/(?:agy|claude|codex|penguin))?(?:#[^\s，。！？,]+)?)/g);
@@ -409,6 +448,7 @@ function AssistantMessageBlock({
           <MarkdownView
             content={msg.content}
             nodeId={msg.nodeId}
+            streaming={msg.status === 'streaming'}
             onOpenArtifact={onOpenArtifact}
             onPreviewImage={onPreviewImage}
           />
@@ -507,6 +547,8 @@ function UserMessageBlock({
     try {
       await onEditRerun(draft.trim());
       setEditing(false);
+    } catch {
+      // Keep editor open so user never loses edited text
     } finally {
       setSubmitting(false);
     }
@@ -555,21 +597,39 @@ function UserMessageBlock({
       <div className="max-w-[88%] rounded-2xl border border-white/[0.09] bg-white/[0.055] px-4 py-3 text-[14px] leading-relaxed text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
         {msg.attachments && msg.attachments.length > 0 && (
           <div className="mb-2.5 flex flex-wrap gap-2">
-            {msg.attachments.map((att) => (
-              <button
-                key={att.id}
-                type="button"
-                onClick={() => onPreviewImage?.(att)}
-                title={`点击查看大图 · ${att.name}`}
-                className="group/img relative overflow-hidden rounded-xl border border-white/[0.12] bg-black/20 cursor-pointer"
-              >
-                <img
-                  src={att.url}
-                  alt={att.name}
-                  className="h-24 max-w-[200px] object-cover transition-transform duration-150 group-hover/img:scale-[1.03]"
-                />
-              </button>
-            ))}
+            {msg.attachments.map((att) =>
+              isImageAttachment(att) ? (
+                <button
+                  key={att.id}
+                  type="button"
+                  onClick={() => onPreviewImage?.(att)}
+                  title={att.name}
+                  className="group/img relative overflow-hidden rounded-xl border border-white/[0.12] bg-black/20 cursor-pointer"
+                >
+                  <img
+                    src={att.url}
+                    alt={att.name}
+                    className="h-24 max-w-[200px] object-cover transition-transform duration-150 group-hover/img:scale-[1.03]"
+                  />
+                </button>
+              ) : (
+                <a
+                  key={att.id}
+                  href={`${att.url}?download=1&name=${encodeURIComponent(att.name)}`}
+                  download={att.name}
+                  className="inline-flex max-w-[260px] items-center gap-2 rounded-xl border border-white/[0.12] bg-black/25 px-3 py-2 text-xs text-zinc-200 no-underline transition-colors hover:border-sky-400/35 hover:bg-white/[0.06]"
+                >
+                  <FileText className="h-4 w-4 shrink-0 text-sky-400" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{att.name}</span>
+                    <span className="font-mono-code block text-[10px] text-zinc-500">
+                      {formatFileSize(att.size)}
+                    </span>
+                  </span>
+                  <Download className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                </a>
+              ),
+            )}
           </div>
         )}
         {hasRichMarkdown(msg.content) ? (
@@ -632,6 +692,7 @@ export function ChatPage({
     activeChatId,
     messagesByChat,
     queuedByChat,
+    queuePausedByChat,
     delegations,
     approvals,
     commandsCache,
@@ -642,9 +703,11 @@ export function ChatPage({
     createNewChat,
     setActiveChatId,
     setMessagesLocal,
+    upsertMessageLocal,
     enqueueMessage,
     shiftQueuedMessage,
     removeQueuedMessage,
+    setQueuePaused,
     upsertConversationLocal,
     showToast,
   } = useAppStore();
@@ -652,6 +715,7 @@ export function ChatPage({
   const activeConv = conversations.find((c) => c.id === activeChatId) || null;
   const messages = activeChatId ? messagesByChat[activeChatId] || [] : [];
   const chatQueue = activeChatId ? queuedByChat[activeChatId] || [] : [];
+  const queuePaused = activeChatId ? Boolean(queuePausedByChat[activeChatId]) : false;
   const streamingMsg = messages.find((m) => m.status === 'streaming') || null;
   const isStreaming = Boolean(streamingMsg);
 
@@ -669,10 +733,23 @@ export function ChatPage({
   const [previewArtifact, setPreviewArtifact] = useState<PreviewArtifact | null>(null);
   const [lightboxImage, setLightboxImage] = useState<ChatAttachment | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
-  const [uploadingImage, setUploadingImage] = useState(false);
+  const [pastedBlocks, setPastedBlocks] = useState<PastedTextBlock[]>([]);
+  const [editingPasteId, setEditingPasteId] = useState<string | null>(null);
+  const [editingPasteDraft, setEditingPasteDraft] = useState('');
+  const [confirmAction, setConfirmAction] = useState<{
+    kind: 'rollback' | 'regenerate';
+    messageId: string;
+  } | null>(null);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
   const [dragActive, setDragActive] = useState(false);
-  const [queuePaused, setQueuePaused] = useState(false);
+  const dragDepthRef = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const slashToggleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
   const dispatchingQueueRef = useRef(false);
+
+  useEscapeKey(Boolean(lightboxImage), () => setLightboxImage(null));
 
   const selectedNodeId = activeConv?.nodeId || draftNodeId || defaultNode?.id || '';
   const selectedAgent = activeConv?.agent || draftAgent;
@@ -710,9 +787,17 @@ export function ChatPage({
     setSlashIndex(0);
   }, [slashQuery, selectedNodeId, selectedAgent]);
 
+  const chatApprovals = activeChatId ? approvals.filter((a) => a.conversationId === activeChatId) : [];
+
   useEffect(() => {
+    stickToBottomRef.current = true;
+    scrollEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+  }, [activeChatId]);
+
+  useEffect(() => {
+    if (!stickToBottomRef.current) return;
     scrollEndRef.current?.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth', block: 'end' });
-  }, [messages.length, messages[messages.length - 1]?.content?.length, approvals.length, isStreaming]);
+  }, [messages.length, messages[messages.length - 1]?.content?.length, chatApprovals.length, isStreaming]);
 
   const handleSelectAgent = async (nodeId: string, agent: AgentType) => {
     const switchingNode = nodeId !== selectedNodeId;
@@ -727,19 +812,33 @@ export function ChatPage({
     setDraftWorkspaceId(nextWsId);
 
     if (activeConv) {
-      await api.updateChat(activeConv.id, {
-        nodeId,
-        agent,
-        model: '',
-        ...(switchingNode ? { cwd: nextCwd, workspaceId: nextWsId } : {}),
-      });
-      showToast(`已切换 -> ${nodeId} / ${agent}（目录：${nextCwd}）`);
+      try {
+        const { conversation } = await api.updateChat(activeConv.id, {
+          nodeId,
+          agent,
+          model: '',
+          ...(switchingNode ? { cwd: nextCwd, workspaceId: nextWsId } : {}),
+        });
+        upsertConversationLocal(conversation);
+        showToast(`已切换 -> ${nodeId} / ${agent}（目录：${nextCwd}）`);
+      } catch (err) {
+        showToast(`切换失败: ${(err as Error).message}`);
+      }
     }
   };
 
   const handleSelectModel = async (model: string) => {
     setDraftModel(model);
-    if (activeConv) await api.updateChat(activeConv.id, { model });
+    if (activeConv) {
+      try {
+        const { conversation } = await api.updateChat(activeConv.id, { model });
+        upsertConversationLocal(conversation);
+        showToast(model ? `已切换模型：${model}` : '已恢复远端默认模型');
+      } catch (err) {
+        showToast(`模型切换失败: ${(err as Error).message}`);
+      }
+      return;
+    }
     showToast(model ? `已切换模型：${model}` : '已恢复远端默认模型');
   };
 
@@ -747,8 +846,13 @@ export function ChatPage({
     const next: PermissionMode = selectedPermissionMode === 'ask' ? 'auto' : 'ask';
     setDraftPermissionMode(next);
     if (activeConv) {
-      const { conversation } = await api.updateChat(activeConv.id, { permissionMode: next });
-      upsertConversationLocal(conversation);
+      try {
+        const { conversation } = await api.updateChat(activeConv.id, { permissionMode: next });
+        upsertConversationLocal(conversation);
+      } catch (err) {
+        showToast(`权限模式切换失败: ${(err as Error).message}`);
+        return;
+      }
     }
     showToast(
       next === 'ask'
@@ -761,7 +865,15 @@ export function ChatPage({
     const clean = nextCwd.trim() || '~';
     setDraftCwd(clean);
     setDraftWorkspaceId(null);
-    if (activeConv) await api.updateChat(activeConv.id, { cwd: clean, workspaceId: null });
+    if (activeConv) {
+      try {
+        const { conversation } = await api.updateChat(activeConv.id, { cwd: clean, workspaceId: null });
+        upsertConversationLocal(conversation);
+      } catch (err) {
+        showToast(`目录更新失败: ${(err as Error).message}`);
+        return;
+      }
+    }
     showToast(`工作目录已更新为 ${clean}`);
   };
 
@@ -772,13 +884,19 @@ export function ChatPage({
     setDraftCwd(ws.path);
     setDraftModel('');
     if (activeConv) {
-      await api.updateChat(activeConv.id, {
-        workspaceId: ws.id,
-        nodeId: ws.nodeId,
-        agent: ws.defaultAgent,
-        cwd: ws.path,
-        model: '',
-      });
+      try {
+        const { conversation } = await api.updateChat(activeConv.id, {
+          workspaceId: ws.id,
+          nodeId: ws.nodeId,
+          agent: ws.defaultAgent,
+          cwd: ws.path,
+          model: '',
+        });
+        upsertConversationLocal(conversation);
+      } catch (err) {
+        showToast(`切换工作区失败: ${(err as Error).message}`);
+        return;
+      }
     }
     showToast(`已切换工作区：${ws.name} (${ws.path})`);
   };
@@ -817,6 +935,7 @@ export function ChatPage({
       showToast('已更新该条消息并重新运行');
     } catch (err) {
       showToast(`重跑失败: ${(err as Error).message}`);
+      throw err;
     }
   };
 
@@ -942,7 +1061,7 @@ export function ChatPage({
       const safeFile = activeConv.title.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 48) || 'conversation';
       a.download = `${safeFile}.md`;
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast(`已导出 ${safeFile}.md`);
       return true;
     }
@@ -1014,82 +1133,98 @@ export function ChatPage({
     setTimeout(() => textareaRef.current?.focus(), 0);
   };
 
-  const uploadImageFiles = async (files: File[]) => {
-    const imgs = files.filter((f) => f.type.startsWith('image/'));
-    if (imgs.length === 0) return;
-    if (pendingAttachments.length + imgs.length > 6) {
-      showToast('单条消息最多附带 6 张图片');
+  const addPastedTextBlock = (rawText: string) => {
+    const lineCount = rawText.split(/\r?\n/).length;
+    const block: PastedTextBlock = {
+      id: `paste-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      text: rawText,
+      lines: lineCount,
+      chars: rawText.length,
+      createdAt: Date.now(),
+    };
+    setPastedBlocks((prev) => [...prev, block]);
+  };
+
+  const uploadFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const room = Math.max(0, MAX_ATTACHMENTS - pendingAttachments.length);
+    if (files.length > room) {
+      showToast(`单条消息最多附带 ${MAX_ATTACHMENTS} 个附件`);
     }
-    const batch = imgs.slice(0, Math.max(0, 6 - pendingAttachments.length));
+    const batch = files.slice(0, room);
     if (batch.length === 0) return;
 
-    setUploadingImage(true);
+    setUploadingFiles(true);
     try {
       for (const file of batch) {
-        if (file.size > 12 * 1024 * 1024) {
-          showToast(`图片 ${file.name} 超过 12 MB 限制`);
+        if (file.size > MAX_UPLOAD_BYTES) {
+          showToast(`文件 ${file.name} 超过 50 MB 限制`);
           continue;
         }
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('读取图片失败'));
-          reader.readAsDataURL(file);
-        });
-        const { attachment } = await api.uploadImage({
-          name: file.name || `screenshot-${Date.now()}.png`,
-          mimeType: file.type || 'image/png',
-          dataBase64: dataUrl,
-        });
+        if (file.size === 0) {
+          showToast(`文件 ${file.name} 为空文件`);
+          continue;
+        }
+        const { attachment } = await api.uploadFile(file);
         setPendingAttachments((prev) => [...prev, attachment]);
       }
     } catch (err) {
-      showToast(`上传图片失败: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(`上传附件失败: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      setUploadingImage(false);
+      setUploadingFiles(false);
     }
   };
-
-  // Reset queue pause when switching conversations
-  useEffect(() => {
-    setQueuePaused(false);
-  }, [activeChatId]);
 
   // Auto-dispatch next queued follow-up message as soon as the active turn finishes
   useEffect(() => {
     if (!activeChatId || isStreaming || queuePaused || chatQueue.length === 0 || dispatchingQueueRef.current) {
       return;
     }
+    const head = chatQueue[0];
+    if (!head) return;
     dispatchingQueueRef.current = true;
-    const nextItem = shiftQueuedMessage(activeChatId);
-    if (!nextItem) {
-      dispatchingQueueRef.current = false;
-      return;
-    }
+    const composed = composeOutgoingContent(head.content, head.pastedBlocks);
     void api
       .sendMessage(activeChatId, {
-        content: nextItem.content,
-        attachments: nextItem.attachments,
-        mentions: nextItem.mentions,
-        nodeId: nextItem.nodeId,
-        agent: nextItem.agent,
-        model: nextItem.model,
-        cwd: nextItem.cwd,
+        content: composed,
+        attachments: head.attachments,
+        mentions: head.mentions,
+        nodeId: head.nodeId,
+        agent: head.agent,
+        model: head.model,
+        cwd: head.cwd,
+      })
+      .then((res) => {
+        shiftQueuedMessage(activeChatId);
+        upsertMessageLocal(res.userMessage);
+        upsertMessageLocal(res.assistantMessage);
+        stickToBottomRef.current = true;
       })
       .catch((err) => {
-        showToast(`排队消息发送失败: ${(err as Error).message}`);
+        setQueuePaused(activeChatId, true);
+        showToast(`排队消息发送失败，已暂停队列: ${(err as Error).message}`);
       })
       .finally(() => {
         dispatchingQueueRef.current = false;
       });
-  }, [activeChatId, isStreaming, queuePaused, chatQueue.length, shiftQueuedMessage, showToast]);
+  }, [
+    activeChatId,
+    isStreaming,
+    queuePaused,
+    chatQueue,
+    shiftQueuedMessage,
+    upsertMessageLocal,
+    setQueuePaused,
+    showToast,
+  ]);
 
   const handleSend = async () => {
-    const text = input.trim();
-    if ((!text && pendingAttachments.length === 0) || uploadingImage) return;
+    const typedText = input.trim();
+    const composedText = composeOutgoingContent(typedText, pastedBlocks);
+    if ((!composedText && pendingAttachments.length === 0) || uploadingFiles) return;
     setSlashQuery(null);
-    if (text.startsWith('/') && pendingAttachments.length === 0) {
-      const handled = await tryExecuteOvisSlashCommand(text);
+    if (typedText.startsWith('/') && pendingAttachments.length === 0 && pastedBlocks.length === 0) {
+      const handled = await tryExecuteOvisSlashCommand(typedText);
       if (handled) {
         setInput('');
         if (textareaRef.current) textareaRef.current.style.height = 'auto';
@@ -1116,9 +1251,10 @@ export function ChatPage({
     }
 
     const attachmentsToSend = [...pendingAttachments];
+    const blocksToSend = [...pastedBlocks];
     const mentions: MentionRef[] = [];
     const mentionRegex = /@([a-zA-Z0-9._-]+)(?:\/(agy|claude|codex|penguin))?(?:#([^\s，。！？,]+))?/g;
-    for (const m of text.matchAll(mentionRegex)) {
+    for (const m of composedText.matchAll(mentionRegex)) {
       const found = nodes.find((n) => n.id === m[1] || n.name === m[1]);
       if (found) {
         const ag = (m[2] as AgentType | undefined) || (found.agents[0] as AgentType) || 'agy';
@@ -1137,16 +1273,19 @@ export function ChatPage({
 
     setInput('');
     setPendingAttachments([]);
+    setPastedBlocks([]);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     setMentionQuery(null);
-    setQueuePaused(false);
+    setQueuePaused(chatId, false);
+    stickToBottomRef.current = true;
 
     // If Agent is currently running, append to per-conversation queue for automatic FIFO execution
     if (isStreaming) {
       enqueueMessage(chatId, {
         id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        content: text,
+        content: typedText,
         attachments: attachmentsToSend,
+        pastedBlocks: blocksToSend,
         mentions,
         nodeId: selectedNodeId,
         agent: selectedAgent,
@@ -1159,8 +1298,8 @@ export function ChatPage({
     }
 
     try {
-      await api.sendMessage(chatId, {
-        content: text,
+      const res = await api.sendMessage(chatId, {
+        content: composedText,
         attachments: attachmentsToSend,
         mentions,
         nodeId: selectedNodeId,
@@ -1168,20 +1307,24 @@ export function ChatPage({
         model: selectedModel,
         cwd: selectedCwd,
       });
+      upsertMessageLocal(res.userMessage);
+      upsertMessageLocal(res.assistantMessage);
     } catch (err) {
+      setInput(typedText);
       setPendingAttachments(attachmentsToSend);
+      setPastedBlocks(blocksToSend);
       showToast(`发送失败: ${(err as Error).message}`);
     }
   };
 
   const handleAbort = async () => {
     if (!activeConv) return;
-    if (chatQueue.length > 0) setQueuePaused(true);
+    if (chatQueue.length > 0) setQueuePaused(activeConv.id, true);
+    const prevMsgs = messagesByChat[activeConv.id] || [];
     // Optimistically stop spinner immediately before server roundtrip returns
-    const curMsgs = messagesByChat[activeConv.id] || [];
     setMessagesLocal(
       activeConv.id,
-      curMsgs.map((m) =>
+      prevMsgs.map((m) =>
         m.status === 'streaming'
           ? {
               ...m,
@@ -1198,6 +1341,7 @@ export function ChatPage({
       setMessagesLocal(activeConv.id, fresh);
       showToast('已停止当前 Agent 及远端派发任务');
     } catch (err) {
+      setMessagesLocal(activeConv.id, prevMsgs);
       showToast(`停止失败: ${(err as Error).message}`);
     }
   };
@@ -1261,17 +1405,19 @@ export function ChatPage({
   const chatDelegations = activeChatId ? delegations.filter((d) => d.conversationId === activeChatId) : [];
   const runningChatDelegations = chatDelegations.filter((d) => d.status === 'running').length;
   const hasChatDelegation = chatDelegations.length > 0;
-  const chatApprovals = activeChatId ? approvals.filter((a) => a.conversationId === activeChatId) : [];
   const pendingChatApprovals = chatApprovals.filter((a) => a.status === 'pending');
 
   const contextStats = useMemo(() => {
     const defaultLimit = inferClientContextWindow(selectedAgent, selectedModel);
-    // Find latest /compact boundary so pre-compaction messages are never counted
+    // Find latest SUCCEEDED /compact boundary so failed compacts never wipe context stats
     let startIdx = 0;
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i].role === 'user' && /^\/compact(?:\s|$)/i.test(messages[i].content.trim())) {
-        startIdx = i + 1;
-        break;
+        const nextAssistant = messages.slice(i + 1).find((m) => m.role === 'assistant');
+        if (nextAssistant && nextAssistant.status !== 'error') {
+          startIdx = i + 1;
+          break;
+        }
       }
     }
     for (let i = messages.length - 1; i >= startIdx; i--) {
@@ -1360,10 +1506,53 @@ export function ChatPage({
     };
   }, [messages, streamingMsg, selectedAgent, selectedModel]);
 
+  const editingPasteBlock = editingPasteId ? pastedBlocks.find((b) => b.id === editingPasteId) || null : null;
+  const hasOutgoingContent = Boolean(input.trim() || pendingAttachments.length > 0 || pastedBlocks.length > 0);
+
   return (
-    <div className="flex h-full flex-col">
+    <div
+      className="relative flex h-full flex-col"
+      onDragEnter={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setDragActive(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+      }}
+      onDragLeave={() => {
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDragActive(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDragActive(false);
+        const dropped = Array.from(e.dataTransfer.files || []);
+        if (dropped.length > 0) void uploadFiles(dropped);
+      }}
+    >
+      <AnimatePresence>
+        {dragActive && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.12 }}
+            className="pointer-events-none absolute inset-4 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-sky-400/60 bg-sky-400/10 backdrop-blur-[2px]"
+          >
+            <div className="flex items-center gap-2 rounded-xl border border-sky-400/35 bg-[#111114]/90 px-4 py-2.5 text-sm font-medium text-sky-200 shadow-lg">
+              <Paperclip className="h-4 w-4 text-sky-400" />
+              <span>松开上传文件或图片</span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Top Control Strip */}
-      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] px-6">
+      <div className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-6 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <AgentPickerPopover
             nodes={nodes}
@@ -1475,7 +1664,14 @@ export function ChatPage({
       </div>
 
       {/* Centered Editorial Chat Stream */}
-      <div className="flex-1 overflow-y-auto px-6 py-8">
+      <div
+        ref={scrollContainerRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+        }}
+        className="flex-1 overflow-y-auto px-6 py-8"
+      >
         <div className="mx-auto max-w-[780px]">
           {messages.length === 0 ? (
             <motion.div
@@ -1529,7 +1725,7 @@ export function ChatPage({
                     }}
                     onEditRerun={(nextText) => handleEditRerun(msg.id, nextText)}
                     onBranch={() => void handleBranch(msg.id)}
-                    onRollback={() => void handleRollback(msg.id, true)}
+                    onRollback={() => setConfirmAction({ kind: 'rollback', messageId: msg.id })}
                     onPreviewImage={(att) => setLightboxImage(att)}
                   />
                 ) : (
@@ -1545,9 +1741,9 @@ export function ChatPage({
                         showToast(ok ? '已复制完整 Markdown 输出' : '复制失败，请手动选中复制'),
                       );
                     }}
-                    onRegenerate={() => void handleRegenerate(msg.id)}
+                    onRegenerate={() => setConfirmAction({ kind: 'regenerate', messageId: msg.id })}
                     onBranch={() => void handleBranch(msg.id)}
-                    onRollback={() => void handleRollback(msg.id, true)}
+                    onRollback={() => setConfirmAction({ kind: 'rollback', messageId: msg.id })}
                     onAbort={() => void handleAbort()}
                     onRetryStalled={() => {
                       const hasTools = msg.steps.some((st) => st.kind === 'tool' || st.kind === 'delegation');
@@ -1595,6 +1791,7 @@ export function ChatPage({
                   }
                 }}
                 onClose={() => setSlashQuery(null)}
+                toggleButtonRef={slashToggleBtnRef}
               />
             )}
             {mentionQuery !== null && nodes.length > 0 && (
@@ -1608,17 +1805,6 @@ export function ChatPage({
           </AnimatePresence>
 
           <Card
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragActive(true);
-            }}
-            onDragLeave={() => setDragActive(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragActive(false);
-              const dropped = Array.from(e.dataTransfer.files || []);
-              if (dropped.length > 0) void uploadImageFiles(dropped);
-            }}
             className={`overflow-hidden border-white/[0.1] bg-[#121216]/90 p-3 shadow-[0_20px_60px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.06)] focus-within:border-white/[0.2] ${
               dragActive ? 'border-sky-400/60 ring-1 ring-sky-400/35' : ''
             }`}
@@ -1632,44 +1818,98 @@ export function ChatPage({
                   {queuePaused && !isStreaming && (
                     <button
                       type="button"
-                      onClick={() => setQueuePaused(false)}
+                      onClick={() => setQueuePaused(activeChatId, false)}
                       className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-sky-400 hover:bg-white/[0.06] cursor-pointer"
                     >
                       <Play className="h-3 w-3" /> 继续发送
                     </button>
                   )}
                 </div>
-                {chatQueue.map((item, idx) => (
+                {chatQueue.map((item, idx) => {
+                  const pasteCount = item.pastedBlocks?.length || 0;
+                  const attCount = item.attachments.length;
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-black/25 px-2.5 py-1.5 text-xs text-zinc-200"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          removeQueuedMessage(activeChatId, item.id);
+                          setInput((prev) => (prev ? `${prev}\n${item.content}` : item.content));
+                          if (item.pastedBlocks && item.pastedBlocks.length > 0) {
+                            setPastedBlocks((prev) => [...prev, ...item.pastedBlocks!]);
+                          }
+                          if (attCount > 0) {
+                            setPendingAttachments((prev) => [...prev, ...item.attachments].slice(0, MAX_ATTACHMENTS));
+                          }
+                          textareaRef.current?.focus();
+                        }}
+                        title="点击撤回至输入框编辑"
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                      >
+                        <span className="font-mono-code shrink-0 text-[10.5px] text-zinc-500">#{idx + 1}</span>
+                        <span className="truncate">
+                          {item.content ||
+                            (pasteCount > 0
+                              ? `[${pasteCount} 段粘贴文本]`
+                              : attCount > 0
+                                ? `[${attCount} 个附件]`
+                                : '')}
+                        </span>
+                        {pasteCount > 0 && item.content && (
+                          <span className="shrink-0 text-[10.5px] text-sky-400">+{pasteCount}文本</span>
+                        )}
+                        {attCount > 0 && (item.content || pasteCount > 0) && (
+                          <span className="shrink-0 text-[10.5px] text-zinc-500">+{attCount}附件</span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeQueuedMessage(activeChatId, item.id)}
+                        title="移出队列"
+                        className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Codex-style Large Pasted Text Chips (Top of Composer) */}
+            {pastedBlocks.length > 0 && (
+              <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1">
+                {pastedBlocks.map((block, idx) => (
                   <div
-                    key={item.id}
-                    className="flex items-center justify-between gap-2 rounded-lg bg-black/25 px-2.5 py-1.5 text-xs text-zinc-200"
+                    key={block.id}
+                    className="group/paste inline-flex max-w-[260px] items-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-400/10 pl-2.5 pr-1.5 py-1.5 text-xs text-sky-200 transition-colors hover:border-sky-400/45 hover:bg-sky-400/15"
                   >
                     <button
                       type="button"
                       onClick={() => {
-                        removeQueuedMessage(activeChatId, item.id);
-                        setInput((prev) => (prev ? `${prev}\n${item.content}` : item.content));
-                        if (item.attachments.length > 0) {
-                          setPendingAttachments((prev) => [...prev, ...item.attachments].slice(0, 6));
-                        }
-                        textareaRef.current?.focus();
+                        setEditingPasteId(block.id);
+                        setEditingPasteDraft(block.text);
                       }}
-                      title="点击撤回至输入框编辑"
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                      className="flex min-w-0 items-center gap-1.5 text-left cursor-pointer"
                     >
-                      <span className="font-mono-code shrink-0 text-[10.5px] text-zinc-500">#{idx + 1}</span>
-                      <span className="truncate">
-                        {item.content || (item.attachments.length > 0 ? `[${item.attachments.length} 张图片]` : '')}
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                      <span className="min-w-0">
+                        <span className="block truncate font-medium leading-tight">
+                          已粘贴文本 #{idx + 1}
+                        </span>
+                        <span className="font-mono-code block text-[10px] text-sky-300/80 leading-tight">
+                          {block.lines} 行 · {formatCharCount(block.chars)} 字符
+                        </span>
                       </span>
-                      {item.content && item.attachments.length > 0 && (
-                        <span className="shrink-0 text-[10.5px] text-zinc-500">+{item.attachments.length}图</span>
-                      )}
                     </button>
                     <button
                       type="button"
-                      onClick={() => removeQueuedMessage(activeChatId, item.id)}
-                      title="移出队列"
-                      className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
+                      onClick={() => setPastedBlocks((prev) => prev.filter((x) => x.id !== block.id))}
+                      title="移除粘贴文本"
+                      className="shrink-0 rounded-md p-1 text-zinc-400 transition-colors hover:bg-white/[0.1] hover:text-red-400 cursor-pointer"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -1678,38 +1918,76 @@ export function ChatPage({
               </div>
             )}
 
-            {(pendingAttachments.length > 0 || uploadingImage) && (
+            {(pendingAttachments.length > 0 || uploadingFiles) && (
               <div className="mb-2.5 flex flex-wrap items-center gap-2 px-1">
-                {pendingAttachments.map((att) => (
-                  <div
-                    key={att.id}
-                    className="group/thumb relative overflow-hidden rounded-xl border border-white/[0.12] bg-black/25"
-                  >
-                    <img
-                      src={att.url}
-                      alt={att.name}
-                      onClick={() => setLightboxImage(att)}
-                      className="h-14 w-14 object-cover cursor-pointer"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))
-                      }
-                      title="移除图片"
-                      className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-zinc-100 opacity-85 transition-opacity hover:bg-red-500 hover:opacity-100 cursor-pointer"
+                {pendingAttachments.map((att) =>
+                  isImageAttachment(att) ? (
+                    <div
+                      key={att.id}
+                      className="group/thumb relative overflow-hidden rounded-xl border border-white/[0.12] bg-black/25"
                     >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </div>
-                ))}
-                {uploadingImage && (
-                  <div className="flex h-14 w-14 items-center justify-center rounded-xl border border-dashed border-white/[0.15] bg-white/[0.03] text-zinc-400">
-                    <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+                      <img
+                        src={att.url}
+                        alt={att.name}
+                        onClick={() => setLightboxImage(att)}
+                        className="h-14 w-14 object-cover cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))
+                        }
+                        title="移除附件"
+                        className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-zinc-100 opacity-85 transition-opacity hover:bg-red-500 hover:opacity-100 cursor-pointer"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      key={att.id}
+                      className="inline-flex max-w-[240px] items-center gap-2 rounded-xl border border-white/[0.12] bg-black/25 pl-2.5 pr-1.5 py-1.5 text-xs text-zinc-200"
+                    >
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium leading-tight">{att.name}</div>
+                        <div className="font-mono-code text-[10px] text-zinc-500 leading-tight">
+                          {formatFileSize(att.size)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))
+                        }
+                        title="移除附件"
+                        className="shrink-0 rounded-md p-1 text-zinc-500 hover:bg-white/[0.08] hover:text-red-400 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ),
+                )}
+                {uploadingFiles && (
+                  <div className="flex h-12 items-center gap-1.5 rounded-xl border border-dashed border-white/[0.15] bg-white/[0.03] px-3 text-xs text-zinc-400">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+                    <span>上传中...</span>
                   </div>
                 )}
               </div>
             )}
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const picked = Array.from(e.target.files || []);
+                e.target.value = '';
+                if (picked.length > 0) void uploadFiles(picked);
+              }}
+            />
 
             <textarea
               ref={textareaRef}
@@ -1722,29 +2000,30 @@ export function ChatPage({
                 el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
               }}
               onPaste={(e) => {
-                // 1. Check clipboard for pasted image(s) first (e.g. screenshots Ctrl+V)
-                const imgFiles: File[] = [];
+                // 1. Check clipboard for pasted file(s) / image(s) first (e.g. screenshots Ctrl+V)
+                const pastedFiles: File[] = [];
                 for (const item of Array.from(e.clipboardData.items || [])) {
-                  if (item.kind === 'file' && item.type.startsWith('image/')) {
+                  if (item.kind === 'file') {
                     const f = item.getAsFile();
-                    if (f) imgFiles.push(f);
+                    if (f) pastedFiles.push(f);
                   }
                 }
-                if (imgFiles.length > 0) {
+                if (pastedFiles.length > 0) {
                   e.preventDefault();
-                  void uploadImageFiles(imgFiles);
+                  void uploadFiles(pastedFiles);
                   return;
                 }
 
-                // 2. Auto-convert pasted HTML tables into GFM Markdown tables
+                // 2. Auto-convert pasted HTML tables into GFM Markdown tables (read live el.value!)
                 const html = e.clipboardData.getData('text/html');
                 const converted = html ? convertPastedHtmlWithTables(html) : null;
                 if (converted) {
                   e.preventDefault();
                   const el = e.currentTarget;
-                  const start = el.selectionStart ?? input.length;
-                  const end = el.selectionEnd ?? input.length;
-                  const next = `${input.slice(0, start)}${converted}${input.slice(end)}`;
+                  const curVal = el.value;
+                  const start = el.selectionStart ?? curVal.length;
+                  const end = el.selectionEnd ?? curVal.length;
+                  const next = `${curVal.slice(0, start)}${converted}${curVal.slice(end)}`;
                   handleInputChange(next);
                   setTimeout(() => {
                     el.style.height = 'auto';
@@ -1752,28 +2031,49 @@ export function ChatPage({
                     const pos = start + converted.length;
                     el.setSelectionRange(pos, pos);
                   }, 0);
+                  return;
+                }
+
+                // 3. Codex-style large plain text paste -> collapse into removable chip at top of composer
+                const plain = e.clipboardData.getData('text/plain');
+                if (plain) {
+                  const lineCount = plain.split(/\r?\n/).length;
+                  if (plain.length >= PASTE_CHIP_MIN_CHARS || lineCount >= PASTE_CHIP_MIN_LINES) {
+                    e.preventDefault();
+                    addPastedTextBlock(plain);
+                  }
                 }
               }}
               onKeyDown={handleKeyDown}
-              placeholder={isStreaming ? '继续输入，发送后自动排队...' : '输入消息，/ 命令，@ 协同派发...'}
+              placeholder={isStreaming ? '继续输入，发送后自动排队...' : '输入消息，/ 命令，@ 协同派发，支持拖拽文件...'}
               className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
 
             <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
+                  ref={slashToggleBtnRef}
                   type="button"
                   onClick={triggerSlashButton}
-                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-sky-400/35 hover:bg-sky-400/10 hover:text-sky-200 cursor-pointer"
+                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-sky-400/35 hover:bg-sky-400/10 hover:text-sky-200 cursor-pointer"
                 >
                   <Slash className="h-3 w-3" /> 命令
                 </button>
                 <button
                   type="button"
                   onClick={triggerAtButton}
-                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-sky-400/35 hover:bg-sky-400/10 hover:text-sky-200 cursor-pointer"
+                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-sky-400/35 hover:bg-sky-400/10 hover:text-sky-200 cursor-pointer"
                 >
                   <AtSign className="h-3.5 w-3.5" /> 协同派发
+                </button>
+                <button
+                  type="button"
+                  disabled={uploadingFiles}
+                  onClick={() => fileInputRef.current?.click()}
+                  title="上传文件或图片（支持拖拽，单个最大 50 MB）"
+                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-sky-400/35 hover:bg-sky-400/10 hover:text-sky-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <Paperclip className="h-3.5 w-3.5" /> 附件
                 </button>
               </div>
 
@@ -1784,7 +2084,7 @@ export function ChatPage({
                   </Button>
                   <button
                     type="button"
-                    disabled={(!input.trim() && pendingAttachments.length === 0) || uploadingImage}
+                    disabled={!hasOutgoingContent || uploadingFiles}
                     onClick={() => void handleSend()}
                     title="追加到队列，当前回复完成后自动发送"
                     className="inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-zinc-100 px-2.5 text-xs font-medium text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
@@ -1795,9 +2095,9 @@ export function ChatPage({
               ) : (
                 <button
                   type="button"
-                  disabled={(!input.trim() && pendingAttachments.length === 0) || uploadingImage}
+                  disabled={!hasOutgoingContent || uploadingFiles}
                   onClick={() => void handleSend()}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-zinc-100 text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
                 >
                   <ArrowUp className="h-4 w-4" />
                 </button>
@@ -1863,6 +2163,125 @@ export function ChatPage({
       </div>
 
       <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />
+
+      {/* Pasted Text Block Inspector / Editor Modal */}
+      <Modal
+        open={Boolean(editingPasteBlock)}
+        onClose={() => setEditingPasteId(null)}
+        title={
+          editingPasteBlock
+            ? `已粘贴文本 (${editingPasteBlock.lines} 行 · ${formatCharCount(editingPasteBlock.chars)} 字符)`
+            : ''
+        }
+        maxWidth="max-w-3xl"
+      >
+        {editingPasteBlock && (
+          <div className="space-y-3">
+            <textarea
+              rows={14}
+              value={editingPasteDraft}
+              onChange={(e) => setEditingPasteDraft(e.target.value)}
+              className="font-mono-code w-full resize-y rounded-xl border border-white/[0.08] bg-black/40 p-3 text-xs leading-relaxed text-zinc-100 outline-none focus:border-sky-400/50 select-text"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    const txt = editingPasteDraft;
+                    setPastedBlocks((prev) => prev.filter((x) => x.id !== editingPasteBlock.id));
+                    setInput((prev) => (prev ? `${prev}\n${txt}` : txt));
+                    setEditingPasteId(null);
+                    setTimeout(() => textareaRef.current?.focus(), 0);
+                  }}
+                >
+                  展开到输入框
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => {
+                    setPastedBlocks((prev) => prev.filter((x) => x.id !== editingPasteBlock.id));
+                    setEditingPasteId(null);
+                  }}
+                >
+                  移除
+                </Button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button size="sm" variant="secondary" onClick={() => setEditingPasteId(null)}>
+                  取消
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    const nextText = editingPasteDraft;
+                    if (!nextText.trim()) {
+                      setPastedBlocks((prev) => prev.filter((x) => x.id !== editingPasteBlock.id));
+                    } else {
+                      setPastedBlocks((prev) =>
+                        prev.map((x) =>
+                          x.id === editingPasteBlock.id
+                            ? {
+                                ...x,
+                                text: nextText,
+                                lines: nextText.split(/\r?\n/).length,
+                                chars: nextText.length,
+                              }
+                            : x,
+                        ),
+                      );
+                    }
+                    setEditingPasteId(null);
+                  }}
+                >
+                  保存
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Destructive Action Confirmation Modal (Rollback / Regenerate) */}
+      <Modal
+        open={Boolean(confirmAction)}
+        onClose={() => setConfirmAction(null)}
+        title={confirmAction?.kind === 'rollback' ? '确认回滚到此消息' : '确认重新生成回复'}
+        maxWidth="max-w-sm"
+      >
+        {confirmAction && (
+          <div className="space-y-4">
+            <div className="text-xs leading-relaxed text-zinc-400">
+              {confirmAction.kind === 'rollback'
+                ? '该操作将截断此消息之后的全部对话记录，且不可撤销。'
+                : '该操作将清除此回复及后续记录并重新运行。'}
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="secondary" onClick={() => setConfirmAction(null)}>
+                取消
+              </Button>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => {
+                  const action = confirmAction;
+                  setConfirmAction(null);
+                  if (action.kind === 'rollback') {
+                    void handleRollback(action.messageId, true);
+                  } else {
+                    void handleRegenerate(action.messageId);
+                  }
+                }}
+              >
+                {confirmAction.kind === 'rollback' ? '确认回滚' : '确认重新生成'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Image Lightbox Modal */}
       <AnimatePresence>

@@ -180,6 +180,22 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  uploadFile: async (file: File): Promise<{ attachment: ChatAttachment }> => {
+    const qs = new URLSearchParams({
+      name: file.name || 'attachment',
+      mime: file.type || 'application/octet-stream',
+    });
+    const res = await fetch(`/api/uploads/file?${qs.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+    }
+    return data as { attachment: ChatAttachment };
+  },
   abortChat: (id: string) => req<{ ok: boolean }>(`/api/chats/${encodeURIComponent(id)}/abort`, { method: 'POST' }),
   rollbackChat: (id: string, messageId: string, keepTarget = true) =>
     req<{ conversation: ConversationRecord; messages: ChatMessageRecord[] }>(

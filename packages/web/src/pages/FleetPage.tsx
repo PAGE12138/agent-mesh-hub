@@ -126,7 +126,11 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                         <div className="flex items-center gap-2">
                           <span
                             className={`h-2 w-2 shrink-0 rounded-full ${
-                              node.status === 'online' ? 'bg-emerald-400' : 'bg-red-400'
+                              node.status === 'online'
+                                ? 'bg-emerald-400'
+                                : node.status === 'degraded'
+                                  ? 'bg-amber-400'
+                                  : 'bg-red-400'
                             }`}
                           />
                           <h3 className="truncate text-sm font-semibold text-zinc-100">{node.name}</h3>
@@ -141,7 +145,11 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                             <ShieldAlert className="h-3 w-3" /> 低内存
                           </Badge>
                         )}
-                        <Badge tone={node.status === 'online' ? 'online' : 'offline'}>{node.status}</Badge>
+                        <Badge
+                          tone={node.status === 'online' ? 'online' : node.status === 'degraded' ? 'warn' : 'offline'}
+                        >
+                          {node.status}
+                        </Badge>
                       </div>
                     </div>
 
@@ -153,7 +161,7 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                           {node.memTotalMb != null ? formatMem(node.memTotalMb) : '--'}
                         </span>
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                      <div className="meter-track h-1.5 w-full overflow-hidden rounded-full">
                         <div className={`h-full rounded-full transition-all duration-300 ${barColor}`} style={{ width: `${usedPct}%` }} />
                       </div>
                       <div className="flex items-center justify-between pt-0.5 text-[11px] text-zinc-500">
@@ -164,7 +172,7 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
 
                     <div>
                       <div className="mb-2 flex items-center justify-between text-[11px] text-zinc-500">
-                        <span>可用 Agent（点击发起对话）</span>
+                        <span>可用 Agent</span>
                         <button
                           type="button"
                           onClick={() => setEditingAgentsId((cur) => (cur === node.id ? null : node.id))}

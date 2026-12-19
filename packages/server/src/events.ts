@@ -13,7 +13,14 @@ export interface HubBroadcastEvent {
 
 class HubEventBus extends EventEmitter {
   broadcast(type: HubBroadcastEvent['type'], payload: unknown) {
-    this.emit('event', { type, payload, ts: Date.now() } satisfies HubBroadcastEvent);
+    const ev: HubBroadcastEvent = { type, payload, ts: Date.now() };
+    for (const listener of this.listeners('event')) {
+      try {
+        (listener as (e: HubBroadcastEvent) => void)(ev);
+      } catch {
+        // Isolate broken SSE sockets so other clients keep receiving events
+      }
+    }
   }
 }
 

@@ -1,7 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { motion } from 'motion/react';
 import { RefreshCw, Slash, Sparkles, Terminal, Wrench } from 'lucide-react';
 import type { AgentType, SlashCommandOption } from '@agenthub/shared';
+import { useEscapeKey } from './ui/primitives';
 
 const CATEGORY_META: Record<
   SlashCommandOption['category'],
@@ -38,6 +39,7 @@ export function SlashCommandMenu({
   onSelect,
   onRefresh,
   onClose,
+  toggleButtonRef,
 }: {
   agent: AgentType;
   commands: SlashCommandOption[];
@@ -47,19 +49,22 @@ export function SlashCommandMenu({
   onSelect: (cmd: SlashCommandOption) => void;
   onRefresh: () => void;
   onClose: () => void;
+  toggleButtonRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const activeItemRef = useRef<HTMLButtonElement | null>(null);
+  useEscapeKey(true, onClose);
 
   useEffect(() => {
     const onDocDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        onClose();
-      }
+      const target = e.target as Node;
+      if (containerRef.current?.contains(target)) return;
+      if (toggleButtonRef?.current?.contains(target)) return;
+      onClose();
     };
     document.addEventListener('mousedown', onDocDown);
     return () => document.removeEventListener('mousedown', onDocDown);
-  }, [onClose]);
+  }, [onClose, toggleButtonRef]);
 
   useEffect(() => {
     activeItemRef.current?.scrollIntoView({ block: 'nearest' });

@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Code2, Copy, Download, Eye, Moon, Sun } from 'lucide-react';
 import { copyToClipboard } from '../lib/clipboard';
+import { useAppStore } from '../store';
 import { Button, Modal } from './ui/primitives';
 
 export interface PreviewArtifact {
@@ -9,13 +10,21 @@ export interface PreviewArtifact {
   code: string;
 }
 
+const PREVIEW_CSP_META = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:" />`;
+
 export function buildPreviewSrcDoc(kind: 'svg' | 'html', code: string, lightBg: boolean): string {
-  if (kind === 'html') return code;
+  if (kind === 'html') {
+    if (/<head[\s>]/i.test(code)) {
+      return code.replace(/<head([^>]*)>/i, `<head$1>${PREVIEW_CSP_META}`);
+    }
+    return `<!doctype html><html><head><meta charset="utf-8" />${PREVIEW_CSP_META}</head><body>${code}</body></html>`;
+  }
   const bg = lightBg ? '#ffffff' : '#0f1117';
   return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
+${PREVIEW_CSP_META}
 <style>
   html, body {
     margin: 0; padding: 16px; width: 100%; height: 100%; box-sizing: border-box;
@@ -36,13 +45,17 @@ export function ArtifactPreviewModal({
   artifact: PreviewArtifact | null;
   onClose: () => void;
 }) {
+  const theme = useAppStore((s) => s.theme);
   const [mode, setMode] = useState<'preview' | 'code'>('preview');
-  const [lightBg, setLightBg] = useState(false);
+  const [lightBg, setLightBg] = useState(theme === 'light');
   const [copied, setCopied] = useState(false);
 
-  if (!artifact) return null;
+  useEffect(() => {
+    setLightBg(theme === 'light');
+  }, [theme, artifact]);
 
   const handleCopy = async () => {
+    if (!artifact) return;
     const ok = await copyToClipboard(artifact.code);
     if (ok) {
       setCopied(true);
@@ -51,6 +64,7 @@ export function ArtifactPreviewModal({
   };
 
   const handleDownload = () => {
+    if (!artifact) return;
     const ext = artifact.kind === 'svg' ? 'svg' : 'html';
     const mime = artifact.kind === 'svg' ? 'image/svg+xml;charset=utf-8' : 'text/html;charset=utf-8';
     const blob = new Blob([artifact.code], { type: mime });
@@ -59,17 +73,17 @@ export function ArtifactPreviewModal({
     a.href = url;
     a.download = artifact.title.endsWith(`.${ext}`) ? artifact.title : `${artifact.title}.${ext}`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
     <Modal
       open={Boolean(artifact)}
       onClose={onClose}
-      title={artifact.title}
-      subtitle={`${artifact.kind.toUpperCase()} 沙箱实时预览（支持纯 SVG/CSS 动画与 HTML 交互）`}
+      title={artifact?.title || ''}
       maxWidth="max-w-5xl"
     >
+      {artifact && (
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex rounded-lg border border-white/[0.08] bg-black/40 p-0.5">
@@ -125,6 +139,7 @@ export function ArtifactPreviewModal({
           </pre>
         )}
       </div>
+      )}
     </Modal>
   );
 }

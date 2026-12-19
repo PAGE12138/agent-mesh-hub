@@ -152,8 +152,9 @@ export class HubStore {
     ]) {
       try {
         this.db.exec(ddl);
-      } catch {
-        // Column already exists
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/duplicate column/i.test(msg)) throw err;
       }
     }
     // Recover any orphaned streaming/running rows left over from a server restart
@@ -468,7 +469,7 @@ export class HubStore {
   // ---------- Messages ----------
   listMessages(conversationId: string): ChatMessageRecord[] {
     const rows = this.db
-      .prepare('SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC')
+      .prepare('SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC')
       .all(conversationId) as Record<string, unknown>[];
     return rows.map(rowToMsg);
   }
@@ -549,9 +550,10 @@ export class HubStore {
 
   // ---------- Delegations ----------
   listDelegations(limit = 60): DelegationRecord[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 60)));
     const rows = this.db
       .prepare('SELECT * FROM delegations ORDER BY started_at DESC LIMIT ?')
-      .all(limit) as Record<string, unknown>[];
+      .all(safeLimit) as Record<string, unknown>[];
     return rows.map(rowToDelegation);
   }
 
@@ -643,11 +645,12 @@ export class HubStore {
       });
       if (u) updatedMsgs.push(u);
     }
-    const dels = this.listDelegations(60).filter(
-      (d) => d.conversationId === conversationId && d.status === 'running',
-    );
+    const dels = this.db
+      .prepare("SELECT * FROM delegations WHERE conversation_id = ? AND status = 'running'")
+      .all(conversationId) as Record<string, unknown>[];
     const updatedDels: DelegationRecord[] = [];
-    for (const d of dels) {
+    for (const row of dels) {
+      const d = rowToDelegation(row);
       const u = this.updateDelegation(d.id, {
         status: 'error',
         steps: stopSteps(d.steps),
@@ -660,19 +663,38 @@ export class HubStore {
     return { messages: updatedMsgs, delegations: updatedDels };
   }
 
-  rollbackToMessage(conversationId: string, messageId: string, keepTarget = true): ChatMessageRecord[] {
-    const all = this.listMessages(conversationId);
-    const idx = all.findIndex((m) => m.id === messageId);
-    if (idx === -1) return all;
-    const cutoff = keepTarget ? idx + 1 : idx;
-    const toDelete = all.slice(cutoff);
-    for (const m of toDelete) {
-      this.db.prepare('DELETE FROM chat_messages WHERE id = ?').run(m.id);
+  private runInTx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const out = fn();
+      this.db.exec('COMMIT');
+      return out;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {}
+      throw err;
     }
-    this.db
-      .prepare('UPDATE conversations SET remote_session_id = NULL, updated_at = ? WHERE id = ?')
-      .run(Date.now(), conversationId);
-    return this.listMessages(conversationId);
+  }
+
+  rollbackToMessage(conversationId: string, messageId: string, keepTarget = true): ChatMessageRecord[] {
+    return this.runInTx(() => {
+      const all = this.listMessages(conversationId);
+      const idx = all.findIndex((m) => m.id === messageId);
+      if (idx === -1) return all;
+      const cutoff = keepTarget ? idx + 1 : idx;
+      const toDelete = all.slice(cutoff);
+      const delMsg = this.db.prepare('DELETE FROM chat_messages WHERE id = ?');
+      const delDel = this.db.prepare('DELETE FROM delegations WHERE parent_message_id = ?');
+      for (const m of toDelete) {
+        delMsg.run(m.id);
+        delDel.run(m.id);
+      }
+      this.db
+        .prepare('UPDATE conversations SET remote_session_id = NULL, updated_at = ? WHERE id = ?')
+        .run(Date.now(), conversationId);
+      return this.listMessages(conversationId);
+    });
   }
 
   branchConversation(
@@ -684,30 +706,32 @@ export class HubStore {
     if (!src) return null;
     const all = this.listMessages(sourceConversationId);
     const idx = all.findIndex((m) => m.id === upToMessageId);
-    const slice = idx === -1 ? all : all.slice(0, idx + 1);
+    if (idx === -1) return null;
+    const slice = all.slice(0, idx + 1);
 
-    const baseTitle = src.title.replace(/\s*·\s*分支\d*$/, '');
-    const nextTitle = customTitle?.trim() || `${baseTitle} · 分支`;
-    const created = this.createConversation({
-      title: nextTitle,
-      workspaceId: src.workspaceId,
-      nodeId: src.nodeId,
-      agent: src.agent,
-      model: src.model,
-      cwd: src.cwd,
-    });
+    return this.runInTx(() => {
+      const baseTitle = src.title.replace(/\s*·\s*分支\d*$/, '');
+      const nextTitle = customTitle?.trim() || `${baseTitle} · 分支`;
+      const created = this.createConversation({
+        title: nextTitle,
+        workspaceId: src.workspaceId,
+        nodeId: src.nodeId,
+        agent: src.agent,
+        model: src.model,
+        cwd: src.cwd,
+        permissionMode: src.permissionMode || 'auto',
+      });
 
-    const baseTime = Date.now() - slice.length * 10;
-    for (let i = 0; i < slice.length; i++) {
-      const m = slice[i];
-      const newId = `m-${randomBytes(5).toString('hex')}`;
-      this.db
-        .prepare(
-          `INSERT INTO chat_messages (
-            id, conversation_id, role, content, attachments_json, mentions_json, steps_json, status, node_id, agent, model, error, duration_ms, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
+      const baseTime = Date.now() - slice.length * 10;
+      const ins = this.db.prepare(
+        `INSERT INTO chat_messages (
+          id, conversation_id, role, content, attachments_json, mentions_json, steps_json, usage_json, status, node_id, agent, model, error, duration_ms, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (let i = 0; i < slice.length; i++) {
+        const m = slice[i];
+        const newId = `m-${randomBytes(6).toString('hex')}`;
+        ins.run(
           newId,
           created.id,
           m.role,
@@ -715,6 +739,7 @@ export class HubStore {
           JSON.stringify(m.attachments || []),
           JSON.stringify(m.mentions),
           JSON.stringify(m.steps),
+          m.usage ? JSON.stringify(m.usage) : null,
           m.status === 'streaming' ? 'done' : m.status,
           m.nodeId,
           m.agent,
@@ -723,8 +748,9 @@ export class HubStore {
           m.durationMs,
           baseTime + i * 10,
         );
-    }
-    return { conversation: this.getConversation(created.id)!, messages: this.listMessages(created.id) };
+      }
+      return { conversation: this.getConversation(created.id)!, messages: this.listMessages(created.id) };
+    });
   }
 
   findConversationByRemoteSession(
@@ -751,85 +777,98 @@ export class HubStore {
     model?: string;
     messages: RemoteSessionMessage[];
   }): { conversation: ConversationRecord; messages: ChatMessageRecord[]; syncedExisting: boolean } {
-    const existing = this.findConversationByRemoteSession(input.nodeId, input.agent, input.remoteSessionId);
-    const now = Date.now();
-    const cleanTitle = (input.title || '').trim() || `远端会话 ${input.remoteSessionId.slice(0, 8)}`;
-    const cleanCwd = (input.cwd || '').trim() || '~';
-    const cleanModel = (input.model || '').trim();
+    return this.runInTx(() => {
+      const existing = this.findConversationByRemoteSession(input.nodeId, input.agent, input.remoteSessionId);
+      const now = Date.now();
+      const cleanTitle = (input.title || '').trim() || `远端会话 ${input.remoteSessionId.slice(0, 8)}`;
+      const cleanCwd = (input.cwd || '').trim() || '~';
+      const cleanModel = (input.model || '').trim();
 
-    let convId: string;
-    let syncedExisting = false;
+      let convId: string;
+      let syncedExisting = false;
 
-    if (existing) {
-      syncedExisting = true;
-      convId = existing.id;
-      this.db
-        .prepare(
-          `UPDATE conversations
-           SET title = ?, cwd = ?, model = ?, remote_session_id = ?, updated_at = ?
-           WHERE id = ?`,
-        )
-        .run(
-          existing.title === '新对话' ? cleanTitle : existing.title,
-          cleanCwd || existing.cwd,
-          cleanModel || existing.model,
-          input.remoteSessionId,
-          now,
+      if (existing) {
+        syncedExisting = true;
+        convId = existing.id;
+        this.db
+          .prepare(
+            `UPDATE conversations
+             SET title = ?, cwd = ?, model = ?, remote_session_id = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            existing.title === '新对话' ? cleanTitle : existing.title,
+            cleanCwd || existing.cwd,
+            cleanModel || existing.model,
+            input.remoteSessionId,
+            now,
+            convId,
+          );
+        this.db.prepare('DELETE FROM chat_messages WHERE conversation_id = ?').run(convId);
+      } else {
+        convId = `c-${randomBytes(6).toString('hex')}`;
+        this.db
+          .prepare(
+            `INSERT INTO conversations (id, title, workspace_id, node_id, agent, model, cwd, permission_mode, remote_session_id, created_at, updated_at)
+             VALUES (?, ?, NULL, ?, ?, ?, ?, 'auto', ?, ?, ?)`,
+          )
+          .run(
+            convId,
+            cleanTitle,
+            input.nodeId,
+            input.agent,
+            cleanModel,
+            cleanCwd,
+            input.remoteSessionId,
+            now,
+            now,
+          );
+      }
+
+      const baseTime = now - Math.max(input.messages.length, 1) * 10;
+      const insertMsg = this.db.prepare(
+        `INSERT INTO chat_messages (
+          id, conversation_id, role, content, attachments_json, mentions_json, steps_json, status, node_id, agent, model, error, duration_ms, created_at
+        ) VALUES (?, ?, ?, ?, '[]', '[]', '[]', 'done', ?, ?, ?, NULL, NULL, ?)`,
+      );
+      let lastTs = 0;
+      for (let i = 0; i < input.messages.length; i++) {
+        const m = input.messages[i];
+        const msgId = `m-${randomBytes(6).toString('hex')}`;
+        let ts = Number.isFinite(m.createdAt) && m.createdAt > 0 ? Math.floor(m.createdAt) : baseTime + i * 10;
+        if (ts <= lastTs) ts = lastTs + 1;
+        lastTs = ts;
+        insertMsg.run(
+          msgId,
           convId,
-        );
-      this.db.prepare('DELETE FROM chat_messages WHERE conversation_id = ?').run(convId);
-    } else {
-      convId = `c-${randomBytes(5).toString('hex')}`;
-      this.db
-        .prepare(
-          `INSERT INTO conversations (id, title, workspace_id, node_id, agent, model, cwd, remote_session_id, created_at, updated_at)
-           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          convId,
-          cleanTitle,
+          m.role,
+          m.content,
           input.nodeId,
           input.agent,
-          cleanModel,
-          cleanCwd,
-          input.remoteSessionId,
-          now,
-          now,
+          m.model || cleanModel,
+          ts,
         );
-    }
+      }
 
-    const baseTime = now - Math.max(input.messages.length, 1) * 10;
-    const insertMsg = this.db.prepare(
-      `INSERT INTO chat_messages (
-        id, conversation_id, role, content, mentions_json, steps_json, status, node_id, agent, model, error, duration_ms, created_at
-      ) VALUES (?, ?, ?, ?, '[]', '[]', 'done', ?, ?, ?, NULL, NULL, ?)`,
-    );
-    let lastTs = 0;
-    for (let i = 0; i < input.messages.length; i++) {
-      const m = input.messages[i];
-      const msgId = `m-${randomBytes(5).toString('hex')}`;
-      let ts = Number.isFinite(m.createdAt) && m.createdAt > 0 ? Math.floor(m.createdAt) : baseTime + i * 10;
-      if (ts <= lastTs) ts = lastTs + 1;
-      lastTs = ts;
-      insertMsg.run(
-        msgId,
-        convId,
-        m.role,
-        m.content,
-        input.nodeId,
-        input.agent,
-        m.model || cleanModel,
-        ts,
-      );
-    }
+      const finalUpdatedAt = lastTs > 0 ? Math.max(now, lastTs) : now;
+      this.db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(finalUpdatedAt, convId);
+      return {
+        conversation: this.getConversation(convId)!,
+        messages: this.listMessages(convId),
+        syncedExisting,
+      };
+    });
+  }
 
-    const finalUpdatedAt = lastTs > 0 ? Math.max(now, lastTs) : now;
-    this.db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(finalUpdatedAt, convId);
-    return {
-      conversation: this.getConversation(convId)!,
-      messages: this.listMessages(convId),
-      syncedExisting,
-    };
+  deleteModelCacheForNode(nodeId: string) {
+    this.db.prepare('DELETE FROM model_cache WHERE cache_key LIKE ?').run(`${nodeId}:%`);
+  }
+
+  countAttachmentRefs(url: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) as cnt FROM chat_messages WHERE attachments_json LIKE ?')
+      .get(`%${url}%`) as { cnt?: number } | undefined;
+    return Number(row?.cnt || 0);
   }
 
   // ---------- Persistent Model Cache ----------

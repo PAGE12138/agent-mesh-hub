@@ -1,4 +1,4 @@
-import { isValidElement, useMemo, useState, type ReactNode } from 'react';
+import { isValidElement, memo, useMemo, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -9,6 +9,16 @@ import type { ChatAttachment } from '@agenthub/shared';
 import { api } from '../api';
 import { copyToClipboard } from '../lib/clipboard';
 import { buildPreviewSrcDoc, type PreviewArtifact } from './ArtifactPreviewModal';
+
+const REMARK_PLUGINS: any[] = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]];
+const REHYPE_PLUGINS_DONE: any[] = [
+  [rehypeKatex, { strict: false, throwOnError: false }],
+  [rehypeHighlight, { detect: true, ignoreMissing: true }],
+];
+const REHYPE_PLUGINS_STREAM: any[] = [
+  [rehypeKatex, { strict: false, throwOnError: false }],
+  [rehypeHighlight, { detect: false, ignoreMissing: true }],
+];
 
 function safeUrlTransform(url: string): string {
   const trimmed = String(url || '').trim();
@@ -158,14 +168,16 @@ function RichCodeBlock({
   rawCode,
   highlightedChildren,
   onOpenModal,
+  streaming,
 }: {
   language: string;
   rawCode: string;
   highlightedChildren: ReactNode;
   onOpenModal?: (artifact: PreviewArtifact) => void;
+  streaming?: boolean;
 }) {
   const previewKind = detectPreviewKind(language, rawCode);
-  const [view, setView] = useState<'preview' | 'code'>(previewKind ? 'preview' : 'code');
+  const [view, setView] = useState<'preview' | 'code'>(previewKind && !streaming ? 'preview' : 'code');
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
@@ -190,7 +202,7 @@ function RichCodeBlock({
     a.href = url;
     a.download = `artifact.${ext}`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
@@ -377,14 +389,16 @@ function normalizeRichMarkdown(md: string): string {
     .trim();
 }
 
-export function MarkdownView({
+export const MarkdownView = memo(function MarkdownView({
   content,
   nodeId,
+  streaming,
   onOpenArtifact,
   onPreviewImage,
 }: {
   content: string;
   nodeId?: string;
+  streaming?: boolean;
   onOpenArtifact?: (artifact: PreviewArtifact) => void;
   onPreviewImage?: (att: ChatAttachment) => void;
 }) {
@@ -403,11 +417,8 @@ export function MarkdownView({
     <div className="prose-chat">
       <ReactMarkdown
         urlTransform={safeUrlTransform}
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[
-          [rehypeKatex, { strict: false, throwOnError: false }],
-          [rehypeHighlight, { detect: true, ignoreMissing: true }],
-        ]}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={streaming ? REHYPE_PLUGINS_STREAM : REHYPE_PLUGINS_DONE}
         components={{
           pre({ children }) {
             // Unwrap pre so RichCodeBlock owns the container
@@ -468,6 +479,7 @@ export function MarkdownView({
                   rawCode={rawCode}
                   highlightedChildren={children}
                   onOpenModal={onOpenArtifact}
+                  streaming={streaming}
                 />
               );
             }
@@ -491,4 +503,4 @@ export function MarkdownView({
       )}
     </div>
   );
-}
+});

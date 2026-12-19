@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { AgentType, ChatAttachment, ChatStep, MentionRef, MessageUsage, NodeRecord, PermissionMode } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { shellQuote } from '../ssh/node-pool.js';
+import { posixPathExpr } from '../ssh/agent-comms.js';
 import { encodePowerShell, isWindowsNode, psSingleQuote } from '../ssh/windows-ps.js';
 import { config } from '../config.js';
 
@@ -249,25 +250,106 @@ function extractInlineThinking(raw: string): { visible: string; thoughts: string
   return { visible, thoughts };
 }
 
-function loadAttachmentPayloads(attachments?: ChatAttachment[]): Array<{ name: string; b64: string; origName: string }> {
+interface ResolvedAttachment {
+  localPath: string;
+  remoteName: string;
+  origName: string;
+  isImage: boolean;
+  size: number;
+}
+
+const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
+const SAFE_UPLOAD_NAME_RE = /^[a-zA-Z0-9._-]+$/;
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const MAX_RAW_FALLBACK_BYTES = 64 * 1024;
+
+function sanitizeRemoteFileName(raw: string, idx: number, fallbackExt: string): string {
+  const base = path.basename(raw || '').replace(/[\r\n\0/\\:*?"<>|]/g, '_').trim();
+  const safe = base.replace(/\s+/g, '_').slice(0, 80);
+  if (!safe || safe === '.' || safe === '..') return `file-${idx + 1}${fallbackExt}`;
+  return `att-${idx + 1}-${safe}`;
+}
+
+function resolveLocalAttachments(attachments?: ChatAttachment[]): ResolvedAttachment[] {
   if (!Array.isArray(attachments) || attachments.length === 0) return [];
   const uploadsDir = path.join(config.dataDir, 'uploads');
-  const out: Array<{ name: string; b64: string; origName: string }> = [];
-  for (let i = 0; i < Math.min(attachments.length, 6); i++) {
+  const out: ResolvedAttachment[] = [];
+  let imgIdx = 0;
+  for (let i = 0; i < Math.min(attachments.length, 10); i++) {
     const att = attachments[i];
     if (!att || typeof att.url !== 'string') continue;
     const base = path.basename(att.url);
-    if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|gif)$/i.test(base)) continue;
+    if (!SAFE_UPLOAD_NAME_RE.test(base) || base.includes('..')) continue;
     const fullPath = path.join(uploadsDir, base);
     if (!existsSync(fullPath)) continue;
-    const ext = path.extname(base).toLowerCase() || '.png';
-    out.push({
-      name: `img-${i + 1}${ext}`,
-      b64: readFileSync(fullPath).toString('base64'),
-      origName: att.name || base,
-    });
+    let st: ReturnType<typeof statSync>;
+    try {
+      st = statSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_UPLOAD_BYTES) continue;
+    const ext = path.extname(base).toLowerCase() || '.bin';
+    const isImage = att.kind === 'image' || IMAGE_EXT_RE.test(base);
+    if (isImage) {
+      imgIdx++;
+      out.push({
+        localPath: fullPath,
+        remoteName: `img-${imgIdx}${ext}`,
+        origName: att.name || base,
+        isImage: true,
+        size: st.size,
+      });
+    } else {
+      out.push({
+        localPath: fullPath,
+        remoteName: sanitizeRemoteFileName(att.name || base, i, ext),
+        origName: att.name || base,
+        isImage: false,
+        size: st.size,
+      });
+    }
   }
   return out;
+}
+
+async function uploadAttachmentsViaSftp(
+  conn: ReturnType<SshPoolManager['get']>,
+  remoteDir: string,
+  winNode: boolean,
+  files: ResolvedAttachment[],
+): Promise<void> {
+  if (files.length === 0) return;
+  let sftpDir = remoteDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (winNode && /^[a-zA-Z]:\//.test(sftpDir)) sftpDir = `/${sftpDir}`;
+  const session = await conn.openSftp();
+  try {
+    for (const f of files) {
+      const targetPath = `${sftpDir}/${f.remoteName}`;
+      await new Promise<void>((resolve, reject) => {
+        const rs = createReadStream(f.localPath);
+        const ws = session.sftp.createWriteStream(targetPath);
+        let settled = false;
+        const done = (err?: Error | null) => {
+          if (settled) return;
+          settled = true;
+          if (err) {
+            try { rs.destroy(); } catch {}
+            try { ws.destroy(); } catch {}
+            reject(err);
+          } else {
+            resolve();
+          }
+        };
+        rs.on('error', done);
+        ws.on('error', done);
+        ws.on('close', () => done(null));
+        rs.pipe(ws);
+      });
+    }
+  } finally {
+    session.release();
+  }
 }
 
 function buildSystemPrompt(opts: {
@@ -551,6 +633,7 @@ export async function runHeadlessAgent(opts: {
   let codexFirstEventAt: number | null = null;
   let codexSawLastTokenCount = false;
   let codexUsageFetched = false;
+  let codexUsagePromise: Promise<void> | null = null;
   let compactFinalized = false;
   const winNode = isWindowsNode(opts.node);
   const internalAbort = new AbortController();
@@ -578,78 +661,89 @@ if (Test-Path $pf) {
     internalAbort.abort();
     killRemoteProcess();
   };
-  if (opts.signal) {
-    if (opts.signal.aborted) onParentAbort();
-    else opts.signal.addEventListener('abort', onParentAbort);
-  }
-
-  const applyNonNativeCompact = () => {
-    if (compactFinalized) return;
-    if (opts.isCompactCmd && !claudeNativeCompacted && content.trim()) {
-      compactFinalized = true;
-      opts.callbacks.onCompactComplete?.();
-      const cTok = estimateTokens(content);
-      usage = {
-        inputTokens: usage?.inputTokens || 0,
-        outputTokens: usage?.outputTokens || cTok,
-        ...(usage?.cachedTokens ? { cachedTokens: usage.cachedTokens } : {}),
-        ...(usage?.thinkingTokens ? { thinkingTokens: usage.thinkingTokens } : {}),
-        contextTokens: cTok,
-        contextWindow: usage?.contextWindow || defaultCtxWindow,
-        ...(usage?.tokensPerSec !== undefined ? { tokensPerSec: usage.tokensPerSec } : {}),
-        estimated: true,
-      };
-    }
-  };
-
-  const markTurnComplete = () => {
-    for (let i = 0; i < steps.length; i++) {
-      if (steps[i].status === 'running') steps[i] = { ...steps[i], status: 'done' };
-    }
-    if (!terminalReceived) {
-      terminalReceived = true;
-      // Allow 2s for remote CLI (e.g. Codex SQLite thread-store) to flush & release writer lock cleanly
-      graceTimer = setTimeout(() => {
-        internalAbort.abort();
-      }, 2000);
-
-      if (opts.agent === 'codex' && !codexSawLastTokenCount && sessionId) {
-        const sidSnapshot = sessionId;
-        void fetchCodexLastUsage(conn, winNode, sidSnapshot, startedAt)
-          .then((exactLast) => {
-            const codexGenSec = Math.max(
-              0.5,
-              ((Date.now() - (codexFirstEventAt || startedAt)) - codexToolMs) / 1000,
-            );
-            if (exactLast) {
-              applyReportedUsage({
-                inputTokens: exactLast.inputTokens,
-                outputTokens: exactLast.outputTokens,
-                cachedTokens: exactLast.cachedTokens,
-                thinkingTokens: exactLast.thinkingTokens,
-                contextTokens: exactLast.inputTokens,
-                contextWindow: exactLast.contextWindow,
-                durationSecOverride: codexGenSec,
-              });
-            }
-          })
-          .finally(() => {
-            codexUsageFetched = true;
-            applyNonNativeCompact();
-            emit(true);
-          });
-        return;
-      }
-
-      applyNonNativeCompact();
-      emit(true);
-    } else {
-      emit(true);
-    }
-  };
 
   try {
-    const safeCwd = opts.cwd && opts.cwd !== '~' ? shellQuote(opts.cwd) : '"$HOME"';
+    if (opts.signal) {
+      if (opts.signal.aborted) onParentAbort();
+      else opts.signal.addEventListener('abort', onParentAbort);
+    }
+
+    const applyNonNativeCompact = () => {
+      if (compactFinalized) return;
+      if (opts.isCompactCmd && !claudeNativeCompacted && content.trim()) {
+        compactFinalized = true;
+        opts.callbacks.onCompactComplete?.();
+        const cTok = estimateTokens(content);
+        usage = {
+          inputTokens: usage?.inputTokens || 0,
+          outputTokens: usage?.outputTokens || cTok,
+          ...(usage?.cachedTokens ? { cachedTokens: usage.cachedTokens } : {}),
+          ...(usage?.thinkingTokens ? { thinkingTokens: usage.thinkingTokens } : {}),
+          contextTokens: cTok,
+          contextWindow: usage?.contextWindow || defaultCtxWindow,
+          ...(usage?.tokensPerSec !== undefined ? { tokensPerSec: usage.tokensPerSec } : {}),
+          estimated: true,
+        };
+      }
+    };
+
+    const ensureCodexUsageFetched = (sidSnapshot: string) => {
+      if (codexUsagePromise) return codexUsagePromise;
+      codexUsagePromise = fetchCodexLastUsage(conn, winNode, sidSnapshot, startedAt)
+        .then((exactLast) => {
+          const codexGenSec = Math.max(
+            0.5,
+            ((Date.now() - (codexFirstEventAt || startedAt)) - codexToolMs) / 1000,
+          );
+          if (exactLast) {
+            applyReportedUsage({
+              inputTokens: exactLast.inputTokens,
+              outputTokens: exactLast.outputTokens,
+              cachedTokens: exactLast.cachedTokens,
+              thinkingTokens: exactLast.thinkingTokens,
+              contextTokens: exactLast.inputTokens,
+              contextWindow: exactLast.contextWindow,
+              durationSecOverride: codexGenSec,
+            });
+          }
+        })
+        .finally(() => {
+          codexUsageFetched = true;
+        });
+      return codexUsagePromise;
+    };
+
+    const markTurnComplete = () => {
+      for (let i = 0; i < steps.length; i++) {
+        if (steps[i].status === 'running') steps[i] = { ...steps[i], status: 'done' };
+      }
+      if (!terminalReceived) {
+        terminalReceived = true;
+        // Allow 2s for remote CLI (e.g. Codex SQLite thread-store) to flush & release writer lock cleanly
+        graceTimer = setTimeout(() => {
+          internalAbort.abort();
+        }, 2000);
+
+        if (opts.agent === 'codex' && !codexSawLastTokenCount && sessionId) {
+          void ensureCodexUsageFetched(sessionId).finally(() => {
+            if (!opts.signal?.aborted) {
+              applyNonNativeCompact();
+              emit(true);
+            }
+          });
+          return;
+        }
+
+        if (!opts.signal?.aborted) {
+          applyNonNativeCompact();
+          emit(true);
+        }
+      } else if (!opts.signal?.aborted) {
+        emit(true);
+      }
+    };
+
+    const safeCwd = posixPathExpr(opts.cwd);
     const cdSafe = `TARGET_CWD=${safeCwd}; [ -d "$TARGET_CWD" ] || TARGET_CWD="$HOME"; cd "$TARGET_CWD"`;
     const pidWrap = `echo $$ > ${shellQuote(`${tmpDir}/pid`)}; `;
     const memPrefix = opts.node.lowMemoryMode ? 'NODE_OPTIONS="--max-old-space-size=256" ' : '';
@@ -659,27 +753,32 @@ if (Test-Path $pf) {
       'for d in "$HOME"/.nvm/versions/node/*/bin; do [ -d "$d" ] && export PATH="$d:$PATH"; done; ';
 
     let cmd = '';
-    const imgPayloads = loadAttachmentPayloads(opts.attachments);
-    const posixRemoteImagePaths = imgPayloads.map((img) => `${tmpDir}/${img.name}`);
+    const resolvedAtts = resolveLocalAttachments(opts.attachments);
+    const imageAtts = resolvedAtts.filter((a) => a.isImage);
+    const genericAtts = resolvedAtts.filter((a) => !a.isImage);
+    const posixRemoteImagePaths = imageAtts.map((img) => `${tmpDir}/${img.remoteName}`);
+    const buildAttHint = (dirPrefix: string, sep: '/' | '\\') => {
+      const blocks: string[] = [];
+      if (imageAtts.length > 0) {
+        const lines = imageAtts.map((a, idx) => `- 图片 ${idx + 1} (${a.origName}): ${dirPrefix}${sep}${a.remoteName}`);
+        blocks.push(`[用户附带了 ${imageAtts.length} 张图片，已上传至本机临时路径，请直接读取查看图片内容后作答：\n${lines.join('\n')}\n]`);
+      }
+      if (genericAtts.length > 0) {
+        const lines = genericAtts.map((a, idx) => `- 文件 ${idx + 1} (${a.origName}, ${Math.max(1, Math.round(a.size / 1024))} KB): ${dirPrefix}${sep}${a.remoteName}`);
+        blocks.push(`[用户附带了 ${genericAtts.length} 个文件，已上传至本机临时路径，请按需读取并分析：\n${lines.join('\n')}\n]`);
+      }
+      return blocks.length > 0 ? `\n\n${blocks.join('\n\n')}` : '';
+    };
     let effectiveUserPrompt = opts.prompt;
 
-    if (!winNode && imgPayloads.length > 0) {
-      // Pure POSIX sh + base64 transfer (avoids python3 startup & [gpu-queue] GPU allocation wait!)
-      const imgLinesStdin = imgPayloads.map((img) => `${img.name}\t${img.b64}`).join('\n') + '\n';
-      await conn.exec(
-        `mkdir -p ${shellQuote(tmpDir)} && while IFS='\t' read -r fn data; do [ -n "$fn" ] && printf '%s' "$data" | (base64 -d 2>/dev/null || base64 -D) > ${shellQuote(tmpDir)}"/$fn"; done`,
-        { stdin: imgLinesStdin, timeoutMs: 15_000 },
-      );
-      const imgLines = posixRemoteImagePaths.map((p, idx) => `- 图片 ${idx + 1} (${imgPayloads[idx].origName}): ${p}`);
-      effectiveUserPrompt = `${opts.prompt}\n\n[用户附带了 ${imgPayloads.length} 张图片，已上传至本机临时路径，请直接读取查看图片内容后作答：\n${imgLines.join('\n')}\n]`;
+    if (!winNode && resolvedAtts.length > 0) {
+      await conn.exec(`mkdir -p ${shellQuote(tmpDir)}`, { timeoutMs: 8000 });
+      await uploadAttachmentsViaSftp(conn, tmpDir, false, resolvedAtts);
+      effectiveUserPrompt = `${opts.prompt}${buildAttHint(tmpDir, '/')}`;
     }
 
     if (winNode) {
-      const winImgHint =
-        imgPayloads.length > 0
-          ? `\n\n[用户附带了 ${imgPayloads.length} 张图片，已保存在本次任务的临时目录 %TEMP%\\agenthub-chat\\${runId}\\ 下（文件名：${imgPayloads.map((i) => i.name).join(', ')}），请直接读取查看图片内容后作答]`
-          : '';
-      const winUserPrompt = `${opts.prompt}${winImgHint}`;
+      const winUserPrompt = `${opts.prompt}${buildAttHint(`%TEMP%\\agenthub-chat\\${runId}`, '\\')}`;
       const combinedPrompt = opts.remoteSessionId
         ? opts.mentions.length > 0
           ? `${sysPrompt}\n\n---\n\n${winUserPrompt}`
@@ -700,13 +799,12 @@ if (Test-Path $pf) {
         2,
       );
 
-      // Stream JSON bundle (including optional images) via stdin (avoids Windows cmd.exe 8191-char limit!)
+      // Stream small metadata JSON bundle via stdin; upload images/files via SFTP (no Base64 / PS 5.1 2MB cap!)
       const bundleJson = JSON.stringify({
         sys: sysPrompt,
         prompt: winUserPrompt,
         combined: combinedPrompt,
         mcp: mcpJson,
-        images: imgPayloads.map((img) => ({ name: img.name, b64: img.b64 })),
       });
 
       const prepPs = `
@@ -719,18 +817,22 @@ $b = $raw | ConvertFrom-Json
 [System.IO.File]::WriteAllText((Join-Path $dir 'prompt.md'), [string]$b.prompt, $utf8)
 [System.IO.File]::WriteAllText((Join-Path $dir 'combined.md'), [string]$b.combined, $utf8)
 [System.IO.File]::WriteAllText((Join-Path $dir 'mcp.json'), [string]$b.mcp, $utf8)
-if ($b.images) {
-  foreach ($img in @($b.images)) {
-    if ($img.name -and $img.b64) {
-      [System.IO.File]::WriteAllBytes((Join-Path $dir ([string]$img.name)), [Convert]::FromBase64String([string]$img.b64))
-    }
-  }
-}
+Write-Output ('AGENTHUB_DIR:' + $dir)
 ${opts.agent === 'agy' ? `try { & agy mcp add --type http --header ${psSingleQuote(`Authorization: Bearer ${runToken}`)} agenthub ${psSingleQuote(mcpUrl)} *> $null } catch {}` : ''}
 `;
       const prepRes = await conn.exec(encodePowerShell(prepPs), { stdin: bundleJson, timeoutMs: 18_000 });
       if (prepRes.code !== 0) {
         throw new Error(`Windows 临时任务准备失败 (exit ${prepRes.code}): ${cleanStderr(prepRes.stderr).slice(0, 300)}`);
+      }
+      if (resolvedAtts.length > 0) {
+        const dirLine = prepRes.stdout
+          .split(/\r?\n/)
+          .find((l) => l.startsWith('AGENTHUB_DIR:'));
+        const resolvedWinDir = dirLine ? dirLine.slice('AGENTHUB_DIR:'.length).trim() : '';
+        if (!resolvedWinDir) {
+          throw new Error('Windows 临时目录路径解析失败，无法通过 SFTP 上传附件');
+        }
+        await uploadAttachmentsViaSftp(conn, resolvedWinDir, true, resolvedAtts);
       }
 
       const winCwdInit = [
@@ -780,7 +882,7 @@ exit $LASTEXITCODE
         const mcpHdrCfg = psSingleQuote(`mcp_servers.agenthub.env_http_headers.Authorization=\\"AGENTHUB_AUTH\\"`);
         const mcpTimeoutCfg = psSingleQuote('mcp_servers.agenthub.startup_timeout_sec=5');
         const winImgArgs = !opts.remoteSessionId
-          ? imgPayloads.flatMap((img) => [`'-i'`, `(Join-Path $dir ${psSingleQuote(img.name)})`])
+          ? imageAtts.flatMap((img) => [`'-i'`, `(Join-Path $dir ${psSingleQuote(img.remoteName)})`])
           : [];
         const baseArgs = [
           `'--json'`,
@@ -896,9 +998,9 @@ exit $LASTEXITCODE
           : effectiveUserPrompt
         : `${sysPrompt}\n\n---\n\nUser Request:\n${effectiveUserPrompt}`;
 
-      // Pipe prompt directly over execStream stdin — ZERO extra setup SSH roundtrips!
+      // Pipe prompt & Bearer token to temp files so neither appears in process argv (`ps`)!
       const mcpUrlCfg = shellQuote(`mcp_servers.agenthub.url="${mcpUrl}"`);
-      const mcpHdrCfg = shellQuote(`mcp_servers.agenthub.http_headers={Authorization="Bearer ${runToken}"}`);
+      const mcpHdrCfg = shellQuote('mcp_servers.agenthub.env_http_headers.Authorization="AGENTHUB_AUTH"');
       const mcpTimeoutCfg = shellQuote('mcp_servers.agenthub.startup_timeout_sec=5');
       const modelFlag = model ? `-m ${shellQuote(model)}` : '';
       const imgFlags =
@@ -919,17 +1021,21 @@ exit $LASTEXITCODE
         .filter(Boolean)
         .join(' ');
 
+      const tokFile = shellQuote(`${tmpDir}/token`);
+      const promptFile = shellQuote(`${tmpDir}/codex-prompt.md`);
+      await conn.exec(
+        `mkdir -p ${shellQuote(tmpDir)} && umask 077 && { IFS= read -r t; printf '%s' "$t" > ${tokFile}; cat > ${promptFile}; }`,
+        {
+          stdin: `Bearer ${runToken}\n${combinedPrompt}`,
+          timeoutMs: 8000,
+        },
+      );
+      const authExport = `AGENTHUB_AUTH="$(cat ${tokFile})"; export AGENTHUB_AUTH; `;
       if (opts.remoteSessionId) {
-        cmd = `${pidWrap}${envInit}${cdSafe} && exec env ${memPrefix}codex exec resume ${codexArgs} ${shellQuote(opts.remoteSessionId)} -`;
+        cmd = `${pidWrap}${envInit}${cdSafe} && ${authExport}exec env ${memPrefix}codex exec resume ${codexArgs} ${shellQuote(opts.remoteSessionId)} - < ${promptFile}`;
       } else {
-        cmd = `${pidWrap}${envInit}${cdSafe} && exec env ${memPrefix}codex exec ${codexArgs} -`;
+        cmd = `${pidWrap}${envInit}${cdSafe} && ${authExport}exec env ${memPrefix}codex exec ${codexArgs} - < ${promptFile}`;
       }
-      // Attach combinedPrompt via stdin below
-      await conn.exec(`mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/codex-prompt.md`)}`, {
-        stdin: combinedPrompt,
-        timeoutMs: 8000,
-      });
-      cmd = `${cmd} < ${shellQuote(`${tmpDir}/codex-prompt.md`)}`;
     } else {
       const combinedPrompt = `${sysPrompt}\n\n---\n\nUser Request:\n${effectiveUserPrompt}`;
       await conn.exec(`mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/penguin-prompt.md`)}`, {
@@ -969,6 +1075,7 @@ exit $LASTEXITCODE
     const toolStepMap = new Map<string, number>();
     const seenThoughtHashes = new Set<string>();
     const rawFallbackLines: string[] = [];
+    let rawFallbackBytes = 0;
     let lastEventAt = Date.now();
 
     // Claude partial stream state (for live token-by-token streaming + tok/s without duplication)
@@ -985,6 +1092,7 @@ exit $LASTEXITCODE
     let agyTurnOutSum = 0;
     let agyTurnThinkSum = 0;
     const agyThoughtLens = new Map<string, number>();
+    const agyAgentStepTexts = new Map<string, string>();
     const codexItemTextLens = new Map<string, number>();
     const codexToolStarts = new Map<string, number>();
     let codexTurnCompletedRaw: { inputTokens: number; outputTokens: number; cachedTokens: number } | null = null;
@@ -1057,7 +1165,12 @@ exit $LASTEXITCODE
         try {
           obj = JSON.parse(line) as Record<string, unknown>;
         } catch {
-          rawFallbackLines.push(line);
+          if (rawFallbackBytes < MAX_RAW_FALLBACK_BYTES) {
+            const room = MAX_RAW_FALLBACK_BYTES - rawFallbackBytes;
+            const clipped = line.length > room ? line.slice(0, room) : line;
+            rawFallbackLines.push(clipped);
+            rawFallbackBytes += clipped.length;
+          }
           return;
         }
         if (!obj) return;
@@ -1092,10 +1205,22 @@ exit $LASTEXITCODE
               recordStreamDelta(su.text_delta);
               emitThrottled();
             } else if (typeof su.text === 'string' && su.text) {
-              const prevLen = content.length;
-              content = su.text;
-              if (su.text.length > prevLen) recordStreamDelta(su.text.slice(prevLen));
-              else updateLiveEstimatedSpeed();
+              const prevStepText = agyAgentStepTexts.get(stepKey) || '';
+              if (su.text.startsWith(prevStepText)) {
+                const delta = su.text.slice(prevStepText.length);
+                if (delta) {
+                  content += prevStepText === '' && content ? `\n\n${delta}` : delta;
+                  recordStreamDelta(delta);
+                }
+              } else if (su.text !== prevStepText) {
+                content = prevStepText && content.endsWith(prevStepText)
+                  ? content.slice(0, -prevStepText.length) + su.text
+                  : content
+                    ? `${content}\n\n${su.text}`
+                    : su.text;
+                updateLiveEstimatedSpeed();
+              }
+              agyAgentStepTexts.set(stepKey, su.text);
               emitThrottled();
             }
             if (state === 'DONE' && su.usage && typeof su.usage === 'object') {
@@ -1830,7 +1955,7 @@ exit $LASTEXITCODE
         }
 
         // ---- 4. Penguin JSON & Generic fallback ----
-        if (typeof obj.sessionId === 'string') {
+        if (typeof obj.sessionId === 'string' && obj.sessionId !== sessionId) {
           sessionId = obj.sessionId;
           opts.callbacks.onSessionId?.(sessionId);
           markInitDone(`已接入 ${opts.node.name} (penguin)`);
@@ -1902,38 +2027,34 @@ exit $LASTEXITCODE
       }
     }
 
-    // For Codex, fetch exact single-request context occupancy (last_token_usage + model_context_window)
-    // and current-turn output tokens (turn_token_usage) from rollout JSONL so context meter never shows cumulative thread totals.
-    if (!err && opts.agent === 'codex' && !codexSawLastTokenCount && !codexUsageFetched && sessionId) {
-      const exactLast = await fetchCodexLastUsage(conn, winNode, sessionId, startedAt);
-      codexUsageFetched = true;
-      const codexGenSec = Math.max(
-        0.5,
-        ((Date.now() - (codexFirstEventAt || startedAt)) - codexToolMs) / 1000,
-      );
-      const codexFallback = codexTurnCompletedRaw as {
-        inputTokens: number;
-        outputTokens: number;
-        cachedTokens: number;
-      } | null;
-      if (exactLast) {
-        applyReportedUsage({
-          inputTokens: exactLast.inputTokens,
-          outputTokens: exactLast.outputTokens,
-          cachedTokens: exactLast.cachedTokens,
-          thinkingTokens: exactLast.thinkingTokens,
-          contextTokens: exactLast.inputTokens,
-          contextWindow: exactLast.contextWindow,
-          durationSecOverride: codexGenSec,
-        });
-      } else if (codexFallback && codexFallback.inputTokens <= defaultCtxWindow) {
-        applyReportedUsage({
-          inputTokens: codexFallback.inputTokens,
-          outputTokens: codexFallback.outputTokens,
-          cachedTokens: codexFallback.cachedTokens,
-          contextTokens: codexFallback.inputTokens,
-          durationSecOverride: codexGenSec,
-        });
+    // For Codex, await the deduplicated single-request rollout JSONL fetch so context meter
+    // never shows cumulative thread totals and never executes two parallel SSH reads.
+    if (!err && opts.agent === 'codex' && !codexSawLastTokenCount && sessionId) {
+      if (codexUsagePromise) {
+        await codexUsagePromise;
+      } else if (!codexUsageFetched) {
+        await ensureCodexUsageFetched(sessionId);
+      }
+      const curUsage = usage as MessageUsage | null;
+      if (!curUsage || curUsage.estimated) {
+        const codexFallback = codexTurnCompletedRaw as {
+          inputTokens: number;
+          outputTokens: number;
+          cachedTokens: number;
+        } | null;
+        if (codexFallback && codexFallback.inputTokens <= defaultCtxWindow) {
+          const codexGenSec = Math.max(
+            0.5,
+            ((Date.now() - (codexFirstEventAt || startedAt)) - codexToolMs) / 1000,
+          );
+          applyReportedUsage({
+            inputTokens: codexFallback.inputTokens,
+            outputTokens: codexFallback.outputTokens,
+            cachedTokens: codexFallback.cachedTokens,
+            contextTokens: codexFallback.inputTokens,
+            durationSecOverride: codexGenSec,
+          });
+        }
       }
       applyNonNativeCompact();
     }

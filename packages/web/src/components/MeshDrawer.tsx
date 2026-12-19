@@ -15,6 +15,19 @@ import { MarkdownView } from './MarkdownView';
 import { ArtifactPreviewModal, type PreviewArtifact } from './ArtifactPreviewModal';
 import { Badge, Button } from './ui/primitives';
 
+function RunningElapsed({ startedAt, durationMs, status }: { startedAt: number; durationMs: number | null; status: string }) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (durationMs != null || status !== 'running') return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [durationMs, status, startedAt]);
+  if (durationMs != null) return <>{(durationMs / 1000).toFixed(1)}s</>;
+  if (status === 'running') return <>运行中 {Math.max(0, Math.floor((nowMs - startedAt) / 1000))}s</>;
+  return <>--</>;
+}
+
 export function MeshDrawer() {
   const {
     theme,
@@ -31,7 +44,6 @@ export function MeshDrawer() {
 
   const [stoppingIds, setStoppingIds] = useState<Record<string, boolean>>({});
   const [previewArtifact, setPreviewArtifact] = useState<PreviewArtifact | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const chatDelegations = useMemo(
     () => (activeChatId ? delegations.filter((d) => d.conversationId === activeChatId) : []),
@@ -42,19 +54,19 @@ export function MeshDrawer() {
   const visibleDelegations = chatDelegations;
   const shouldShow = meshDrawerOpen && visibleDelegations.length > 0;
 
+  // Reset open flag when switching to a conversation without delegations
+  useEffect(() => {
+    if (meshDrawerOpen && visibleDelegations.length === 0) {
+      setMeshDrawerOpen(false);
+    }
+  }, [meshDrawerOpen, visibleDelegations.length, setMeshDrawerOpen]);
+
   const selected =
     visibleDelegations.find((d) => d.id === selectedDelegationId) ||
     visibleDelegations[0] ||
     null;
 
   const runningCount = visibleDelegations.filter((d) => d.status === 'running').length;
-
-  useEffect(() => {
-    if (!shouldShow || runningCount === 0) return;
-    setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [shouldShow, runningCount]);
 
   const handleStop = async (id: string) => {
     setStoppingIds((s) => ({ ...s, [id]: true }));
@@ -123,12 +135,6 @@ export function MeshDrawer() {
     }
     return set;
   }, [visibleDelegations]);
-
-  const formatElapsed = (startedAt: number, durationMs: number | null, status: string) => {
-    if (durationMs != null) return `${(durationMs / 1000).toFixed(1)}s`;
-    if (status === 'running') return `运行中 ${Math.max(0, Math.floor((nowMs - startedAt) / 1000))}s`;
-    return '--';
-  };
 
   return (
     <>
@@ -306,7 +312,7 @@ export function MeshDrawer() {
                               </div>
                               <div className="flex shrink-0 items-center gap-1.5">
                                 <span className="font-mono-code text-[10px] text-zinc-400 tabular-nums">
-                                  {formatElapsed(d.startedAt, d.durationMs, d.status)}
+                                  <RunningElapsed startedAt={d.startedAt} durationMs={d.durationMs} status={d.status} />
                                 </span>
                                 {d.status === 'running' && (
                                   <button

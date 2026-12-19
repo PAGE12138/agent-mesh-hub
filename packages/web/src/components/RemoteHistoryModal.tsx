@@ -24,7 +24,7 @@ import type {
 import { api } from '../api';
 import { useAppStore } from '../store';
 import { MarkdownView } from './MarkdownView';
-import { Badge, Button, Input } from './ui/primitives';
+import { Badge, Button, Input, useEscapeKey } from './ui/primitives';
 import { copyToClipboard } from '../lib/clipboard';
 
 function formatRelativeTime(ts: number): string {
@@ -86,6 +86,8 @@ export function RemoteHistoryModal({
   const [importing, setImporting] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const wasOpenRef = useRef(false);
+  const listReqSeqRef = useRef(0);
+  useEscapeKey(open, onClose);
 
   const currentNode = useMemo(() => nodes.find((n) => n.id === nodeId) || nodes[0] || null, [nodes, nodeId]);
   const availableAgents = useMemo<AgentType[]>(() => {
@@ -135,6 +137,7 @@ export function RemoteHistoryModal({
 
   const fetchList = useCallback(async () => {
     if (!open || !nodeId || !agent) return;
+    const seq = ++listReqSeqRef.current;
     setLoadingList(true);
     setListError(null);
     setSelectedSession(null);
@@ -143,15 +146,17 @@ export function RemoteHistoryModal({
     setDetailError(null);
     try {
       const res = await api.listRemoteHistory(nodeId, agent, 35);
+      if (seq !== listReqSeqRef.current) return;
       setSessions(res.sessions);
       if (res.sessions.length > 0) {
         setSelectedSession(res.sessions[0]);
       }
     } catch (err) {
+      if (seq !== listReqSeqRef.current) return;
       setSessions([]);
       setListError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingList(false);
+      if (seq === listReqSeqRef.current) setLoadingList(false);
     }
   }, [open, nodeId, agent]);
 
@@ -379,9 +384,9 @@ export function RemoteHistoryModal({
             </div>
 
             {/* Split Pane Body */}
-            <div className="flex min-h-0 flex-1 overflow-hidden">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
               {/* Left: Remote Session List */}
-              <div className="flex w-[320px] shrink-0 flex-col border-r border-white/[0.06] bg-black/25">
+              <div className="flex max-h-[34vh] w-full shrink-0 flex-col border-b border-white/[0.06] bg-black/25 md:max-h-none md:w-[320px] md:border-b-0 md:border-r">
                 <div className="flex items-center justify-between border-b border-white/[0.05] px-4 py-2 text-[11px] text-zinc-500">
                   <span>共 {filteredSessions.length} 条原生记录</span>
                   <span className="font-mono-code">{currentNode?.id}/{agent}</span>
