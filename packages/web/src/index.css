@@ -191,24 +191,13 @@ html[data-theme="light"] .ovis-welcome-crest {
     0 2px 6px rgba(15, 23, 42, 0.04) !important;
 }
 
-/* Micro film grain texture (dark mode only) */
-.noise-layer {
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 240 240' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
-}
-
-html[data-theme="light"] .noise-layer {
-  opacity: 0 !important;
-}
-
-/* Architectural dot canvas */
+/* Clean graph surface (zero dots / zero film grain) */
 .dot-canvas {
-  background-image: radial-gradient(rgba(255, 255, 255, 0.085) 1px, transparent 1px);
-  background-size: 22px 22px;
+  background-color: rgba(255, 255, 255, 0.015);
 }
 
 html[data-theme="light"] .dot-canvas {
-  background-color: #fafafa !important;
-  background-image: radial-gradient(rgba(24, 24, 27, 0.1) 1px, transparent 1px);
+  background-color: #f7f7f9 !important;
 }
 
 .font-mono-code {

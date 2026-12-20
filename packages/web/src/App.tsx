@@ -21,7 +21,6 @@ import {
 import type { AgentType, ApprovalRecord, ChatMessageRecord, ConversationRecord, DelegationRecord, NodeRecord } from '@agenthub/shared';
 import { api } from './api';
 import { useAppStore, type NavTab } from './store';
-import { AmbientField3D } from './components/AmbientField3D';
 import { SheepLogo } from './components/SheepLogo';
 import { Button, ToastBanner } from './components/ui/primitives';
 import { ChatPage } from './pages/ChatPage';
@@ -267,9 +266,6 @@ export function App() {
 
   return (
     <div className="ambient-mesh relative flex h-screen w-screen overflow-hidden bg-[#09090b] text-zinc-100">
-      <AmbientField3D />
-      <div className="noise-layer pointer-events-none fixed inset-0 z-0 opacity-[0.022]" aria-hidden="true" />
-
       {/* Collapsible Frosted Left Rail */}
       <aside
         className={`relative z-10 flex shrink-0 flex-col border-r border-white/[0.06] bg-[#0c0c0f]/82 backdrop-blur-2xl transition-[width] duration-200 ease-out select-none caret-transparent ${

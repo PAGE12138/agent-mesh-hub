@@ -62,8 +62,7 @@ agent-mesh-hub/
 │           ├── QuickConnectModal.tsx   # 1-step connect + Linux/macOS/Windows PowerShell pubkey commands
 │           ├── RemoteHistoryModal.tsx  # Cross-device native Agent history browser, Markdown preview & 1-click import/resume
 │           ├── AgentActivityFeed.tsx   # dsh/DeepSeek-style live thinking & tool execution timeline with expandable I/O
-│           ├── ApprovalCard.tsx        # Interactive Web UI permission approval card (allow once / allow always / deny)
-│           └── AmbientField3D.tsx      # Lightweight Canvas 2D spatial particle horizon (adapts to Dark & Light)
+│           └── ApprovalCard.tsx        # Interactive Web UI permission approval card (allow once / allow always / deny)
 └── data/                            # Gitignored runtime directory (agenthub.db, hub.pid, logs/)
 ```
 
@@ -225,3 +224,10 @@ agent-mesh-hub/
 - **Verification**:
   - `npm run build -w packages/web` passed cleanly (`0` missing light-mode selectors, `0` modal `subtitle=` clutter).
   - Visually verified rendered headless Chromium screenshots (`1440×900`) across Obsidian Dark & Studio Paper Light (active chat, empty welcome + Codex paste chip, 2×2 Fleet dashboard): `LIGHT_COMPOSER_BG: rgb(255, 255, 255)`, `DARK_COMPOSER_BG: rgba(18, 18, 22, 0.92)`, `PASTE_CHIP_VISIBLE: 1`, `BROWSER_ERRORS: []`.
+
+### 2026-12-20 | Antigravity (`agy`) | Remove Background Dots & Film Grain (v0.6.17)
+- **Changes**:
+  - Removed `AmbientField3D.tsx` (particle horizon canvas) and `.noise-layer` (dark-mode film grain) from `packages/web/src/App.tsx` and `packages/web/src/index.css`.
+  - Replaced `.dot-canvas` dotted grid in `packages/web/src/index.css` (used by `MeshDrawer`) with a clean flat subtle surface for both dark and light themes.
+- **Verification**:
+  - `npm run build -w packages/web` passed cleanly.
