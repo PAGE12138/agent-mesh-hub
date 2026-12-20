@@ -131,8 +131,8 @@ export function registerApiRoutes(
     const linux = `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${pubKey}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
     const macos = `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${pubKey}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
     const psPub = pubKey.replace(/'/g, "''");
-    const windows = `$k='${psPub}'; $d="$env:USERPROFILE\\.ssh"; New-Item -ItemType Directory -Force -Path $d | Out-Null; Add-Content -Encoding utf8 -Path "$d\\authorized_keys" -Value $k`;
-    const windowsAdmin = `$k='${psPub}'; $f="$env:ProgramData\\ssh\\administrators_authorized_keys"; Add-Content -Encoding utf8 -Path $f -Value $k; icacls $f /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F"`;
+    const windows = `$k='${psPub}'; $d="$env:USERPROFILE\\.ssh"; New-Item -ItemType Directory -Force -Path $d | Out-Null; [System.IO.File]::AppendAllText("$d\\authorized_keys", $k + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding($false)))`;
+    const windowsAdmin = `$k='${psPub}'; $f="$env:ProgramData\\ssh\\administrators_authorized_keys"; [System.IO.File]::AppendAllText($f, $k + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding($false))); icacls $f /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F"`;
     return {
       pubKey,
       oneLiner: linux,

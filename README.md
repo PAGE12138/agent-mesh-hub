@@ -1,8 +1,8 @@
-# AgentMesh Hub
+# Ovis (`agent-mesh-hub`)
 
 **Zero-Daemon Multi-Device AI Agent Collaboration Workspace over SSH & EasyTier**
 
-AgentMesh Hub 是一个面向多设备、异构 CLI Agent 的现代化 Web 协作中控台。它把分散在低配边缘机、个人电脑与 GPU 服务器上的多种命令行 Agent（`agy` / `claude` / `codex` / `penguin`）通过 **SSH + 无状态 Streamable HTTP MCP** 统一到一个极简对话界面中——支持在对话框内 `@设备/智能体#模型` 跨机分派任务、可视化追踪协同链路，且**工作节点零守护进程、零常驻内存开销**（891MB 内存小机也能稳定接入）。
+Ovis（仓库名 `agent-mesh-hub`）是一个面向多设备、异构 CLI Agent 的现代化 Web 协作中控台。它把分散在低配边缘机、个人电脑与 GPU 服务器上的多种命令行 Agent（`agy` / `claude` / `codex` / `penguin`）通过 **SSH + 无状态 Streamable HTTP MCP** 统一到一个极简对话界面中——支持在对话框内 `@设备/智能体#模型` 跨机分派任务、可视化追踪协同链路，且**工作节点零守护进程、零常驻内存开销**（891MB 内存小机也能稳定接入）。
 
 ---
 
@@ -13,8 +13,9 @@ AgentMesh Hub 是一个面向多设备、异构 CLI Agent 的现代化 Web 协�
 - **可收起「协同脉络」右侧抽屉**：产生跨机任务时可按需展开右侧抽屉，查看实时节点拓扑连线、运行计时、远端执行步骤详情、流式结果，并支持单任务一键终止（直杀远端 SSH 进程树）。
 - **多服务器真实模型读取与持久化缓存**：自动读取各节点真实 Agent 配置文件与上游 `/models` 接口（`agy models`、`~/.codex/config.toml`、`~/.claude/settings.json`、`penguin config model list`），并落盘 SQLite 持久化缓存，仅在手动点击「刷新」时重新拉取。
 - **多服务器工作区与完整对话控制**：支持任意 EasyTier / 局域网服务器在线浏览目录并固定为工作区；支持对话重命名、历史任意节点**回滚**、**编辑重跑**、**重新生成**、**新建独立分支**（保留上下文记忆）与内网 HTTP 兼容一键复制。
-- **富文本与交互式实时预览**：原生支持 GFM 表格、网页/Excel 表格粘贴自动转 Markdown 表格、KaTeX 数学公式（同时兼容 `$...$`、`$$...$$`、`\(...\)`、`\[...\]` 与中文变量）、代码语法高亮，以及 **HTML / SVG 内联与全屏沙箱实时预览**（含远端文件路径一键 SSH 拉取预览）。
-- **深 / 浅双主题与极简布局**：支持 Obsidian 暗色与 Studio Paper 浅色双主题切换、可收起侧边栏（276px ↔ 64px 图标窄栏）与低功耗自适应 Three.js 空间背景。
+- **富文本、文件上传与交互式实时预览**：原生支持 GFM 表格、网页/Excel 表格粘贴自动转 Markdown 表格、超长纯文本粘贴自动折叠为顶部可编辑芯片（Codex 风格）、通用文件流式拖拽上传（最高 50 MB，经 SFTP 直传远端）、KaTeX 数学公式、代码语法高亮、远端图片内联预览与大文件 `Range` 下载，以及 **HTML / SVG 内联与全屏沙箱实时预览**。
+- **深 / 浅双主题与干净极简布局**：支持 Obsidian 暗色与 Studio Paper 浅色双主题切换、可收起侧边栏（276px ↔ 64px 图标窄栏）以及纯净无噪点背景。
+- **每对话独立草稿与实时遥测**：每个会话（含新建会话）独立持久化输入草稿、待发附件与长文本粘贴块；底部集成实时 `tok/s`、累计 Token 统计与上下文窗口进度条。
 
 ---
 
@@ -22,7 +23,7 @@ AgentMesh Hub 是一个面向多设备、异构 CLI Agent 的现代化 Web 协�
 
 ```mermaid
 flowchart LR
-  Browser["Web Browser (React 19 + Tailwind v4)"] <-->|"REST + SSE (/api/events)"| Hub["AgentMesh Hub (Node 22 + Fastify + node:sqlite)"]
+  Browser["Web Browser (React 19 + Tailwind v4)"] <-->|"REST + SSE (/api/events)"| Hub["Ovis Hub (Node 22 + Fastify + node:sqlite)"]
   Hub <-->|"Pooled SSH (ControlQueue + StreamPool)"| W1["Edge Node (Zero-Daemon / agy)"]
   Hub <-->|"Pooled SSH"| W2["GPU Server A (codex / claude / penguin)"]
   Hub <-->|"Pooled SSH"| W3["GPU Server B (codex / claude / penguin)"]
@@ -35,7 +36,7 @@ flowchart LR
 
 ## 一键部署（Linux / macOS / Windows）
 
-> **前置要求**：中控机需安装 **Node.js >= 22**（使用内置 `node:sqlite`）与 **Git**。建议部署在内存较充裕的节点（如主力服务器或开发机）上，低内存设备只需通过 SSH 接入即可。
+> **前置要求**：中控机需安装 **Node.js >= 22.13.0**（使用无需实验参数的内置 `node:sqlite`）与 **Git**。建议部署在内存较充裕的节点（如主力服务器或开发机）上，低内存设备只需通过 SSH 接入即可。
 
 ### Linux
 
@@ -88,7 +89,7 @@ irm https://raw.githubusercontent.com/PAGE12138/agent-mesh-hub/main/scripts/inst
 
 ### 方案一：Windows 原生 OpenSSH Server（开箱即用，无需 WSL2 或修改默认 Shell）
 
-AgentMesh Hub 内置原生 **PowerShell UTF-8 (`-EncodedCommand`)** 适配层：自动识别 Windows 节点硬件/GPU/内存与已装 Agent（扫描 `PATH`、`%APPDATA%\npm`、`%USERPROFILE%\.local\bin`、`scoop`、`pnpm`、`bun` 等），原生支持 Windows 盘符与目录浏览、模型读取、`agy`/`claude`/`codex`/`penguin` 流式对话与 `taskkill` 进程树终止：
+Ovis 内置原生 **PowerShell UTF-8 (`-EncodedCommand`)** 适配层：自动识别 Windows 节点硬件/GPU/内存与已装 Agent（扫描 `PATH`、`%APPDATA%\npm`、`%USERPROFILE%\.local\bin`、`scoop`、`pnpm`、`bun` 等），原生支持 Windows 盘符与目录浏览、模型读取、`agy`/`claude`/`codex`/`penguin` 流式对话与 `taskkill` 进程树终止：
 
 1. **以管理员身份打开 PowerShell**，启用系统自带 OpenSSH Server 并放行 22 端口：
    ```powershell
@@ -97,9 +98,9 @@ AgentMesh Hub 内置原生 **PowerShell UTF-8 (`-EncodedCommand`)** 适配层：
    Set-Service -Name sshd -StartupType Automatic
    New-NetFirewallRule -Name "OpenSSH-Server-In-TCP" -DisplayName "OpenSSH Server (sshd)" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 -ErrorAction SilentlyContinue
    ```
-2. **写入 Hub 公钥免密登录**：在 AgentMesh Web 界面点击「连接新设备 → 手动粘贴公钥授权命令 → Windows」，复制到 PowerShell 执行即可。
+2. **写入 Hub 公钥免密登录**：在 Ovis Web 界面点击「连接新设备 → 手动粘贴公钥授权命令 → Windows」，复制到 PowerShell 执行即可（使用无 BOM UTF-8 写入）。
    - **避坑提示**：如果登录账号属于 Windows `Administrators` 管理员组，Windows OpenSSH 会忽略 `~/.ssh/authorized_keys`，必须切换弹窗里的 **「管理员账号模式 (ProgramData)」** 命令（写入 `C:\ProgramData\ssh\administrators_authorized_keys` 并修正 `icacls` 权限）。
-3. 回到 AgentMesh 点击「连接新设备」，输入 `Windows用户名@EasyTier_IP` 即可直接接入。
+3. 回到 Ovis 点击「连接新设备」，输入 `Windows用户名@EasyTier_IP` 即可直接接入。
 
 ### 方案二：WSL2 (Ubuntu) + SSH（最稳定、与所有 CLI Agent 100% 兼容）
 
@@ -117,7 +118,7 @@ AgentMesh Hub 内置原生 **PowerShell UTF-8 (`-EncodedCommand`)** 适配层：
    netsh interface portproxy add v4tov4 listenport=2222 listenaddress=0.0.0.0 connectport=2222 connectaddress=$wslIp
    New-NetFirewallRule -DisplayName "WSL2 SSH 2222" -Direction Inbound -Protocol TCP -LocalPort 2222 -Action Allow
    ```
-3. 在 AgentMesh 界面点击「连接新设备」，输入 `wsl用户@Windows的EasyTier_IP:2222` 即可一键接入。
+3. 在 Ovis 界面点击「连接新设备」，输入 `wsl用户@Windows的EasyTier_IP:2222` 即可一键接入。
 
 ### 为什么不默认采用后台 Agent 客户端？
 
@@ -137,7 +138,7 @@ AgentMesh Hub 内置原生 **PowerShell UTF-8 (`-EncodedCommand`)** 适配层：
 
 ## 参考与致谢（References & Acknowledgements）
 
-AgentMesh Hub 的设计思路与工程实现参考并汲取了以下优秀开源项目的经验，特此致谢：
+Ovis (`agent-mesh-hub`) 的设计思路与工程实现参考并汲取了以下优秀开源项目的经验，特此致谢：
 
 - **[Prism-Shadow/penguin-harness](https://github.com/Prism-Shadow/penguin-harness)**：参考了其轻量级单进程服务架构、多模型分组配置管理以及无头（headless）Agent 任务调度编排理念。
 - **[stablyai/orca](https://github.com/stablyai/orca)**：参考了其面向多智能体并行开发的工作区交互体验、会话管理与协作工作流设计，并在其基础上针对低内存边缘设备重构为零守护 SSH 中控方案。

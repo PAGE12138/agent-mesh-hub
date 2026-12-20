@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
@@ -36,7 +36,7 @@ import {
 } from 'lucide-react';
 import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, NodeRecord, PastedTextBlock, PermissionMode, SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
-import { useAppStore } from '../store';
+import { EMPTY_DRAFT, useAppStore } from '../store';
 import { AgentActivityFeed } from '../components/AgentActivityFeed';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
@@ -389,9 +389,9 @@ function AssistantMessageBlock({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 8 }}
+      initial={msg.status === 'streaming' ? { opacity: 0, y: 6 } : false}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.2 }}
+      transition={{ duration: 0.16 }}
       className="group space-y-2.5"
     >
       <div className="flex items-center gap-2 text-xs">
@@ -591,11 +591,7 @@ function UserMessageBlock({
   }
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      className="group flex flex-col items-end gap-1"
-    >
+    <div className="group flex flex-col items-end gap-1">
       <div className="max-w-[88%] rounded-2xl border border-white/[0.09] bg-white/[0.055] px-4 py-3 text-[14px] leading-relaxed text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
         {msg.attachments && msg.attachments.length > 0 && (
           <div className="mb-2.5 flex flex-wrap gap-2">
@@ -676,7 +672,7 @@ function UserMessageBlock({
           )}
         </div>
       </div>
-    </motion.div>
+    </div>
   );
 }
 
@@ -695,6 +691,9 @@ export function ChatPage({
     messagesByChat,
     queuedByChat,
     queuePausedByChat,
+    draftsByChat,
+    setChatDraft,
+    clearChatDraft,
     delegations,
     approvals,
     commandsCache,
@@ -715,6 +714,46 @@ export function ChatPage({
   } = useAppStore();
 
   const activeConv = conversations.find((c) => c.id === activeChatId) || null;
+  const draftKey = activeChatId || '__new__';
+  const activeDraft = draftsByChat[draftKey] || EMPTY_DRAFT;
+  const input = activeDraft.text;
+  const pendingAttachments = activeDraft.attachments;
+  const pastedBlocks = activeDraft.pastedBlocks;
+
+  const setInput = useCallback(
+    (val: string | ((prev: string) => string), targetKey: string = draftKey) => {
+      setChatDraft(targetKey, (prev) => ({
+        ...prev,
+        text: typeof val === 'function' ? val(prev.text) : val,
+      }));
+    },
+    [draftKey, setChatDraft],
+  );
+  const setPendingAttachments = useCallback(
+    (
+      val: ChatAttachment[] | ((prev: ChatAttachment[]) => ChatAttachment[]),
+      targetKey: string = draftKey,
+    ) => {
+      setChatDraft(targetKey, (prev) => ({
+        ...prev,
+        attachments: typeof val === 'function' ? val(prev.attachments) : val,
+      }));
+    },
+    [draftKey, setChatDraft],
+  );
+  const setPastedBlocks = useCallback(
+    (
+      val: PastedTextBlock[] | ((prev: PastedTextBlock[]) => PastedTextBlock[]),
+      targetKey: string = draftKey,
+    ) => {
+      setChatDraft(targetKey, (prev) => ({
+        ...prev,
+        pastedBlocks: typeof val === 'function' ? val(prev.pastedBlocks) : val,
+      }));
+    },
+    [draftKey, setChatDraft],
+  );
+
   const messages = activeChatId ? messagesByChat[activeChatId] || [] : [];
   const chatQueue = activeChatId ? queuedByChat[activeChatId] || [] : [];
   const queuePaused = activeChatId ? Boolean(queuePausedByChat[activeChatId]) : false;
@@ -734,8 +773,6 @@ export function ChatPage({
   const [draftPermissionMode, setDraftPermissionMode] = useState<PermissionMode>('auto');
   const [previewArtifact, setPreviewArtifact] = useState<PreviewArtifact | null>(null);
   const [lightboxImage, setLightboxImage] = useState<ChatAttachment | null>(null);
-  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
-  const [pastedBlocks, setPastedBlocks] = useState<PastedTextBlock[]>([]);
   const [editingPasteId, setEditingPasteId] = useState<string | null>(null);
   const [editingPasteDraft, setEditingPasteDraft] = useState('');
   const [confirmAction, setConfirmAction] = useState<{
@@ -762,7 +799,6 @@ export function ChatPage({
   const selectedWorkspaceId = activeConv ? activeConv.workspaceId : draftWorkspaceId;
   const selectedPermissionMode: PermissionMode = activeConv?.permissionMode || draftPermissionMode;
 
-  const [input, setInput] = useState('');
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -793,22 +829,41 @@ export function ChatPage({
 
   const chatApprovals = activeChatId ? approvals.filter((a) => a.conversationId === activeChatId) : [];
 
-  useEffect(() => {
+  // Reset transient overlays & resize textarea whenever switching conversations
+  useLayoutEffect(() => {
     stickToBottomRef.current = true;
     lastSnappedChatRef.current = null;
     setShowScrollDown(false);
-    scrollEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+    setMentionQuery(null);
+    setSlashQuery(null);
+    setEditingPasteId(null);
+    setConfirmAction(null);
+    const el = scrollContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      if (messages.length > 0) {
+        lastSnappedChatRef.current = activeChatId;
+      }
+    }
+    const ta = textareaRef.current;
+    if (ta) {
+      ta.style.height = 'auto';
+      ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeChatId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!stickToBottomRef.current || messages.length === 0) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
     const isInitialForChat = activeChatId && lastSnappedChatRef.current !== activeChatId;
     if (isInitialForChat) {
       lastSnappedChatRef.current = activeChatId;
-      scrollEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+      el.scrollTop = el.scrollHeight;
       return;
     }
-    scrollEndRef.current?.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth', block: 'end' });
+    el.scrollTop = el.scrollHeight;
   }, [activeChatId, messages.length, messages[messages.length - 1]?.content?.length, chatApprovals.length, isStreaming]);
 
   const handleSelectAgent = async (nodeId: string, agent: AgentType) => {
@@ -1159,7 +1214,9 @@ export function ChatPage({
 
   const uploadFiles = async (files: File[]) => {
     if (files.length === 0) return;
-    const room = Math.max(0, MAX_ATTACHMENTS - pendingAttachments.length);
+    const targetKey = draftKey;
+    const curAtts = draftsByChat[targetKey]?.attachments || [];
+    const room = Math.max(0, MAX_ATTACHMENTS - curAtts.length);
     if (files.length > room) {
       showToast(`单条消息最多附带 ${MAX_ATTACHMENTS} 个附件`);
     }
@@ -1178,7 +1235,7 @@ export function ChatPage({
           continue;
         }
         const { attachment } = await api.uploadFile(file);
-        setPendingAttachments((prev) => [...prev, attachment]);
+        setPendingAttachments((prev) => [...prev, attachment], targetKey);
       }
     } catch (err) {
       showToast(`上传附件失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -1283,9 +1340,8 @@ export function ChatPage({
       }
     }
 
-    setInput('');
-    setPendingAttachments([]);
-    setPastedBlocks([]);
+    const originDraftKey = draftKey;
+    clearChatDraft(originDraftKey);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     setMentionQuery(null);
     setQueuePaused(chatId, false);
@@ -1322,9 +1378,11 @@ export function ChatPage({
       upsertMessageLocal(res.userMessage);
       upsertMessageLocal(res.assistantMessage);
     } catch (err) {
-      setInput(typedText);
-      setPendingAttachments(attachmentsToSend);
-      setPastedBlocks(blocksToSend);
+      setChatDraft(chatId, {
+        text: typedText,
+        attachments: attachmentsToSend,
+        pastedBlocks: blocksToSend,
+      });
       showToast(`发送失败: ${(err as Error).message}`);
     }
   };
@@ -2148,88 +2206,94 @@ export function ChatPage({
                 </button>
               </div>
 
-              {isStreaming ? (
-                <div className="flex items-center gap-1.5">
-                  <Button size="sm" variant="danger" onClick={() => void handleAbort()}>
-                    <Square className="h-3 w-3" /> 停止
-                  </Button>
+              <div className="flex min-h-8 items-center">
+                {isStreaming ? (
+                  <div className="flex items-center gap-1.5">
+                    <Button size="sm" variant="danger" className="h-8" onClick={() => void handleAbort()}>
+                      <Square className="h-3 w-3" /> 停止
+                    </Button>
+                    <button
+                      type="button"
+                      disabled={!hasOutgoingContent || uploadingFiles}
+                      onClick={() => void handleSend()}
+                      title="追加到队列，当前回复完成后自动发送"
+                      className="inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-zinc-100 px-2.5 text-xs font-medium text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" /> 追加
+                    </button>
+                  </div>
+                ) : (
                   <button
                     type="button"
                     disabled={!hasOutgoingContent || uploadingFiles}
                     onClick={() => void handleSend()}
-                    title="追加到队列，当前回复完成后自动发送"
-                    className="inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-zinc-100 px-2.5 text-xs font-medium text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
                   >
-                    <ArrowUp className="h-3.5 w-3.5" /> 追加
+                    <ArrowUp className="h-4 w-4" />
                   </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={!hasOutgoingContent || uploadingFiles}
-                  onClick={() => void handleSend()}
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
-                >
-                  <ArrowUp className="h-4 w-4" />
-                </button>
-              )}
+                )}
+              </div>
             </div>
           </div>
 
-          {(telemetryStats.hasData || (contextStats && contextStats.used > 0)) && (
-            <div className="font-mono-code mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1.5 text-[11px] text-zinc-500 tabular-nums">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                {telemetryStats.speed != null && telemetryStats.speed > 0 && (
-                  <span className={`inline-flex items-center gap-1 ${isStreaming ? 'text-sky-400' : 'text-zinc-400'}`}>
-                    <Zap className={`h-3 w-3 ${isStreaming ? 'animate-pulse' : ''}`} />
-                    <span>
-                      {telemetryStats.speedEstimated ? '~' : ''}
-                      {telemetryStats.speed.toFixed(1)} tok/s
-                    </span>
+          <div
+            className={`font-mono-code mt-2 flex min-h-[24px] flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1.5 text-[11px] text-zinc-500 tabular-nums transition-opacity duration-150 ${
+              telemetryStats.hasData || (contextStats && contextStats.used > 0)
+                ? 'opacity-100'
+                : 'pointer-events-none opacity-0'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {telemetryStats.speed != null && telemetryStats.speed > 0 && (
+                <span className={`inline-flex items-center gap-1 ${isStreaming ? 'text-sky-400' : 'text-zinc-400'}`}>
+                  <Zap className={`h-3 w-3 ${isStreaming ? 'animate-pulse' : ''}`} />
+                  <span>
+                    {telemetryStats.speedEstimated ? '~' : ''}
+                    {telemetryStats.speed.toFixed(1)} tok/s
                   </span>
-                )}
-                {telemetryStats.totalTokens > 0 && (
-                  <span
-                    title={`累计输入 ${telemetryStats.totalInput.toLocaleString()} · 输出 ${telemetryStats.totalOutput.toLocaleString()}${
-                      telemetryStats.totalCached > 0 ? ` · 缓存 ${telemetryStats.totalCached.toLocaleString()}` : ''
-                    }${telemetryStats.totalThinking > 0 ? ` · 思考 ${telemetryStats.totalThinking.toLocaleString()}` : ''}`}
-                    className="inline-flex items-center gap-1.5 text-zinc-500"
-                  >
-                    <span>↑{formatCompactTokens(telemetryStats.totalInput)}</span>
-                    <span>
-                      ↓{telemetryStats.hasEstimatedOnly ? '~' : ''}
-                      {formatCompactTokens(telemetryStats.totalOutput)}
-                    </span>
-                    <span className="text-zinc-400">总 {formatCompactTokens(telemetryStats.totalTokens)}</span>
-                  </span>
-                )}
-              </div>
-
-              {contextStats && contextStats.used > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInput('/compact ');
-                    textareaRef.current?.focus();
-                  }}
-                  title={`上下文 ${contextStats.estimated ? '约 ' : ''}${contextStats.used.toLocaleString()} / ${contextStats.limit.toLocaleString()} tokens (${contextStats.pct}%) · 点击输入 /compact`}
-                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] transition-colors hover:bg-white/[0.06] hover:text-zinc-200 cursor-pointer"
+                </span>
+              )}
+              {telemetryStats.totalTokens > 0 && (
+                <span
+                  title={`累计输入 ${telemetryStats.totalInput.toLocaleString()} · 输出 ${telemetryStats.totalOutput.toLocaleString()}${
+                    telemetryStats.totalCached > 0 ? ` · 缓存 ${telemetryStats.totalCached.toLocaleString()}` : ''
+                  }${telemetryStats.totalThinking > 0 ? ` · 思考 ${telemetryStats.totalThinking.toLocaleString()}` : ''}`}
+                  className="inline-flex items-center gap-1.5 text-zinc-500"
                 >
-                  <span className="meter-track h-1.5 w-10 overflow-hidden rounded-full">
-                    <span
-                      className={`block h-full rounded-full transition-all duration-300 ${contextStats.barClass}`}
-                      style={{ width: `${Math.max(4, contextStats.pct)}%` }}
-                    />
+                  <span>↑{formatCompactTokens(telemetryStats.totalInput)}</span>
+                  <span>
+                    ↓{telemetryStats.hasEstimatedOnly ? '~' : ''}
+                    {formatCompactTokens(telemetryStats.totalOutput)}
                   </span>
-                  <span className={contextStats.textClass}>
-                    {contextStats.estimated ? '~' : ''}
-                    {formatCompactTokens(contextStats.used)} / {formatCompactTokens(contextStats.limit)}
-                  </span>
-                  <span className="text-[10.5px] text-zinc-500">{contextStats.pct}%</span>
-                </button>
+                  <span className="text-zinc-400">总 {formatCompactTokens(telemetryStats.totalTokens)}</span>
+                </span>
               )}
             </div>
-          )}
+
+            {contextStats && contextStats.used > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setInput('/compact ');
+                  textareaRef.current?.focus();
+                }}
+                title={`上下文 ${contextStats.estimated ? '约 ' : ''}${contextStats.used.toLocaleString()} / ${contextStats.limit.toLocaleString()} tokens (${contextStats.pct}%) · 点击输入 /compact`}
+                className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] transition-colors hover:bg-white/[0.06] hover:text-zinc-200 cursor-pointer"
+              >
+                <span className="meter-track h-1.5 w-10 overflow-hidden rounded-full">
+                  <span
+                    className={`block h-full rounded-full transition-all duration-300 ${contextStats.barClass}`}
+                    style={{ width: `${Math.max(4, contextStats.pct)}%` }}
+                  />
+                </span>
+                <span className={contextStats.textClass}>
+                  {contextStats.estimated ? '~' : ''}
+                  {formatCompactTokens(contextStats.used)} / {formatCompactTokens(contextStats.limit)}
+                </span>
+                <span className="text-[10.5px] text-zinc-500">{contextStats.pct}%</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

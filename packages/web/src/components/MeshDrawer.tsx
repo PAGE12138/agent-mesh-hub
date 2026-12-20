@@ -140,14 +140,26 @@ export function MeshDrawer() {
     <>
       <AnimatePresence initial={false}>
         {shouldShow && (
+          <motion.div
+            key="mesh-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={() => setMeshDrawerOpen(false)}
+            className="fixed inset-0 z-30 bg-black/50 backdrop-blur-[2px] md:hidden"
+          />
+        )}
+        {shouldShow && (
           <motion.aside
-            initial={{ width: 0, opacity: 0 }}
-            animate={{ width: 420, opacity: 1 }}
-            exit={{ width: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="relative z-20 flex h-full shrink-0 flex-col overflow-hidden border-l border-white/[0.07] bg-[#0c0c0f]/90 backdrop-blur-2xl select-none caret-transparent"
+            key="mesh-panel"
+            initial={{ opacity: 0, x: 24 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 24 }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            className="fixed inset-y-0 right-0 z-40 flex h-full w-[min(420px,94vw)] shrink-0 flex-col overflow-hidden border-l border-white/[0.07] bg-[#0c0c0f]/90 backdrop-blur-2xl select-none caret-transparent md:relative md:z-20 md:w-[420px]"
           >
-            <div className="flex h-full w-[420px] flex-col">
+            <div className="flex h-full w-full flex-col">
               {/* Header */}
               <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.06] px-4">
                 <div className="flex items-center gap-2">

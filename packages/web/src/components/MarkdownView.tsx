@@ -334,6 +334,24 @@ function RemotePreviewFileChip({
   );
 }
 
+function isLikelyTsvTable(block: string[]): boolean {
+  if (block.length < 2) return false;
+  // Never convert indented code / Makefiles / logs starting with tab or spaces
+  if (block.some((l) => /^[\t ]/.test(l) || !l.includes('\t'))) return false;
+  const rows = block.map((l) => l.split('\t').map((c) => c.trim()));
+  const colCounts = rows.map((r) => r.length);
+  const maxCols = Math.max(...colCounts);
+  const minCols = Math.min(...colCounts);
+  if (maxCols < 2 || maxCols - minCols > 1) return false;
+  // Reject inconsistent ragged rows in body
+  const bodyCounts = colCounts.slice(1);
+  if (new Set(bodyCounts).size > 1 || bodyCounts[0] !== maxCols) return false;
+  // Require at least 2 non-empty cells in header or first body row
+  const headerNonEmpty = rows[0].filter(Boolean).length;
+  if (headerNonEmpty < 2 && rows[0].length !== maxCols - 1) return false;
+  return true;
+}
+
 function convertTsvBlocksToGfm(text: string): string {
   const lines = text.split('\n');
   const out: string[] = [];
@@ -345,23 +363,21 @@ function convertTsvBlocksToGfm(text: string): string {
         block.push(lines[i]);
         i++;
       }
-      if (block.length >= 2) {
+      if (isLikelyTsvTable(block)) {
         const rows = block.map((l) => l.split('\t').map((c) => c.trim()));
         const maxCols = Math.max(...rows.map((r) => r.length));
-        if (maxCols >= 2) {
-          const normalized = rows.map((r, idx) => {
-            if (idx === 0 && r.length === maxCols - 1) return ['', ...r];
-            while (r.length < maxCols) r.push('');
-            return r;
-          });
-          const esc = (cell: string) => cell.replace(/\|/g, '\\|');
-          const header = `| ${normalized[0].map(esc).join(' | ')} |`;
-          const sep = `| ${Array(maxCols).fill('---').join(' | ')} |`;
-          const body = normalized.slice(1).map((r) => `| ${r.map(esc).join(' | ')} |`);
-          if (out.length > 0 && out[out.length - 1].trim() !== '') out.push('');
-          out.push(header, sep, ...body, '');
-          continue;
-        }
+        const normalized = rows.map((r, idx) => {
+          if (idx === 0 && r.length === maxCols - 1) return ['', ...r];
+          while (r.length < maxCols) r.push('');
+          return r;
+        });
+        const esc = (cell: string) => cell.replace(/\|/g, '\\|');
+        const header = `| ${normalized[0].map(esc).join(' | ')} |`;
+        const sep = `| ${Array(maxCols).fill('---').join(' | ')} |`;
+        const body = normalized.slice(1).map((r) => `| ${r.map(esc).join(' | ')} |`);
+        if (out.length > 0 && out[out.length - 1].trim() !== '') out.push('');
+        out.push(header, sep, ...body, '');
+        continue;
       }
       out.push(...block);
     } else {
@@ -372,21 +388,57 @@ function convertTsvBlocksToGfm(text: string): string {
   return out.join('\n');
 }
 
-function normalizeRichMarkdown(md: string): string {
-  // Split around fenced code blocks (```...```) and inline code (`...`) so code is untouched
-  const parts = md.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
-  return parts
-    .map((part, idx) => {
-      if (idx % 2 === 1) return part;
-      const cleaned = part.replace(/<(?:thinking|think)>[\s\S]*?<\/(?:thinking|think)>/gi, '');
+function transformProseChunk(prose: string): string {
+  const inlineParts = prose.split(/(`[^`\n]+`)/g);
+  return inlineParts
+    .map((seg, i) => {
+      if (i % 2 === 1) return seg;
+      const cleaned = seg.replace(/<(?:thinking|think)>[\s\S]*?<\/(?:thinking|think)>/gi, '');
       const withMath = cleaned
         .replace(/\\\[([\s\S]+?)\\\]/g, (_m, expr: string) => `\n$$\n${expr.trim()}\n$$\n`)
         .replace(/\\\((.+?)\\\)/g, (_m, expr: string) => `$${expr.trim()}$`);
       return convertTsvBlocksToGfm(withMath);
     })
-    .join('')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .join('');
+}
+
+function normalizeRichMarkdown(md: string): string {
+  // Proper line-by-line fence parser supporting 3+ backticks/tildes & unclosed streaming fences
+  const lines = md.split('\n');
+  const out: string[] = [];
+  let proseBuf: string[] = [];
+  let activeFenceChar = '';
+  let activeFenceLen = 0;
+
+  const flushProse = () => {
+    if (proseBuf.length === 0) return;
+    out.push(transformProseChunk(proseBuf.join('\n')));
+    proseBuf = [];
+  };
+
+  for (const line of lines) {
+    if (!activeFenceChar) {
+      const openM = line.match(/^ {0,3}(`{3,}|~{3,})/);
+      if (openM) {
+        flushProse();
+        activeFenceChar = openM[1][0];
+        activeFenceLen = openM[1].length;
+        out.push(line);
+      } else {
+        proseBuf.push(line);
+      }
+    } else {
+      out.push(line);
+      const closeRe = new RegExp(`^ {0,3}${activeFenceChar}{${activeFenceLen},}\\s*$`);
+      if (closeRe.test(line)) {
+        activeFenceChar = '';
+        activeFenceLen = 0;
+      }
+    }
+  }
+  flushProse();
+
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export const MarkdownView = memo(function MarkdownView({

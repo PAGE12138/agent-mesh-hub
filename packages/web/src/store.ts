@@ -53,9 +53,35 @@ export interface CachedQuotaEntry {
   errorAt?: number;
 }
 
+export interface ChatDraft {
+  text: string;
+  attachments: ChatAttachment[];
+  pastedBlocks: PastedTextBlock[];
+}
+
+export const EMPTY_DRAFT: ChatDraft = { text: '', attachments: [], pastedBlocks: [] };
+
 const ERROR_COOLDOWN_MS = 30_000;
 const QUEUE_STORAGE_KEY = 'ovis_queued_by_chat';
 const QUEUE_PAUSED_STORAGE_KEY = 'ovis_queue_paused_by_chat';
+const DRAFTS_STORAGE_KEY = 'ovis_drafts_by_chat';
+
+function readInitialDrafts(): Record<string, ChatDraft> {
+  try {
+    const raw = localStorage.getItem(DRAFTS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, ChatDraft>;
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {};
+}
+
+function saveDrafts(map: Record<string, ChatDraft>) {
+  try {
+    localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
 
 function readInitialQueuedByChat(): Record<string, QueuedMessage[]> {
   try {
@@ -142,6 +168,7 @@ interface AppState {
   messagesByChat: Record<string, ChatMessageRecord[]>;
   queuedByChat: Record<string, QueuedMessage[]>;
   queuePausedByChat: Record<string, boolean>;
+  draftsByChat: Record<string, ChatDraft>;
   runningChatIds: Record<string, boolean>;
   unreadChatIds: Record<string, boolean>;
   sseConnected: boolean;
@@ -189,6 +216,8 @@ interface AppState {
   shiftQueuedMessage: (chatId: string) => QueuedMessage | null;
   removeQueuedMessage: (chatId: string, itemId: string) => void;
   setQueuePaused: (chatId: string, paused: boolean) => void;
+  setChatDraft: (chatKey: string, updater: Partial<ChatDraft> | ((prev: ChatDraft) => ChatDraft)) => void;
+  clearChatDraft: (chatKey: string) => void;
   upsertDelegationLocal: (d: DelegationRecord) => void;
   upsertApprovalLocal: (a: ApprovalRecord) => void;
 }
@@ -204,6 +233,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   messagesByChat: {},
   queuedByChat: readInitialQueuedByChat(),
   queuePausedByChat: readInitialQueuePaused(),
+  draftsByChat: readInitialDrafts(),
   runningChatIds: {},
   unreadChatIds: readInitialUnreadChats(),
   sseConnected: true,
@@ -538,8 +568,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       const { [id]: _m, ...restMsgs } = s.messagesByChat;
       const { [id]: _q, ...restQueued } = s.queuedByChat;
       const { [id]: _p, ...restPaused } = s.queuePausedByChat;
+      const { [id]: _d, ...restDrafts } = s.draftsByChat;
       saveQueuedByChat(restQueued);
       saveQueuePaused(restPaused);
+      saveDrafts(restDrafts);
       const nextRunning = { ...s.runningChatIds };
       delete nextRunning[id];
       const nextUnread = { ...s.unreadChatIds };
@@ -553,6 +585,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         messagesByChat: restMsgs,
         queuedByChat: restQueued,
         queuePausedByChat: restPaused,
+        draftsByChat: restDrafts,
         runningChatIds: nextRunning,
         unreadChatIds: nextUnread,
       };
@@ -651,6 +684,29 @@ export const useAppStore = create<AppState>((set, get) => ({
       else delete next[chatId];
       saveQueuePaused(next);
       return { queuePausedByChat: next };
+    }),
+
+  setChatDraft: (chatKey, updater) =>
+    set((s) => {
+      const prev = s.draftsByChat[chatKey] || EMPTY_DRAFT;
+      const updated: ChatDraft =
+        typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+      const isEmpty =
+        !updated.text && updated.attachments.length === 0 && updated.pastedBlocks.length === 0;
+      const next = { ...s.draftsByChat };
+      if (isEmpty) delete next[chatKey];
+      else next[chatKey] = updated;
+      saveDrafts(next);
+      return { draftsByChat: next };
+    }),
+
+  clearChatDraft: (chatKey) =>
+    set((s) => {
+      if (!s.draftsByChat[chatKey]) return s;
+      const next = { ...s.draftsByChat };
+      delete next[chatKey];
+      saveDrafts(next);
+      return { draftsByChat: next };
     }),
 
   upsertDelegationLocal: (d) =>

@@ -359,6 +359,7 @@ function buildSystemPrompt(opts: {
   mentions: MentionRef[];
   permissionMode: PermissionMode;
   depth: number;
+  mcpServerName: string;
 }): string {
   const fleetLines = opts.allNodes.map(
     (n) =>
@@ -374,25 +375,25 @@ function buildSystemPrompt(opts: {
             (m) =>
               `- Mentioned ${m.token} => target_node_id="${m.nodeId}", target_agent="${m.agent}"${m.model ? `, model="${m.model}"` : ''} (${m.nodeName})`,
           ),
-          'You MUST use the MCP tool `dispatch_to_agent(target_node_id, target_agent, task_prompt, cwd?, model?)` from MCP server `agenthub` to delegate the corresponding part of the task to each mentioned peer agent via SSH (pass `model` if specified above), wait for their returned result, and synthesize a clear final response for the user.',
+          `You MUST use the MCP tool \`dispatch_to_agent(target_node_id, target_agent, task_prompt, cwd?, model?)\` from MCP server \`${opts.mcpServerName}\` to delegate the corresponding part of the task to each mentioned peer agent via SSH (pass \`model\` if specified above), wait for their returned result, and synthesize a clear final response for the user.`,
         ]
       : [];
 
   return [
-    `# AgentMesh Multi-Device Collaboration Context`,
+    `# Ovis Multi-Device Collaboration Context`,
     `You are running as "${opts.agent}" on EasyTier server "${opts.node.name}" (node_id="${opts.node.id}", host=${opts.node.host}).`,
     '',
     '## Available EasyTier Fleet Nodes',
     ...fleetLines,
     '',
-    '## Cross-Device MCP Tools (MCP server: agenthub)',
+    `## Cross-Device MCP Tools (MCP server: ${opts.mcpServerName})`,
     '- `dispatch_to_agent(target_node_id, target_agent, task_prompt, cwd?)`: Delegate a task via SSH to another server\'s Agent and receive its full result. Note: each server has its OWN separate filesystem — keep `cwd` as `"~"` unless you know the directory exists on the TARGET server! If you need the remote agent to write a file back to YOUR server, tell it to either return the content or call `remote_file_write(target_node_id="' + opts.node.id + '", remote_path=..., content=...)`.',
     '- `remote_ssh_exec(target_node_id, command, cwd?)`: Run shell commands directly on any EasyTier server.',
     '- `remote_file_read(target_node_id, remote_path)` / `remote_file_write(target_node_id, remote_path, content)`: Read/write files directly on any EasyTier server.',
     '- `fleet_nodes()`: Refresh current online nodes and available memory.',
     '- `request_user_approval(tool_name, summary, command_or_detail?, risk_level?)`: Pause and request explicit interactive approval from the user in the Web UI before risky or high-impact actions.',
     opts.permissionMode === 'ask'
-      ? '\n## IMPORTANT: Interactive Approval Mode is ENABLED\nBefore executing shell commands that modify files, install packages, restart services, delete data, or write/overwrite files, you MUST call MCP tool `request_user_approval` (from MCP server `agenthub`) first and wait for the user\'s explicit decision in the Web UI. If denied, do NOT execute the action and explain cleanly.'
+      ? `\n## IMPORTANT: Interactive Approval Mode is ENABLED\nBefore executing shell commands that modify files, install packages, restart services, delete data, or write/overwrite files, you MUST call MCP tool \`request_user_approval\` (from MCP server \`${opts.mcpServerName}\`) first and wait for the user's explicit decision in the Web UI. If denied, do NOT execute the action and explain cleanly.`
       : '',
     opts.depth > 0
       ? '\nNote: You are currently executing a delegated subtask. Focus concisely on completing your assigned task and return clear, verified results.'
@@ -438,6 +439,7 @@ export async function runHeadlessAgent(opts: {
   });
 
   const mcpUrl = `${config.publicUrl}/mcp`;
+  const mcpServerName = opts.agent === 'agy' ? `agenthub-${runId}` : 'agenthub';
   const allNodes = opts.store.listNodes();
   const permissionMode: PermissionMode = opts.permissionMode === 'ask' ? 'ask' : 'auto';
   const sysPrompt = buildSystemPrompt({
@@ -447,6 +449,7 @@ export async function runHeadlessAgent(opts: {
     mentions: opts.mentions,
     permissionMode,
     depth,
+    mcpServerName,
   });
 
   const steps: ChatStep[] = [
@@ -818,7 +821,7 @@ $b = $raw | ConvertFrom-Json
 [System.IO.File]::WriteAllText((Join-Path $dir 'combined.md'), [string]$b.combined, $utf8)
 [System.IO.File]::WriteAllText((Join-Path $dir 'mcp.json'), [string]$b.mcp, $utf8)
 Write-Output ('AGENTHUB_DIR:' + $dir)
-${opts.agent === 'agy' ? `try { & agy mcp add --type http --header ${psSingleQuote(`Authorization: Bearer ${runToken}`)} agenthub ${psSingleQuote(mcpUrl)} *> $null } catch {}` : ''}
+${opts.agent === 'agy' ? `try { & agy mcp add --type http --header ${psSingleQuote(`Authorization: Bearer ${runToken}`)} ${psSingleQuote(mcpServerName)} ${psSingleQuote(mcpUrl)} *> $null } catch {}` : ''}
 `;
       const prepRes = await conn.exec(encodePowerShell(prepPs), { stdin: bundleJson, timeoutMs: 18_000 });
       if (prepRes.code !== 0) {
@@ -939,10 +942,10 @@ exit $LASTEXITCODE
           : effectiveUserPrompt
         : `${sysPrompt}\n\n---\n\nUser Request:\n${effectiveUserPrompt}`;
 
-      // Write prompt immediately; guard agy mcp add so slow low-mem startup never fails the run
+      // Write prompt immediately with per-run MCP name so concurrent agy runs never overwrite each other
       const prepCmd =
         `mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/agy-prompt.md`)} && ` +
-        `(${envInit}(command -v timeout >/dev/null 2>&1 && timeout 12 agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} agenthub ${shellQuote(mcpUrl)} || agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} agenthub ${shellQuote(mcpUrl)}) >/dev/null 2>&1 || true)`;
+        `(${envInit}(command -v timeout >/dev/null 2>&1 && timeout 12 agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} ${shellQuote(mcpServerName)} ${shellQuote(mcpUrl)} || agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} ${shellQuote(mcpServerName)} ${shellQuote(mcpUrl)}) >/dev/null 2>&1 || true)`;
       await conn.exec(prepCmd, { stdin: combinedPrompt, timeoutMs: 25_000 });
 
       const flags = ['--output-format=stream-json', '--dangerously-skip-permissions'];
@@ -1252,7 +1255,7 @@ exit $LASTEXITCODE
           const status: ChatStep['status'] =
             state === 'DONE' ? 'done' : state === 'ERROR' || state === 'FAILED' ? 'error' : 'running';
           const rawToolName = typeof su.tool_name === 'string' ? su.tool_name : stepType;
-          const cleanToolName = rawToolName.replace(/^mcp__agenthub__/, '');
+          const cleanToolName = rawToolName.replace(/^mcp__agenthub(?:-[a-f0-9]+)?__/, '');
           const isDelegation = stepType.includes('mcp') || cleanToolName.includes('dispatch');
           const isThinking = stepType === 'thought' || stepType === 'thinking';
           const stepTitle = su.tool_name
@@ -2081,7 +2084,7 @@ exit $LASTEXITCODE
     opts.store.revokeRunToken(runToken);
     if (winNode) {
       if (opts.agent === 'agy') {
-        void conn.exec(encodePowerShell(`try { & agy mcp remove agenthub *> $null } catch {}`), { timeoutMs: 5000 }).catch(() => {});
+        void conn.exec(encodePowerShell(`try { & agy mcp remove ${psSingleQuote(mcpServerName)} *> $null } catch {}`), { timeoutMs: 5000 }).catch(() => {});
       }
       void conn
         .exec(
@@ -2091,9 +2094,9 @@ exit $LASTEXITCODE
         .catch(() => {});
     } else {
       if (opts.agent === 'agy') {
-        // Remove ephemeral token from agy mcp config so future idle sessions don't spam 401
+        // Remove only THIS run's ephemeral MCP entry so concurrent agy runs keep working
         void conn
-          .exec('export PATH="$HOME/.local/bin:$PATH"; agy mcp remove agenthub >/dev/null 2>&1 || true', {
+          .exec(`export PATH="$HOME/.local/bin:$PATH"; agy mcp remove ${shellQuote(mcpServerName)} >/dev/null 2>&1 || true`, {
             timeoutMs: 5000,
           })
           .catch(() => {});

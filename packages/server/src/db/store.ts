@@ -157,6 +157,17 @@ export class HubStore {
         if (!/duplicate column/i.test(msg)) throw err;
       }
     }
+    // Drop obsolete v0.1 tables strictly when completely empty (never touch user data)
+    for (const legacyTable of ['projects', 'tickets', 'channels', 'memories']) {
+      try {
+        const row = this.db.prepare(`SELECT COUNT(*) AS cnt FROM ${legacyTable}`).get() as { cnt?: number } | undefined;
+        if (row && Number(row.cnt) === 0) {
+          this.db.exec(`DROP TABLE IF EXISTS ${legacyTable}`);
+        }
+      } catch {
+        // Table already absent
+      }
+    }
     // Recover any orphaned streaming/running rows left over from a server restart
     this.db.exec(
       "UPDATE chat_messages SET status = 'error', error = COALESCE(error, '服务已重启，上一次运行已中断') WHERE status = 'streaming'",
