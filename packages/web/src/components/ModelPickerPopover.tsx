@@ -74,7 +74,7 @@ export function ModelPickerPopover({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-2.5 text-xs text-zinc-300 transition-colors hover:border-white/[0.16] hover:bg-white/[0.05] cursor-pointer"
+        className="ovis-pill-surface inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs text-zinc-300 cursor-pointer"
       >
         <SlidersHorizontal className="h-3 w-3 text-zinc-400" />
         <span className="max-w-[160px] truncate">{currentLabel}</span>
@@ -84,11 +84,12 @@ export function ModelPickerPopover({
       <AnimatePresence>
         {open && (
           <motion.div
-            initial={{ opacity: 0, y: 6, scale: 0.98 }}
+            initial={{ opacity: 0, y: -4, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 4, scale: 0.98 }}
-            transition={{ duration: 0.14 }}
-            className="absolute left-0 top-full z-40 mt-2 w-80 overflow-hidden rounded-2xl border border-white/[0.1] bg-[#121216]/95 p-2 shadow-[0_24px_70px_rgba(0,0,0,0.75)] backdrop-blur-2xl"
+            exit={{ opacity: 0, y: -3, scale: 0.98 }}
+            transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
+            style={{ transformOrigin: 'top left' }}
+            className="ovis-pop-panel absolute left-0 top-full z-40 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl p-2"
           >
             <div className="mb-1.5 flex items-center justify-between px-2 py-1">
               <span className="text-[11px] font-medium text-zinc-400">
@@ -157,7 +158,7 @@ export function ModelPickerPopover({
                   <div className="min-w-0">
                     <div className="truncate font-medium">{m.label}</div>
                     {m.label !== m.id && (
-                      <div className="font-mono-code truncate text-[10px] text-zinc-500">{m.id}</div>
+                      <div className="font-mono-code truncate text-[11px] text-zinc-500">{m.id}</div>
                     )}
                   </div>
                   {selectedModel === m.id && <Check className="h-3.5 w-3.5 shrink-0 text-sky-400" />}

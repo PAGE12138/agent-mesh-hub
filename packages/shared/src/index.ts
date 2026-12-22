@@ -212,3 +212,54 @@ export interface AgyQuotaReport {
   groups: AgyQuotaGroup[];
   updatedAt: number;
 }
+
+export interface PenguinGroupConfig {
+  name: string;
+  baseUrl: string;
+  clientType: string;
+  hasApiKey: boolean;
+  apiKeyPreview: string;
+}
+
+export interface AgentConfigData {
+  nodeId: string;
+  agent: AgentType;
+  configPath: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  apiKeyPreview: string;
+  model: string;
+  wireApi?: string;
+  reasoningEffort?: string;
+  provider?: string;
+  clientType?: string;
+  useExperimentalToken?: boolean;
+  hasOfficialAuth?: boolean;
+  apiKeyEnvKey?: 'ANTHROPIC_AUTH_TOKEN' | 'ANTHROPIC_API_KEY';
+  claudeModels?: {
+    sonnet?: string;
+    opus?: string;
+    haiku?: string;
+  };
+  penguinGroups?: PenguinGroupConfig[];
+  penguinModels?: Array<{ provider: string; modelId: string; isDefault?: boolean }>;
+  note?: string;
+}
+
+export interface AgentConfigUpdateInput {
+  baseUrl?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  model?: string;
+  wireApi?: string;
+  reasoningEffort?: string;
+  provider?: string;
+  clientType?: string;
+  useExperimentalToken?: boolean;
+  apiKeyEnvKey?: 'ANTHROPIC_AUTH_TOKEN' | 'ANTHROPIC_API_KEY';
+  claudeModels?: {
+    sonnet?: string;
+    opus?: string;
+    haiku?: string;
+  };
+}

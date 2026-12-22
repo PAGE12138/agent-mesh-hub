@@ -1,18 +1,42 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, Cpu, MessageSquare, PlugZap, Radar, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
+import { Check, Cpu, PanelLeftOpen, Pencil, PlugZap, Radar, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import type { AgentType, NodeRecord } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
-import { Badge, Button, EmptyState } from '../components/ui/primitives';
+import { AgentConfigModal } from '../components/AgentConfigModal';
+import { AgentIcon } from '../components/AgentIcon';
+import { Button, EmptyState } from '../components/ui/primitives';
 
 const ALL_AGENTS: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
 
-export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
-  const { nodes, createNewChat, removeNodeLocal, showToast } = useAppStore();
+export function FleetPage({
+  onOpenConnect,
+  onOpenMobileMenu,
+}: {
+  onOpenConnect: () => void;
+  onOpenMobileMenu?: () => void;
+}) {
+  const { nodes, upsertNodeLocal, removeNodeLocal, showToast } = useAppStore();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editingAgentsId, setEditingAgentsId] = useState<string | null>(null);
+  const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [configTarget, setConfigTarget] = useState<{ node: NodeRecord; agent: AgentType } | null>(null);
+
+  const commitNodeRename = async (node: NodeRecord) => {
+    const clean = renameDraft.trim();
+    setRenamingNodeId(null);
+    if (!clean || clean === node.name) return;
+    try {
+      const { node: updated } = await api.patchNode(node.id, { name: clean });
+      upsertNodeLocal(updated);
+      showToast(`已重命名设备为 ${updated.name}`);
+    } catch (err) {
+      showToast(`重命名失败: ${(err as Error).message}`);
+    }
+  };
 
   const formatMem = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
 
@@ -80,16 +104,20 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
   const lowMemCount = nodes.filter((n) => n.lowMemoryMode).length;
 
   return (
-    <div className="mx-auto h-full max-w-6xl space-y-6 overflow-y-auto px-6 py-7">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <h1 className="text-xl font-semibold tracking-[-0.025em] text-zinc-100">设备管理</h1>
-          {nodes.length > 0 && (
-            <span className="font-mono-code inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-0.5 text-[11px] text-zinc-400 tabular-nums">
-              <span className={`h-1.5 w-1.5 rounded-full ${onlineCount > 0 ? 'bg-emerald-400' : 'bg-zinc-500'}`} />
-              {onlineCount}/{nodes.length}
-            </span>
+    <div className="mx-auto h-full max-w-6xl space-y-6 overflow-y-auto px-4 py-5 sm:px-6 sm:py-7">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          {onOpenMobileMenu && (
+            <button
+              type="button"
+              aria-label="打开导航菜单"
+              onClick={onOpenMobileMenu}
+              className="ovis-pill-surface flex h-8 w-8 items-center justify-center rounded-xl text-zinc-300 md:hidden cursor-pointer"
+            >
+              <PanelLeftOpen className="h-4 w-4" />
+            </button>
           )}
+          <h1 className="text-xl font-semibold tracking-[-0.025em] text-zinc-100">设备管理</h1>
         </div>
         <Button variant="primary" onClick={onOpenConnect}>
           <PlugZap className="h-3.5 w-3.5" /> 连接新设备
@@ -97,16 +125,19 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
       </div>
 
       {nodes.length > 0 && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="ovis-metric-band grid grid-cols-2 overflow-hidden rounded-2xl lg:grid-cols-4">
           {[
-            { label: '在线设备', value: `${onlineCount} / ${nodes.length}`, accent: onlineCount > 0 ? 'text-emerald-400' : 'text-zinc-400' },
+            { label: '在线设备', value: `${onlineCount} / ${nodes.length}`, accent: 'text-zinc-100' },
             { label: '总可用内存', value: formatMem(totalAvailMb), accent: 'text-zinc-100' },
-            { label: '可用 Agent', value: String(totalAgentSlots), accent: 'text-sky-400' },
+            { label: '可用 Agent', value: String(totalAgentSlots), accent: 'text-zinc-100' },
             { label: '低内存节点', value: String(lowMemCount), accent: lowMemCount > 0 ? 'text-amber-400' : 'text-zinc-400' },
-          ].map((stat) => (
-            <div key={stat.label} className="ovis-surface-card rounded-2xl px-4 py-3.5">
-              <div className="text-[11px] font-medium text-zinc-500">{stat.label}</div>
-              <div className={`font-mono-code mt-1.5 text-xl font-semibold tracking-tight tabular-nums ${stat.accent}`}>
+          ].map((stat, i) => (
+            <div
+              key={stat.label}
+              className={`px-5 py-4 ${i > 0 ? 'ovis-metric-sep' : ''}`}
+            >
+              <div className="text-[11.5px] font-medium text-zinc-500">{stat.label}</div>
+              <div className={`font-mono-code mt-1.5 text-[22px] font-medium tracking-tight tabular-nums ${stat.accent}`}>
                 {stat.value}
               </div>
             </div>
@@ -139,7 +170,7 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
             const barColor =
               node.memAvailMb != null && node.memAvailMb < node.minFreeMemMb
                 ? 'bg-red-400'
-                : usedPct > 78
+                : usedPct >= 70
                   ? 'bg-amber-400'
                   : 'meter-fill-normal';
 
@@ -154,45 +185,77 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.22, delay: idx * 0.04 }}
               >
-                <div className="ovis-surface-card ovis-surface-card-interactive flex h-full flex-col justify-between gap-4 rounded-2xl p-5">
+                <div className="ovis-tonal-card ovis-tonal-card-interactive flex h-full flex-col justify-between gap-4 rounded-2xl p-5">
                   <div className="space-y-4">
                     <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`h-2 w-2 shrink-0 rounded-full ${
-                              node.status === 'online'
-                                ? 'bg-emerald-400'
-                                : node.status === 'degraded'
-                                  ? 'bg-amber-400'
-                                  : 'bg-red-400'
-                            }`}
-                          />
-                          <h3 className="truncate text-sm font-semibold text-zinc-100">{node.name}</h3>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          {renamingNodeId === node.id ? (
+                            <input
+                              autoFocus
+                              value={renameDraft}
+                              onChange={(e) => setRenameDraft(e.target.value)}
+                              onBlur={() => void commitNodeRename(node)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void commitNodeRename(node);
+                                if (e.key === 'Escape') setRenamingNodeId(null);
+                              }}
+                              className="w-full max-w-[240px] rounded-md border border-sky-400/50 bg-black/40 px-2 py-0.5 text-[14px] font-semibold text-zinc-100 outline-none select-text"
+                            />
+                          ) : (
+                            <>
+                              <h3
+                                onDoubleClick={() => {
+                                  setRenamingNodeId(node.id);
+                                  setRenameDraft(node.name);
+                                }}
+                                className="truncate text-[14.5px] font-semibold text-zinc-100 cursor-text"
+                                title="双击或点击右侧图标重命名设备"
+                              >
+                                {node.name}
+                              </h3>
+                              <button
+                                type="button"
+                                aria-label={`重命名 ${node.name}`}
+                                title="重命名设备"
+                                onClick={() => {
+                                  setRenamingNodeId(node.id);
+                                  setRenameDraft(node.name);
+                                }}
+                                className="shrink-0 rounded-md p-1 text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            </>
+                          )}
+                          {node.status !== 'online' && (
+                            <span
+                              className={`shrink-0 text-[11px] font-medium ${
+                                node.status === 'degraded' ? 'text-amber-400' : 'text-red-400'
+                              }`}
+                            >
+                              {node.status === 'degraded' ? '异常' : '离线'}
+                            </span>
+                          )}
                         </div>
-                        <div className="font-mono-code mt-1 text-[11px] text-zinc-500">
+                        <div className="font-mono-code mt-1 truncate text-[11px] text-zinc-500">
                           {node.username}@{node.host} · @{node.id}
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {node.lowMemoryMode && (
-                          <Badge tone="warn">
-                            <ShieldAlert className="h-3 w-3" /> 低内存
-                          </Badge>
-                        )}
-                        <Badge
-                          tone={node.status === 'online' ? 'online' : node.status === 'degraded' ? 'warn' : 'offline'}
-                        >
-                          {node.status}
-                        </Badge>
-                      </div>
+                      {node.lowMemoryMode ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-amber-400">
+                          <ShieldAlert className="h-3.5 w-3.5" /> 低内存
+                        </span>
+                      ) : (
+                        <span className="shrink-0 text-[11px] text-zinc-500">在线</span>
+                      )}
                     </div>
 
-                    <div className="space-y-1.5 rounded-xl border border-white/[0.06] bg-black/25 p-3">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-zinc-400">可用内存</span>
+                    <div className="ovis-tonal-well space-y-2 rounded-xl p-3">
+                      <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                        <span className="text-zinc-400 tabular-nums">已用 {usedPct}%</span>
                         <span className="font-mono-code text-zinc-200 tabular-nums">
-                          {node.memAvailMb != null ? formatMem(node.memAvailMb) : '--'} /{' '}
+                          可用 {node.memAvailMb != null ? formatMem(node.memAvailMb) : '--'} /{' '}
                           {node.memTotalMb != null ? formatMem(node.memTotalMb) : '--'}
                         </span>
                       </div>
@@ -200,7 +263,9 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                         <div className={`h-full rounded-full transition-all duration-300 ${barColor}`} style={{ width: `${usedPct}%` }} />
                       </div>
                       <div className="flex items-center justify-between pt-0.5 text-[11px] text-zinc-500">
-                        <span className="font-mono-code">Load {node.loadAvg || '--'}</span>
+                        <span className="font-mono-code tabular-nums">
+                          {node.loadAvg === 'win' ? 'Windows' : `Load ${node.loadAvg || '--'}`}
+                        </span>
                         <span>{node.tags.join(' · ') || 'default'}</span>
                       </div>
                     </div>
@@ -232,8 +297,9 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                                     : 'border-white/[0.08] bg-white/[0.02] text-zinc-500 hover:text-zinc-300'
                                 }`}
                               >
-                                {active && <Check className="h-3 w-3" />}
+                                <AgentIcon agent={ag} className="h-3.5 w-3.5" />
                                 <span>{ag}</span>
+                                {active && <Check className="h-3 w-3" />}
                               </button>
                             );
                           })}
@@ -245,9 +311,11 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                               key={ag}
                               size="sm"
                               variant="secondary"
-                              onClick={() => void createNewChat({ nodeId: node.id, agent: ag })}
+                              title={`修改 ${node.name} 的 ${ag} 配置`}
+                              onClick={() => setConfigTarget({ node, agent: ag })}
                             >
-                              <MessageSquare className="h-3 w-3 text-sky-400" /> {ag}
+                              <AgentIcon agent={ag} className="h-3.5 w-3.5" />
+                              <span>{ag}</span>
                             </Button>
                           ))}
                         </div>
@@ -275,6 +343,7 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                       <Button
                         size="sm"
                         variant="ghost"
+                        aria-label="刷新设备状态"
                         disabled={busyId === node.id}
                         onClick={() => void handleProbe(node)}
                         title="刷新内存与在线状态"
@@ -284,6 +353,7 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
                     </div>
                     <Button
                       size="sm"
+                      aria-label={confirmDeleteId === node.id ? '确认删除设备' : '删除设备'}
                       variant={confirmDeleteId === node.id ? 'danger' : 'ghost'}
                       onClick={() => void handleDelete(node)}
                     >
@@ -297,6 +367,13 @@ export function FleetPage({ onOpenConnect }: { onOpenConnect: () => void }) {
           })}
         </div>
       )}
+
+      <AgentConfigModal
+        node={configTarget?.node || null}
+        agent={configTarget?.agent || null}
+        open={Boolean(configTarget)}
+        onClose={() => setConfigTarget(null)}
+      />
     </div>
   );
 }

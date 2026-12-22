@@ -23,6 +23,7 @@ import type {
 } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
+import { AgentIcon } from './AgentIcon';
 import { MarkdownView } from './MarkdownView';
 import { Badge, Button, Input, useEscapeKey } from './ui/primitives';
 import { copyToClipboard } from '../lib/clipboard';
@@ -275,17 +276,20 @@ export function RemoteHistoryModal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
+          transition={{ duration: 0.12 }}
+          className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4"
           onClick={onClose}
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.97, y: 10 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="历史对话"
+            initial={{ opacity: 0, scale: 0.97, y: 6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 6 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            exit={{ opacity: 0, scale: 0.98, y: 4 }}
+            transition={{ duration: 0.14, ease: [0.2, 0.9, 0.2, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="flex h-[80vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#111114]/96 shadow-[0_28px_90px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-2xl"
+            className="ovis-modal-surface flex h-[88vh] sm:h-[80vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl"
           >
             {/* Header */}
             <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.07] px-6 py-3.5">
@@ -297,6 +301,7 @@ export function RemoteHistoryModal({
               </div>
               <button
                 type="button"
+                aria-label="关闭"
                 onClick={onClose}
                 className="rounded-lg p-1.5 text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 cursor-pointer"
               >
@@ -319,10 +324,10 @@ export function RemoteHistoryModal({
                         key={n.id}
                         type="button"
                         onClick={() => setNodeId(n.id)}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer ${
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer ${
                           active
-                            ? 'border-sky-400/40 bg-sky-400/12 text-zinc-100'
-                            : 'border-white/[0.07] bg-white/[0.025] text-zinc-400 hover:border-white/[0.14] hover:text-zinc-200'
+                            ? 'bg-sky-400/15 font-medium text-zinc-100'
+                            : 'ovis-pill-surface text-zinc-400 hover:text-zinc-200'
                         }`}
                       >
                         <span
@@ -336,7 +341,7 @@ export function RemoteHistoryModal({
                   })}
                 </div>
 
-                <div className="h-4 w-px bg-white/[0.08]" />
+                <div className="ovis-divider-v h-4 w-px" />
 
                 {/* Agent selector pills */}
                 <div className="flex items-center gap-1">
@@ -347,13 +352,14 @@ export function RemoteHistoryModal({
                         key={ag}
                         type="button"
                         onClick={() => setAgent(ag)}
-                        className={`font-mono-code rounded-lg border px-2.5 py-1 text-[11.5px] transition-colors cursor-pointer ${
+                        className={`font-mono-code inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] transition-colors cursor-pointer active:scale-[0.97] ${
                           active
-                            ? 'border-white/[0.2] bg-white/[0.1] text-zinc-100'
-                            : 'border-transparent text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200'
+                            ? 'ovis-active-chip font-medium'
+                            : 'text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200'
                         }`}
                       >
-                        {ag}
+                        <AgentIcon agent={ag} className="h-3.5 w-3.5" />
+                        <span>{ag}</span>
                       </button>
                     );
                   })}
@@ -414,10 +420,10 @@ export function RemoteHistoryModal({
                           key={s.sessionId}
                           type="button"
                           onClick={() => setSelectedSession(s)}
-                          className={`w-full rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                          className={`w-full rounded-xl px-3 py-2.5 text-left transition-colors cursor-pointer ${
                             active
-                              ? 'border-sky-400/35 bg-white/[0.085] text-zinc-100'
-                              : 'border-transparent text-zinc-400 hover:bg-white/[0.035] hover:text-zinc-200'
+                              ? 'ovis-active-row font-medium'
+                              : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200'
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
@@ -425,12 +431,12 @@ export function RemoteHistoryModal({
                               {s.title}
                             </div>
                             {s.importedConversationId && (
-                              <span className="shrink-0 rounded-md border border-emerald-400/25 bg-emerald-400/10 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                              <span className="shrink-0 rounded-md bg-emerald-400/12 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300">
                                 已导入
                               </span>
                             )}
                           </div>
-                          <div className="mt-1.5 flex items-center justify-between gap-2 text-[10.5px] text-zinc-500">
+                          <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-zinc-500">
                             <span className="font-mono-code inline-flex min-w-0 items-center gap-1 truncate">
                               <Folder className="h-3 w-3 shrink-0 opacity-70" />
                               <span className="truncate">{shortPath(s.cwd)}</span>
@@ -470,7 +476,7 @@ export function RemoteHistoryModal({
                           <button
                             type="button"
                             onClick={() => void handleCopySessionId()}
-                            className="font-mono-code inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 cursor-pointer"
+                            className="font-mono-code inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 cursor-pointer"
                             title="复制原生 Session ID"
                           >
                             {copiedId ? (
@@ -533,16 +539,16 @@ export function RemoteHistoryModal({
                         previewMessages.map((m, idx) =>
                           m.role === 'user' ? (
                             <div key={idx} className="flex justify-end">
-                              <div className="max-w-[82%] rounded-2xl border border-white/[0.09] bg-white/[0.055] px-4 py-2.5 text-[13px] leading-relaxed text-zinc-100 whitespace-pre-wrap break-words">
+                              <div className="ovis-user-bubble max-w-[82%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed text-zinc-100 whitespace-pre-wrap break-words">
                                 {m.content}
                               </div>
                             </div>
                           ) : (
                             <div
                               key={idx}
-                              className="rounded-2xl border border-white/[0.06] bg-white/[0.02] px-4 py-3 text-[13px] text-zinc-200"
+                              className="ovis-tonal-well rounded-2xl px-4 py-3 text-[13px] text-zinc-200"
                             >
-                              <div className="mb-1.5 flex items-center gap-2 text-[10.5px] text-zinc-500">
+                              <div className="mb-1.5 flex items-center gap-2 text-[11px] text-zinc-500">
                                 <span className="font-mono-code font-medium text-zinc-300">
                                   {activeMeta.agent}
                                 </span>

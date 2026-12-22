@@ -7,8 +7,7 @@ import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { fastRemoteExec, fastRemoteReadFile, fastRemoteWriteFile } from '../ssh/agent-comms.js';
 import { isWindowsNode } from '../ssh/windows-ps.js';
-import { runHeadlessAgent } from '../chat/agent-runner.js';
-import { runRegistry } from '../chat/run-registry.js';
+import { startPeerDelegation } from '../chat/delegation-runner.js';
 import { approvalRegistry } from '../chat/approval-registry.js';
 import { hubEvents } from '../events.js';
 
@@ -180,15 +179,16 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
 
     mcp.tool(
       'dispatch_to_agent',
-      'Delegate a task via SSH to an Agent on a target EasyTier server, stream its execution to the visual topology page, and return its completed answer',
+      'Delegate a task via SSH to an Agent on a target EasyTier server. Automatically reuses the same remote agent session within this conversation to preserve multi-turn context unless new_session=true is explicitly requested.',
       {
         target_node_id: z.string().describe('Target server node_id from fleet_nodes'),
         target_agent: z.enum(['agy', 'claude', 'codex', 'penguin']).optional(),
         task_prompt: z.string().describe('Clear instructions for the remote agent. Note: the target server has its own filesystem; if the output needs to be saved on your server, ask the remote agent to return the content or call remote_file_write back to your node_id.'),
         cwd: z.string().default('~').describe('Working directory ON THE TARGET SERVER (defaults to "~"; falls back to $HOME if absent)'),
         model: z.string().optional().describe('Optional model ID override on the target agent'),
+        new_session: z.boolean().optional().describe('Set true ONLY if the user explicitly asked to start a fresh/new session on the target agent instead of continuing the existing conversation context.'),
       },
-      async ({ target_node_id, target_agent, task_prompt, cwd, model }) => {
+      async ({ target_node_id, target_agent, task_prompt, cwd, model, new_session }) => {
         if (ctx.depth >= 2) {
           return { content: [{ type: 'text', text: 'Denied: max cross-agent delegation depth (2) reached.' }] };
         }
@@ -197,11 +197,13 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
           return { content: [{ type: 'text', text: `Error: target node "${target_node_id}" not found.` }] };
         }
         const resolvedAgent = (target_agent || targetNode.agents[0] || 'agy') as AgentType;
+        const resolvedCwd = (cwd || '~').trim() || '~';
+        const resolvedModel = (model || '').trim();
 
         const approval = await requireApprovalIfAsk(
           'dispatch_to_agent',
           `跨机派发任务至 ${targetNode.name} (${resolvedAgent})`,
-          `目录: ${cwd || '~'}\n任务: ${task_prompt}`,
+          `目录: ${resolvedCwd}\n任务: ${task_prompt}`,
           'medium',
         );
         if (!approval.approved) {
@@ -210,69 +212,30 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
           };
         }
 
-        const delegation = store.createDelegation({
+        const { delegation, completion } = startPeerDelegation({
+          store,
+          pools,
           conversationId: ctx.conversationId,
           parentMessageId: ctx.messageId,
           fromNodeId: ctx.nodeId,
           fromAgent: ctx.agent,
-          toNodeId: targetNode.id,
-          toAgent: resolvedAgent,
+          targetNode,
+          targetAgent: resolvedAgent,
           prompt: task_prompt,
-          cwd: cwd || '~',
+          cwd: resolvedCwd,
+          model: resolvedModel || undefined,
+          newSession: Boolean(new_session),
+          depth: ctx.depth + 1,
         });
-        hubEvents.broadcast('delegation.updated', delegation);
 
-        const subCtrl = new AbortController();
-        runRegistry.registerDelegation(delegation.id, ctx.conversationId, subCtrl);
-        const parentConv = store.getConversation(ctx.conversationId);
-        let result;
-        try {
-          result = await runHeadlessAgent({
-            store,
-            pools,
-            node: targetNode,
-            agent: resolvedAgent,
-            model,
-            cwd: cwd || '~',
-            prompt: task_prompt,
-            mentions: [],
-            conversationId: ctx.conversationId,
-            messageId: ctx.messageId,
-            permissionMode: parentConv?.permissionMode || 'auto',
-            depth: ctx.depth + 1,
-            signal: subCtrl.signal,
-            callbacks: {
-              onUpdate: ({ content, steps }) => {
-                if (subCtrl.signal.aborted) return;
-                const live = store.updateDelegation(delegation.id, {
-                  resultText: content,
-                  steps,
-                });
-                if (live) hubEvents.broadcast('delegation.updated', live);
-              },
-            },
-          });
-        } finally {
-          runRegistry.unregisterDelegation(delegation.id);
-        }
+        const finished = await completion;
 
-        const abortedError = subCtrl.signal.aborted ? '已手动停止该跨机任务' : result.error;
-        const finalDelegation = store.updateDelegation(delegation.id, {
-          status: abortedError ? 'error' : 'done',
-          steps: result.steps,
-          resultText: result.content,
-          error: abortedError,
-          finishedAt: Date.now(),
-          durationMs: result.durationMs,
-        });
-        if (finalDelegation) hubEvents.broadcast('delegation.updated', finalDelegation);
-
-        if (abortedError) {
+        if (finished.error) {
           return {
             content: [
               {
                 type: 'text',
-                text: `Delegation ${delegation.id} to ${targetNode.id}/${resolvedAgent} stopped/failed: ${abortedError}`,
+                text: `Delegation ${delegation.id} to ${targetNode.id}/${resolvedAgent} stopped/failed: ${finished.error}`,
               },
             ],
           };
@@ -282,7 +245,7 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
           content: [
             {
               type: 'text',
-              text: `[Delegated Agent Result from ${targetNode.name} (${targetNode.id}/${resolvedAgent}) in ${(result.durationMs / 1000).toFixed(1)}s]\n\n${result.content || '(completed with no text output)'}`,
+              text: `[Delegated Agent Result from ${targetNode.name} (${targetNode.id}/${resolvedAgent}) in ${(finished.durationMs / 1000).toFixed(1)}s]\n\n${finished.resultText || '(completed with no text output)'}`,
             },
           ],
         };

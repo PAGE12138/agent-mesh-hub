@@ -90,8 +90,8 @@ export function ArtifactPreviewModal({
             <button
               type="button"
               onClick={() => setMode('preview')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium cursor-pointer ${
-                mode === 'preview' ? 'bg-white/[0.12] text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                mode === 'preview' ? 'ovis-active-chip' : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
               <Eye className="h-3.5 w-3.5" /> 实时预览
@@ -99,8 +99,8 @@ export function ArtifactPreviewModal({
             <button
               type="button"
               onClick={() => setMode('code')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium cursor-pointer ${
-                mode === 'code' ? 'bg-white/[0.12] text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                mode === 'code' ? 'ovis-active-chip' : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
               <Code2 className="h-3.5 w-3.5" /> 源码

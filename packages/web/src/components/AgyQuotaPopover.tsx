@@ -112,7 +112,7 @@ export function AgyQuotaPopover({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-2.5 text-xs text-zinc-300 transition-colors hover:border-white/[0.16] hover:bg-white/[0.05] cursor-pointer"
+        className="ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 text-xs text-zinc-300 cursor-pointer"
       >
         {loading && !quota ? (
           <>
@@ -138,11 +138,12 @@ export function AgyQuotaPopover({
       <AnimatePresence>
         {open && (
           <motion.div
-            initial={{ opacity: 0, y: 6, scale: 0.98 }}
+            initial={{ opacity: 0, y: -4, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 4, scale: 0.98 }}
-            transition={{ duration: 0.14 }}
-            className="absolute left-0 top-full z-40 mt-2 w-72 overflow-hidden rounded-2xl border border-white/[0.1] bg-[#121216]/95 p-3 shadow-[0_24px_70px_rgba(0,0,0,0.75)] backdrop-blur-2xl"
+            exit={{ opacity: 0, y: -3, scale: 0.98 }}
+            transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
+            style={{ transformOrigin: 'top left' }}
+            className="ovis-pop-panel absolute left-0 top-full z-40 mt-2 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl p-3"
           >
             <div className="mb-2.5 flex items-center justify-between">
               <span className="text-xs font-semibold text-zinc-100">agy 额度</span>
@@ -188,7 +189,7 @@ export function AgyQuotaPopover({
                           {groupDisplayName(group.name)}
                         </span>
                         {isActiveGroup && (
-                          <span className="rounded-full bg-sky-400/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                          <span className="rounded-full bg-sky-400/15 px-1.5 py-0.5 text-[11px] font-medium text-sky-300">
                             当前
                           </span>
                         )}
@@ -203,7 +204,7 @@ export function AgyQuotaPopover({
                               <div className="flex items-center justify-between text-[11px]">
                                 <span className="text-zinc-400">{windowLabel(bucket)}</span>
                                 <div className="flex items-center gap-2">
-                                  {reset && <span className="text-[10px] text-zinc-500">{reset}</span>}
+                                  {reset && <span className="text-[11px] text-zinc-500">{reset}</span>}
                                   <span className={`font-mono-code font-medium tabular-nums ${bt.text}`}>
                                     {bucket.remainingPercent}%
                                   </span>

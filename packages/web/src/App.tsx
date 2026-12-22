@@ -71,6 +71,7 @@ export function App() {
     upsertConversationLocal,
     removeConversationLocal,
     upsertMessageLocal,
+    upsertMessagesBatchLocal,
     upsertDelegationLocal,
     upsertApprovalLocal,
     sseConnected,
@@ -87,7 +88,10 @@ export function App() {
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null);
   const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const hasConnectedOnceRef = useRef(false);
+
+  const closeMobileMenu = () => setMobileMenuOpen(false);
 
   const openRemoteHistory = (opts?: { nodeId?: string; agent?: AgentType }) => {
     const activeConv = conversations.find((c) => c.id === activeChatId);
@@ -101,6 +105,17 @@ export function App() {
   useEffect(() => {
     void refreshAll();
     const es = new EventSource('/api/events');
+    const pendingStreamingMsgs = new Map<string, ChatMessageRecord>();
+    let flushTimer: number | null = null;
+
+    const flushStreamingMsgs = () => {
+      flushTimer = null;
+      if (pendingStreamingMsgs.size === 0) return;
+      const batch = Array.from(pendingStreamingMsgs.values());
+      pendingStreamingMsgs.clear();
+      upsertMessagesBatchLocal(batch);
+    };
+
     es.onopen = () => {
       setSseConnected(true);
       if (hasConnectedOnceRef.current) {
@@ -117,18 +132,33 @@ export function App() {
         const msg = JSON.parse(ev.data) as { type: string; payload: unknown };
         if (msg.type === 'node.updated') upsertNodeLocal(msg.payload as NodeRecord);
         if (msg.type === 'conversation.updated') upsertConversationLocal(msg.payload as ConversationRecord);
-        if (msg.type === 'message.updated') upsertMessageLocal(msg.payload as ChatMessageRecord);
+        if (msg.type === 'message.updated') {
+          const payload = msg.payload as ChatMessageRecord;
+          if (payload.status === 'streaming') {
+            pendingStreamingMsgs.set(payload.id, payload);
+            if (flushTimer === null) {
+              flushTimer = window.setTimeout(flushStreamingMsgs, 64);
+            }
+          } else {
+            pendingStreamingMsgs.delete(payload.id);
+            upsertMessageLocal(payload);
+          }
+        }
         if (msg.type === 'delegation.updated') upsertDelegationLocal(msg.payload as DelegationRecord);
         if (msg.type === 'approval.updated') upsertApprovalLocal(msg.payload as ApprovalRecord);
       } catch {}
     };
-    return () => es.close();
+    return () => {
+      if (flushTimer !== null) window.clearTimeout(flushTimer);
+      es.close();
+    };
   }, [
     refreshAll,
     setSseConnected,
     upsertNodeLocal,
     upsertConversationLocal,
     upsertMessageLocal,
+    upsertMessagesBatchLocal,
     upsertDelegationLocal,
     upsertApprovalLocal,
   ]);
@@ -157,10 +187,22 @@ export function App() {
     return (
       <div
         key={c.id}
+        role="button"
+        tabIndex={isRenaming ? -1 : 0}
         onClick={() => {
           if (isRenaming) return;
           setTab('chat');
           void setActiveChatId(c.id);
+          closeMobileMenu();
+        }}
+        onKeyDown={(e) => {
+          if (isRenaming) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setTab('chat');
+            void setActiveChatId(c.id);
+            closeMobileMenu();
+          }
         }}
         onDoubleClick={() => {
           setRenamingId(c.id);
@@ -202,10 +244,10 @@ export function App() {
                   />
                 )}
               </div>
-              <div className="font-mono-code mt-0.5 truncate text-[10px] text-zinc-500">
+              <div className="font-mono-code mt-0.5 truncate text-[11px] text-zinc-500">
                 {node?.name || c.nodeId} · {c.agent}
               </div>
-              <div className="font-mono-code mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-500/85 tabular-nums">
+              <div className="font-mono-code mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500 tabular-nums">
                 <span>{formatSidebarDate(c.updatedAt)}</span>
                 {isRunning && <span className="text-sky-400">运行中</span>}
               </div>
@@ -214,9 +256,10 @@ export function App() {
         </div>
 
         {!isRenaming && (
-          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+          <div className="ovis-hover-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
             <button
               type="button"
+              aria-label="重命名对话"
               onClick={(e) => {
                 e.stopPropagation();
                 setRenamingId(c.id);
@@ -229,6 +272,7 @@ export function App() {
             </button>
             <button
               type="button"
+              aria-label={confirmDeleteChatId === c.id ? '确认删除对话' : '删除对话'}
               onClick={async (e) => {
                 e.stopPropagation();
                 if (confirmDeleteChatId !== c.id) {
@@ -247,7 +291,7 @@ export function App() {
               }}
               className={`rounded p-1 transition-colors cursor-pointer ${
                 confirmDeleteChatId === c.id
-                  ? 'bg-red-500/18 text-red-300 text-[10px] font-medium px-1.5 whitespace-nowrap'
+                  ? 'bg-red-500/18 text-red-300 text-[11px] font-medium px-1.5 whitespace-nowrap'
                   : 'text-zinc-500 hover:bg-white/[0.08] hover:text-red-400'
               }`}
               title={confirmDeleteChatId === c.id ? '再次点击确认删除' : '删除对话'}
@@ -266,48 +310,55 @@ export function App() {
 
   return (
     <div className="ambient-mesh relative flex h-screen w-screen overflow-hidden bg-[#09090b] text-zinc-100">
-      {/* Collapsible Frosted Left Rail */}
+      {/* Mobile Sidebar Backdrop */}
+      {mobileMenuOpen && (
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="关闭导航菜单"
+          onClick={closeMobileMenu}
+          className="ovis-modal-backdrop fixed inset-0 z-30 md:hidden cursor-pointer"
+        />
+      )}
+
+      {/* Collapsible Frosted Left Rail (slide-over drawer on <768px mobile) */}
       <aside
-        className={`relative z-10 flex shrink-0 flex-col border-r border-white/[0.06] bg-[#0c0c0f]/82 backdrop-blur-2xl transition-[width] duration-200 ease-out select-none caret-transparent ${
-          sidebarCollapsed ? 'w-[64px] items-center px-2 py-4' : 'w-[276px] px-3 py-4'
+        className={`fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col border-r border-white/[0.06] bg-[#0c0c0f] transition-[transform,width] duration-200 ease-out select-none caret-transparent md:relative md:z-10 md:translate-x-0 md:bg-[#0c0c0f]/95 ${
+          mobileMenuOpen ? 'visible translate-x-0 shadow-[12px_0_40px_rgba(0,0,0,0.45)]' : 'invisible -translate-x-full md:visible'
+        } ${
+          sidebarCollapsed ? 'w-[276px] px-3 py-4 md:w-[64px] md:items-center md:px-2' : 'w-[276px] px-3 py-4'
         }`}
       >
-        {sidebarCollapsed ? (
-          /* Compact Collapsed Icon Rail */
+        {sidebarCollapsed && !mobileMenuOpen ? (
+          /* Compact Collapsed Icon Rail (desktop only) */
           <div className="flex h-full w-full flex-col items-center justify-between">
             <div className="flex flex-col items-center gap-2">
               <button
                 type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  toggleSidebar();
-                }}
+                aria-label="展开侧边栏"
+                onClick={toggleSidebar}
                 title="展开侧边栏"
-                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.09] bg-white/[0.04] text-zinc-200 transition-colors hover:border-white/[0.18] hover:bg-white/[0.09] cursor-pointer outline-none"
+                className="ovis-pill-surface flex h-9 w-9 items-center justify-center rounded-xl text-zinc-200 cursor-pointer"
               >
                 <PanelLeftOpen className="h-4 w-4" />
               </button>
 
               <button
                 type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  void createNewChat();
-                }}
+                aria-label="新建对话"
+                onClick={() => void createNewChat()}
                 title="新建对话"
-                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
+                className="ovis-pill-surface flex h-9 w-9 items-center justify-center rounded-xl text-zinc-300 hover:text-white cursor-pointer"
               >
                 <Plus className="h-4 w-4" />
               </button>
 
               <button
                 type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  openRemoteHistory();
-                }}
-                title="读取远端 Agent 历史对话"
-                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white cursor-pointer outline-none"
+                aria-label="历史对话"
+                onClick={() => openRemoteHistory()}
+                title="历史对话"
+                className="ovis-pill-surface flex h-9 w-9 items-center justify-center rounded-xl text-zinc-300 hover:text-white cursor-pointer"
               >
                 <History className="h-4 w-4" />
               </button>
@@ -321,14 +372,12 @@ export function App() {
                   <button
                     key={item.key}
                     type="button"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      setTab(item.key);
-                    }}
+                    aria-label={item.label}
+                    onClick={() => setTab(item.key)}
                     title={item.label}
-                    className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-colors cursor-pointer outline-none ${
+                    className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-colors cursor-pointer ${
                       active
-                        ? 'border border-white/[0.12] bg-white/[0.1] text-zinc-100'
+                        ? 'bg-white/[0.1] text-zinc-100'
                         : 'text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200'
                     }`}
                   >
@@ -341,23 +390,19 @@ export function App() {
             <div className="flex flex-col items-center gap-2">
               <button
                 type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  toggleTheme();
-                }}
+                aria-label={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
+                onClick={toggleTheme}
                 title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
-                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-zinc-300 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] cursor-pointer outline-none"
+                className="ovis-pill-surface flex h-9 w-9 items-center justify-center rounded-xl text-zinc-300 cursor-pointer"
               >
                 {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
               <button
                 type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setConnectOpen(true);
-                }}
+                aria-label="连接新设备"
+                onClick={() => setConnectOpen(true)}
                 title="连接新设备"
-                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-sky-400 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] cursor-pointer outline-none"
+                className="ovis-pill-surface flex h-9 w-9 items-center justify-center rounded-xl text-sky-400 cursor-pointer"
               >
                 <PlugZap className="h-4 w-4" />
               </button>
@@ -380,23 +425,22 @@ export function App() {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    toggleTheme();
-                  }}
+                  aria-label={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
+                  onClick={toggleTheme}
                   title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer outline-none"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
                 >
                   {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
                 </button>
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    toggleSidebar();
+                  aria-label="收起侧边栏"
+                  onClick={() => {
+                    if (mobileMenuOpen) closeMobileMenu();
+                    else toggleSidebar();
                   }}
                   title="收起侧边栏"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer outline-none"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
                 >
                   <PanelLeftClose className="h-3.5 w-3.5" />
                 </button>
@@ -404,7 +448,7 @@ export function App() {
             </div>
 
         {/* Segmented Top Navigation (2 Tabs: 对话 / 设备管理) */}
-        <div className="mb-2.5 grid grid-cols-2 gap-1 rounded-xl border border-white/[0.07] bg-black/30 p-1">
+        <div className="ovis-tonal-well mb-2.5 grid grid-cols-2 gap-1 rounded-xl p-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = tab === item.key;
@@ -412,19 +456,19 @@ export function App() {
               <button
                 key={item.key}
                 type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
+                onClick={() => {
                   setTab(item.key);
+                  closeMobileMenu();
                 }}
-                className={`relative flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11.5px] font-medium transition-colors cursor-pointer outline-none ${
+                className={`relative flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                   active ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
                 {active && (
                   <motion.span
                     layoutId="sidebar-seg-pill"
-                    transition={{ type: 'spring', stiffness: 440, damping: 34 }}
-                    className="absolute inset-0 rounded-lg border border-white/[0.1] bg-white/[0.08]"
+                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                    className="ovis-seg-pill absolute inset-0 rounded-lg"
                   />
                 )}
                 <Icon className="relative z-10 h-3.5 w-3.5" />
@@ -438,23 +482,23 @@ export function App() {
         <div className="mb-4 flex items-center gap-1.5">
           <button
             type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
+            onClick={() => {
               void createNewChat();
+              closeMobileMenu();
             }}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/[0.18] hover:bg-white/[0.08] cursor-pointer outline-none"
+            className="ovis-pill-surface flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-zinc-100 cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>新建对话</span>
           </button>
           <button
             type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
+            onClick={() => {
               openRemoteHistory();
+              closeMobileMenu();
             }}
-            title="读取远端设备 Agent 历史对话"
-            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-2.5 py-1.5 text-xs text-zinc-400 transition-colors hover:border-white/[0.16] hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer outline-none"
+            title="历史对话"
+            className="ovis-pill-surface inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 cursor-pointer"
           >
             <History className="h-3.5 w-3.5" />
             <span>历史</span>
@@ -466,7 +510,7 @@ export function App() {
           {/* Workspaces Section */}
           <div>
             <div className="mb-1.5 flex items-center justify-between px-2">
-              <span className="text-[10.5px] font-medium uppercase tracking-wider text-zinc-500">工作区</span>
+              <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">工作区</span>
               <button
                 type="button"
                 onClick={() => setWorkspaceModalOpen(true)}
@@ -509,14 +553,18 @@ export function App() {
                           )}
                           <Folder className="h-3.5 w-3.5 shrink-0 text-sky-400/80" />
                           <span className="truncate font-medium">{ws.name}</span>
-                          <span className="font-mono-code truncate text-[10px] text-zinc-500">
+                          <span className="font-mono-code truncate text-[11px] text-zinc-500">
                             {wsNode?.id || ws.nodeId}
                           </span>
                         </button>
                         <div className="flex shrink-0 items-center gap-0.5">
                           <button
                             type="button"
-                            onClick={() => void createNewChat({ workspaceId: ws.id })}
+                            aria-label={`在 ${ws.name} 新建对话`}
+                            onClick={() => {
+                              void createNewChat({ workspaceId: ws.id });
+                              closeMobileMenu();
+                            }}
                             title={`在 ${ws.name} (${ws.path}) 新建对话`}
                             className="rounded p-1 text-zinc-400 transition-colors hover:bg-white/[0.1] hover:text-zinc-100 cursor-pointer"
                           >
@@ -524,6 +572,7 @@ export function App() {
                           </button>
                           <button
                             type="button"
+                            aria-label={confirmDeleteWsId === ws.id ? `确认移除 ${ws.name}` : `移除工作区 ${ws.name}`}
                             onClick={async () => {
                               if (confirmDeleteWsId !== ws.id) {
                                 setConfirmDeleteWsId(ws.id);
@@ -542,8 +591,8 @@ export function App() {
                             title={confirmDeleteWsId === ws.id ? '再次点击确认移除' : '移除工作区'}
                             className={`rounded transition-all cursor-pointer ${
                               confirmDeleteWsId === ws.id
-                                ? 'bg-red-500/18 px-1.5 py-0.5 text-[10px] font-medium text-red-300 opacity-100 whitespace-nowrap'
-                                : 'p-1 text-zinc-600 opacity-0 hover:text-red-400 group-hover:opacity-100'
+                                ? 'bg-red-500/18 px-1.5 py-0.5 text-[11px] font-medium text-red-300 opacity-100 whitespace-nowrap'
+                                : 'ovis-hover-actions p-1 text-zinc-500 opacity-0 hover:text-red-400 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100'
                             }`}
                           >
                             {confirmDeleteWsId === ws.id ? '确认' : <Trash2 className="h-3 w-3" />}
@@ -554,7 +603,17 @@ export function App() {
                       {!collapsed && (
                         <div className="ml-3 space-y-0.5 border-l border-white/[0.06] pl-2">
                           {wsChats.length === 0 ? (
-                            <div className="px-2 py-1 text-[11px] text-zinc-600">点击右侧 + 新建该目录对话</div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void createNewChat({ workspaceId: ws.id });
+                                closeMobileMenu();
+                              }}
+                              className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[11.5px] text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-200 cursor-pointer"
+                            >
+                              <Plus className="h-3 w-3" />
+                              <span>新建对话</span>
+                            </button>
                           ) : (
                             wsChats.map(renderConversationRow)
                           )}
@@ -569,7 +628,7 @@ export function App() {
 
           {/* Ungrouped Conversations */}
           <div>
-            <div className="mb-1.5 px-2 text-[10.5px] font-medium uppercase tracking-wider text-zinc-500">
+            <div className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
               {workspaces.length > 0 ? '未归类对话' : '最近对话'}
             </div>
             {ungroupedChats.length === 0 ? (
@@ -585,7 +644,10 @@ export function App() {
           {nodes.length > 0 && (
             <button
               type="button"
-              onClick={() => setTab('fleet')}
+              onClick={() => {
+                setTab('fleet');
+                closeMobileMenu();
+              }}
               className="flex w-full items-center justify-between rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-200 cursor-pointer"
             >
               <span className="inline-flex items-center gap-1.5">
@@ -615,6 +677,7 @@ export function App() {
           <ChatPage
             onOpenConnect={() => setConnectOpen(true)}
             onOpenHistory={(nodeId, agent) => openRemoteHistory({ nodeId, agent })}
+            onOpenMobileMenu={() => setMobileMenuOpen(true)}
           />
         </div>
         {tab === 'fleet' && (
@@ -625,7 +688,10 @@ export function App() {
             className="h-full w-full"
           >
             <Suspense fallback={null}>
-              <FleetPage onOpenConnect={() => setConnectOpen(true)} />
+              <FleetPage
+                onOpenConnect={() => setConnectOpen(true)}
+                onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              />
             </Suspense>
           </motion.div>
         )}

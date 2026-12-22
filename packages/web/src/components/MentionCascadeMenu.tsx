@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { ChevronRight, Cpu, Loader2, RefreshCw, Search, Server, Sparkles } from 'lucide-react';
 import type { AgentType, NodeRecord } from '@agenthub/shared';
 import { useAppStore } from '../store';
+import { AgentIcon } from './AgentIcon';
 import { useEscapeKey } from './ui/primitives';
 
 export interface MentionSelection {
@@ -106,11 +107,12 @@ export function MentionCascadeMenu({
   return (
     <motion.div
       ref={menuRef}
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 4 }}
-      transition={{ duration: 0.13 }}
-      className="absolute bottom-full left-0 z-40 mb-2 w-full max-w-[720px] overflow-hidden rounded-2xl border border-white/[0.11] bg-[#111116]/96 shadow-[0_24px_70px_rgba(0,0,0,0.8)] backdrop-blur-2xl select-none"
+      initial={{ opacity: 0, y: 4, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 3, scale: 0.98 }}
+      transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
+      style={{ transformOrigin: 'bottom left' }}
+      className="ovis-pop-panel absolute bottom-full left-0 z-40 mb-2 w-full max-w-[720px] overflow-hidden rounded-2xl select-none"
     >
       {/* Header breadcrumb */}
       <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] bg-white/[0.02] px-3.5 py-2 text-[11px] text-zinc-400">
@@ -127,7 +129,7 @@ export function MentionCascadeMenu({
       <div className="grid max-h-[60vh] grid-cols-1 divide-y divide-white/[0.06] overflow-y-auto sm:h-[292px] sm:grid-cols-12 sm:divide-x sm:divide-y-0 sm:overflow-hidden">
         {/* Level 1: Device / Server (click to select — zero accidental hover jump) */}
         <div className="max-h-36 overflow-y-auto p-1.5 sm:col-span-4 sm:h-full sm:max-h-none">
-          <div className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+          <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
             <Server className="h-3 w-3" /> 1. 设备 ({visibleNodes.length})
           </div>
           <div className="space-y-0.5">
@@ -156,7 +158,7 @@ export function MentionCascadeMenu({
                       />
                       <span className="truncate font-medium">{n.name}</span>
                     </div>
-                    <div className="font-mono-code mt-0.5 truncate text-[10px] text-zinc-500">
+                    <div className="font-mono-code mt-0.5 truncate text-[11px] text-zinc-500">
                       {n.host} {n.memAvailMb != null ? `· ${n.memAvailMb}M` : ''}
                     </div>
                   </div>
@@ -169,7 +171,7 @@ export function MentionCascadeMenu({
 
         {/* Level 2: Agent on Selected Device (click to select — zero accidental hover jump) */}
         <div className="max-h-32 overflow-y-auto p-1.5 sm:col-span-3 sm:h-full sm:max-h-none">
-          <div className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+          <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
             <Sparkles className="h-3 w-3" /> 2. 智能体 ({nodeAgents.length})
           </div>
           <div className="space-y-0.5">
@@ -191,7 +193,10 @@ export function MentionCascadeMenu({
                     isAct ? 'bg-sky-400/15 text-sky-200' : 'text-zinc-300 hover:bg-white/[0.04]'
                   }`}
                 >
-                  <span className="font-mono-code font-medium">{ag}</span>
+                  <span className="inline-flex items-center gap-1.5 font-mono-code font-medium">
+                    <AgentIcon agent={ag} className="h-3.5 w-3.5" />
+                    {ag}
+                  </span>
                   <ChevronRight className={`h-3.5 w-3.5 shrink-0 ${isAct ? 'text-sky-300' : 'text-zinc-600'}`} />
                 </button>
               );
@@ -201,7 +206,7 @@ export function MentionCascadeMenu({
 
         {/* Level 3: Models of Selected Agent on Selected Device */}
         <div className="flex max-h-56 flex-col overflow-hidden p-1.5 sm:col-span-5 sm:h-full sm:max-h-none">
-          <div className="flex shrink-0 items-center justify-between gap-2 px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+          <div className="flex shrink-0 items-center justify-between gap-2 px-2 py-1 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
             <span className="inline-flex items-center gap-1.5">
               <Cpu className="h-3 w-3" /> 3. 模型 {loadingModels && models.length === 0 ? '' : `(${models.length})`}
             </span>
@@ -213,7 +218,7 @@ export function MentionCascadeMenu({
                   e.preventDefault();
                   void loadNodeModels(activeNode.id, resolvedAgent, true);
                 }}
-                className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded px-1.5 py-0.5 text-[10px] normal-case text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 cursor-pointer"
+                className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded px-1.5 py-0.5 text-[11px] normal-case text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 cursor-pointer"
                 title="重新读取远端模型列表"
               >
                 {loadingModels ? <Loader2 className="h-2.5 w-2.5 animate-spin text-sky-400" /> : <RefreshCw className="h-2.5 w-2.5" />}
@@ -246,11 +251,11 @@ export function MentionCascadeMenu({
               >
                 <div className="min-w-0">
                   <div className="font-medium">默认模型</div>
-                  <div className="font-mono-code truncate text-[10px] text-zinc-500">
+                  <div className="font-mono-code truncate text-[11px] text-zinc-500">
                     @{activeNode.id}/{resolvedAgent}
                   </div>
                 </div>
-                <span className="shrink-0 text-[10px] text-sky-300">插入</span>
+                <span className="shrink-0 text-[11px] text-sky-300">插入</span>
               </button>
             )}
 
@@ -276,7 +281,7 @@ export function MentionCascadeMenu({
                   <div className="min-w-0">
                     <div className="truncate font-medium">{m.label}</div>
                     {m.label !== m.id && (
-                      <div className="font-mono-code truncate text-[10px] text-zinc-500">{m.id}</div>
+                      <div className="font-mono-code truncate text-[11px] text-zinc-500">{m.id}</div>
                     )}
                   </div>
                 </button>

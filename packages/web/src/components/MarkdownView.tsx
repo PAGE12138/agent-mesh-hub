@@ -206,7 +206,7 @@ function RichCodeBlock({
   };
 
   return (
-    <div className="my-4 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#0b0b0f] shadow-[0_10px_28px_-12px_rgba(0,0,0,0.42)]">
+    <div className="my-4 overflow-hidden rounded-2xl bg-[#0b0b0f]">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-white/[0.025] px-4 py-2">
         <div className="flex items-center gap-2">
           <span className="font-mono-code text-[11px] font-medium text-zinc-400">
@@ -217,8 +217,8 @@ function RichCodeBlock({
               <button
                 type="button"
                 onClick={() => setView('preview')}
-                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10.5px] cursor-pointer ${
-                  view === 'preview' ? 'bg-white/[0.12] text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] cursor-pointer transition-colors ${
+                  view === 'preview' ? 'ovis-active-chip' : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
                 <Eye className="h-3 w-3" /> 预览
@@ -226,8 +226,8 @@ function RichCodeBlock({
               <button
                 type="button"
                 onClick={() => setView('code')}
-                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10.5px] cursor-pointer ${
-                  view === 'code' ? 'bg-white/[0.12] text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] cursor-pointer transition-colors ${
+                  view === 'code' ? 'ovis-active-chip' : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
                 <Code2 className="h-3 w-3" /> 代码
@@ -515,7 +515,7 @@ export const MarkdownView = memo(function MarkdownView({
           },
           table({ children }) {
             return (
-              <div className="my-4 overflow-x-auto rounded-2xl border border-white/[0.08] bg-white/[0.015]">
+              <div className="ovis-tonal-card my-4 overflow-x-auto rounded-2xl">
                 <table>{children}</table>
               </div>
             );

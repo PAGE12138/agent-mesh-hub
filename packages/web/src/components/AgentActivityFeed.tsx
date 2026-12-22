@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Brain,
@@ -22,6 +21,8 @@ import {
 } from 'lucide-react';
 import type { ChatStep } from '@agenthub/shared';
 import { Button } from './ui/primitives';
+
+const VISIBLE_STEP_WINDOW = 20;
 
 interface ToolMeta {
   label: string;
@@ -81,7 +82,7 @@ function formatDuration(ms?: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-function StepRow({
+const StepRow = memo(function StepRow({
   step,
   isStreaming,
 }: {
@@ -95,13 +96,10 @@ function StepRow({
   const isError = step.status === 'error' || (!isStreaming && step.status === 'running');
   const hasExpandable = Boolean(step.inputPreview || step.outputPreview);
 
-  const primaryLine =
-    step.kind === 'thinking'
-      ? (step.detail || step.title).replace(/\s+/g, ' ').slice(0, 140)
-      : (step.detail || step.title).replace(/\s+/g, ' ').slice(0, 140);
+  const primaryLine = (step.detail || step.title).replace(/\s+/g, ' ').slice(0, 140);
 
   return (
-    <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] transition-colors hover:border-white/[0.11]">
+    <div className="ovis-tonal-well rounded-xl transition-colors hover:bg-white/[0.04]">
       <button
         type="button"
         onClick={() => hasExpandable && setExpanded((v) => !v)}
@@ -109,7 +107,6 @@ function StepRow({
           hasExpandable ? 'cursor-pointer' : 'cursor-default'
         }`}
       >
-        {/* Status / Category Icon */}
         <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-white/[0.04]">
           {isRunning ? (
             <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
@@ -120,19 +117,16 @@ function StepRow({
           )}
         </span>
 
-        {/* Action Pill */}
-        <span className="shrink-0 font-medium text-zinc-200">
-          {meta.label}
-        </span>
+        <span className="shrink-0 font-medium text-zinc-200">{meta.label}</span>
 
-        {/* Concise Target / Argument */}
         <span className="font-mono-code min-w-0 flex-1 truncate text-[11.5px] text-zinc-400">
           {primaryLine}
         </span>
 
-        {/* Right: Duration + Status + Chevron */}
-        <div className="flex shrink-0 items-center gap-1.5 text-[10.5px] text-zinc-500">
-          {step.durationMs ? <span className="font-mono-code">{formatDuration(step.durationMs)}</span> : null}
+        <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-zinc-500">
+          {step.durationMs ? (
+            <span className="font-mono-code tabular-nums">{formatDuration(step.durationMs)}</span>
+          ) : null}
           {!isRunning && !isError && <CheckCircle2 className="h-3 w-3 text-emerald-400/80" />}
           {hasExpandable &&
             (expanded ? (
@@ -143,50 +137,39 @@ function StepRow({
         </div>
       </button>
 
-      <AnimatePresence initial={false}>
-        {expanded && hasExpandable && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.14 }}
-            className="overflow-hidden border-t border-white/[0.05]"
-          >
-            <div className="space-y-2 px-3 py-2.5">
-              {step.inputPreview && (
-                <div>
-                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
-                    {step.kind === 'thinking' ? '思考内容' : '调用参数 / 命令'}
-                  </div>
-                  <pre className="font-mono-code max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/[0.06] bg-[#0b0b0f] p-2.5 text-[11px] leading-relaxed text-zinc-300">
-                    {step.inputPreview}
-                  </pre>
-                </div>
-              )}
-              {step.outputPreview && (
-                <div>
-                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
-                    工具返回
-                  </div>
-                  <pre className="font-mono-code max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/[0.06] bg-[#0b0b0f] p-2.5 text-[11px] leading-relaxed text-zinc-300">
-                    {step.outputPreview}
-                  </pre>
-                </div>
-              )}
+      {/* Lazy-mount <pre> payloads only when expanded so rapid multi-command runs stay zero-bloat */}
+      {hasExpandable && expanded && (
+        <div className="space-y-2 border-t border-white/[0.06] px-3 py-2.5">
+          {step.inputPreview && (
+            <div>
+              <div className="mb-1 text-[11px] font-medium text-zinc-500">
+                {step.kind === 'thinking' ? '思考内容' : '调用参数 / 命令'}
+              </div>
+              <pre className="font-mono-code max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[#0b0b0f] p-2.5 text-[11.5px] leading-relaxed text-zinc-300">
+                {step.inputPreview}
+              </pre>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          )}
+          {step.outputPreview && (
+            <div>
+              <div className="mb-1 text-[11px] font-medium text-zinc-500">工具返回</div>
+              <pre className="font-mono-code max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[#0b0b0f] p-2.5 text-[11.5px] leading-relaxed text-zinc-300">
+                {step.outputPreview}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
-}
+});
 
 /**
- * dsh / DeepSeek Agent-style live activity & tool execution feed.
- * - Expanded automatically while the agent is streaming so users see live thinking & tool calls in real time.
- * - Collapses neatly into a crisp single-line summary bar once completed (click to inspect anytime).
+ * Live activity & tool execution feed.
+ * - Expanded automatically while streaming; collapses into a compact summary bar when finished.
+ * - Lazy-mounts step list & <pre> payloads and windows long runs to the latest 20 steps so rapid command bursts stay 60fps.
  */
-export function AgentActivityFeed({
+export const AgentActivityFeed = memo(function AgentActivityFeed({
   steps,
   isStreaming,
   totalDurationMs,
@@ -202,46 +185,88 @@ export function AgentActivityFeed({
   onRetryStalled?: () => void;
 }) {
   const [userToggled, setUserToggled] = useState<boolean | null>(null);
+  const [showAllSteps, setShowAllSteps] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const lastActivityRef = useRef<number>(Date.now());
   const prevSigRef = useRef<string>('');
 
-  // Live elapsed timer while streaming
+  // Live elapsed timer while streaming (1s tick keeps main thread quiet during rapid bursts)
   useEffect(() => {
     if (!isStreaming) return;
-    const t = setInterval(() => setNowTick(Date.now()), 500);
+    setNowTick(Date.now());
+    const t = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(t);
   }, [isStreaming]);
 
-  // Reset user override when a new streaming run starts
   useEffect(() => {
-    if (isStreaming) setUserToggled(null);
+    if (isStreaming) {
+      setUserToggled(null);
+      setShowAllSteps(false);
+    }
   }, [isStreaming]);
 
-  // Track last meaningful activity timestamp (ignoring periodic stall-warn updates)
-  const nonStallSteps = (steps || []).filter((s) => s.id !== 'stall-warn');
-  const sig = `${contentLength}:${nonStallSteps.map((s) => `${s.id}:${s.status}:${s.outputPreview?.length || 0}`).join('|')}`;
+  const { nonStallSteps, backendStallStep, displaySteps, latestStepTs, sig, toolCount, thinkCount } = useMemo(() => {
+    const src = steps || [];
+    let stall: ChatStep | undefined;
+    const nonStall: ChatStep[] = [];
+    const substantive: ChatStep[] = [];
+    let latestTs = 0;
+    let tools = 0;
+    let thinks = 0;
+
+    for (let i = 0; i < src.length; i++) {
+      const s = src[i];
+      if (s.id === 'stall-warn') {
+        stall = s;
+        continue;
+      }
+      nonStall.push(s);
+      const t = s.ts + (s.durationMs || 0);
+      if (t > latestTs) latestTs = t;
+      if (s.kind !== 'info') substantive.push(s);
+    }
+
+    const disp = substantive.length > 0 ? substantive : nonStall;
+    for (let i = 0; i < disp.length; i++) {
+      const k = disp[i].kind;
+      if (k === 'tool' || k === 'delegation' || k === 'ssh') tools++;
+      else if (k === 'thinking') thinks++;
+    }
+
+    const last = nonStall[nonStall.length - 1];
+    const signature = `${contentLength}:${nonStall.length}:${last?.id || ''}:${last?.status || ''}:${last?.outputPreview?.length || 0}`;
+
+    return {
+      nonStallSteps: nonStall,
+      backendStallStep: stall,
+      displaySteps: disp,
+      latestStepTs: latestTs,
+      sig: signature,
+      toolCount: tools,
+      thinkCount: thinks,
+    };
+  }, [steps, contentLength]);
+
   useEffect(() => {
     if (sig !== prevSigRef.current) {
       prevSigRef.current = sig;
-      const latestStepTs = nonStallSteps.reduce((acc, s) => Math.max(acc, s.ts + (s.durationMs || 0)), 0);
       lastActivityRef.current = Math.max(Date.now(), latestStepTs);
     }
-  }, [sig, nonStallSteps]);
+  }, [sig, latestStepTs]);
 
   if (!steps || steps.length === 0) return null;
 
-  const backendStallStep = steps.find((s) => s.id === 'stall-warn');
-  // Filter out redundant pure ssh-init & stall-warn rows from the tool timeline
-  const substantive = nonStallSteps.filter((s) => s.kind !== 'info');
-  const displaySteps = substantive.length > 0 ? substantive : nonStallSteps;
-  const activeStep = [...displaySteps].reverse().find((s) => s.status === 'running') || displaySteps[displaySteps.length - 1];
+  let activeStep: ChatStep | undefined;
+  for (let i = displaySteps.length - 1; i >= 0; i--) {
+    if (displaySteps[i].status === 'running') {
+      activeStep = displaySteps[i];
+      break;
+    }
+  }
+  if (!activeStep) activeStep = displaySteps[displaySteps.length - 1];
   const activeMeta = activeStep ? classifyStep(activeStep) : null;
 
-  const latestKnownActivity = Math.max(
-    lastActivityRef.current,
-    nonStallSteps.reduce((acc, s) => Math.max(acc, s.ts + (s.durationMs || 0)), 0),
-  );
+  const latestKnownActivity = Math.max(lastActivityRef.current, latestStepTs);
   const clientSilentSec = isStreaming ? Math.max(0, Math.floor((nowTick - latestKnownActivity) / 1000)) : 0;
   const backendSilentSec =
     isStreaming && backendStallStep ? Math.max(0, Math.floor((nowTick - backendStallStep.ts) / 1000)) : 0;
@@ -250,11 +275,9 @@ export function AgentActivityFeed({
 
   const isOpen = userToggled !== null ? userToggled : isStreaming;
 
-  const toolCount = displaySteps.filter((s) => s.kind === 'tool' || s.kind === 'delegation' || s.kind === 'ssh').length;
-  const thinkCount = displaySteps.filter((s) => s.kind === 'thinking').length;
   const firstTs = nonStallSteps[0]?.ts || nowTick;
   const elapsedSec = isStreaming
-    ? `${Math.max(0.1, (nowTick - firstTs) / 1000).toFixed(1)}s`
+    ? `${Math.max(1, Math.round((nowTick - firstTs) / 1000))}s`
     : totalDurationMs
       ? `${(totalDurationMs / 1000).toFixed(1)}s`
       : '';
@@ -264,18 +287,24 @@ export function AgentActivityFeed({
   if (toolCount > 0) summaryBits.push(`调用工具 ${toolCount} 次`);
   if (summaryBits.length === 0) summaryBits.push(`${displaySteps.length} 步`);
 
+  const hiddenStepCount =
+    !showAllSteps && displaySteps.length > VISIBLE_STEP_WINDOW
+      ? displaySteps.length - VISIBLE_STEP_WINDOW
+      : 0;
+  const visibleSteps = hiddenStepCount > 0 ? displaySteps.slice(-VISIBLE_STEP_WINDOW) : displaySteps;
+
   return (
     <div className="ml-8 space-y-2">
       {/* Header / Summary Bar */}
       <button
         type="button"
         onClick={() => setUserToggled(!isOpen)}
-        className={`inline-flex max-w-full items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+        className={`inline-flex max-w-full items-center gap-2 rounded-xl px-3 py-1.5 text-xs transition-colors cursor-pointer active:scale-[0.985] ${
           isStalled
-            ? 'border-amber-400/40 bg-amber-400/12 text-amber-200'
+            ? 'bg-amber-400/12 text-amber-200'
             : isStreaming
-              ? 'border-sky-400/30 bg-sky-400/10 text-zinc-100'
-              : 'border-white/[0.08] bg-white/[0.025] text-zinc-400 hover:border-white/[0.15] hover:text-zinc-200'
+              ? 'bg-sky-400/10 text-zinc-100'
+              : 'ovis-pill-surface text-zinc-400 hover:text-zinc-200'
         }`}
       >
         {isStalled ? (
@@ -295,7 +324,7 @@ export function AgentActivityFeed({
         </span>
 
         {elapsedSec && (
-          <span className="font-mono-code shrink-0 text-[10.5px] opacity-75">{elapsedSec}</span>
+          <span className="font-mono-code shrink-0 text-[11px] text-zinc-500 tabular-nums">{elapsedSec}</span>
         )}
 
         {isOpen ? (
@@ -327,24 +356,38 @@ export function AgentActivityFeed({
         </div>
       )}
 
-      {/* Live Timeline Feed */}
-      <AnimatePresence initial={false}>
-        {isOpen && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            className="overflow-hidden"
-          >
-            <div className="space-y-1.5 border-l-2 border-white/[0.08] pl-3">
-              {displaySteps.map((st) => (
-                <StepRow key={st.id} step={st} isStreaming={isStreaming} />
-              ))}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Live Timeline Feed — mounted only when expanded, windowed on long runs */}
+      {isOpen && (
+        <div
+          className={`space-y-1.5 border-l-2 border-white/[0.08] pl-3 pt-0.5 ${
+            displaySteps.length > 10 ? 'max-h-[420px] overflow-y-auto pr-1' : ''
+          }`}
+        >
+          {hiddenStepCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowAllSteps(true)}
+              className="ovis-pill-surface inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] text-zinc-400 transition-colors hover:text-zinc-100 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <ChevronRight className="h-3 w-3" />
+              <span>展开更早 {hiddenStepCount} 步</span>
+            </button>
+          )}
+          {showAllSteps && displaySteps.length > VISIBLE_STEP_WINDOW && (
+            <button
+              type="button"
+              onClick={() => setShowAllSteps(false)}
+              className="ovis-pill-surface inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] text-zinc-400 transition-colors hover:text-zinc-100 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <ChevronDown className="h-3 w-3" />
+              <span>仅看最近 {VISIBLE_STEP_WINDOW} 步</span>
+            </button>
+          )}
+          {visibleSteps.map((st) => (
+            <StepRow key={st.id} step={st} isStreaming={isStreaming} />
+          ))}
+        </div>
+      )}
     </div>
   );
-}
+});

@@ -61,9 +61,11 @@ export function FolderPickerPopover({
   };
 
   useEffect(() => {
-    if (open && nodeId) {
+    if (!open || !nodeId) return;
+    const raf = requestAnimationFrame(() => {
       void loadDir(cwd || '~');
-    }
+    });
+    return () => cancelAnimationFrame(raf);
   }, [open, nodeId, cwd]);
 
   const handlePinAsWorkspace = async () => {
@@ -89,7 +91,7 @@ export function FolderPickerPopover({
         type="button"
         onClick={() => setOpen((v) => !v)}
         title={`当前工作目录 (${currentNode?.name || nodeId}): ${cwd}`}
-        className="font-mono-code inline-flex h-8 items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-2.5 text-[11.5px] text-zinc-300 transition-colors hover:border-white/[0.16] hover:bg-white/[0.05] cursor-pointer"
+        className="ovis-pill-surface font-mono-code inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] text-zinc-300 cursor-pointer"
       >
         <Folder className="h-3.5 w-3.5 text-sky-400/80" />
         <span className="max-w-[190px] truncate">{activeWs ? `${activeWs.name} · ${cwd}` : cwd}</span>
@@ -99,16 +101,17 @@ export function FolderPickerPopover({
       <AnimatePresence>
         {open && (
           <motion.div
-            initial={{ opacity: 0, y: 6, scale: 0.98 }}
+            initial={{ opacity: 0, y: -4, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 4, scale: 0.98 }}
-            transition={{ duration: 0.14 }}
-            className="absolute left-0 top-full z-40 mt-2 w-96 overflow-hidden rounded-2xl border border-white/[0.1] bg-[#121216]/95 p-3 shadow-[0_24px_70px_rgba(0,0,0,0.78)] backdrop-blur-2xl space-y-3"
+            exit={{ opacity: 0, y: -3, scale: 0.98 }}
+            transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
+            style={{ transformOrigin: 'top left' }}
+            className="ovis-pop-panel absolute left-0 top-full z-40 mt-2 w-96 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl p-3 space-y-3"
           >
             {/* Saved Workspaces across ALL servers */}
             {workspaces.length > 0 && (
               <div>
-                <div className="mb-1.5 text-[10.5px] font-medium text-zinc-500">已保存工作区</div>
+                <div className="mb-1.5 text-[11px] font-medium text-zinc-500">已保存工作区</div>
                 <div className="max-h-28 space-y-1 overflow-y-auto">
                   {workspaces.map((ws) => {
                     const wsNode = nodes.find((n) => n.id === ws.nodeId);
@@ -129,11 +132,11 @@ export function FolderPickerPopover({
                           <div className="flex items-center gap-1.5 font-medium">
                             <Folder className="h-3 w-3 text-sky-400" />
                             <span className="truncate">{ws.name}</span>
-                            <span className="font-mono-code text-[10px] text-zinc-500">
+                            <span className="font-mono-code text-[11px] text-zinc-500">
                               @ {wsNode?.name || ws.nodeId}
                             </span>
                           </div>
-                          <div className="font-mono-code truncate text-[10px] text-zinc-500">{ws.path}</div>
+                          <div className="font-mono-code truncate text-[11px] text-zinc-500">{ws.path}</div>
                         </div>
                         {isSel && <Check className="h-3.5 w-3.5 shrink-0 text-sky-400" />}
                       </button>

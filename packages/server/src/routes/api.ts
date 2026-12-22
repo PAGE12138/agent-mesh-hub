@@ -15,7 +15,13 @@ import { probeNode } from '../ssh/health-probe.js';
 import { encodePowerShell, extractMarkedJson, isWindowsNode, psSingleQuote } from '../ssh/windows-ps.js';
 import { listRemoteAgentSessions, readRemoteAgentSession } from '../ssh/remote-history.js';
 import { discoverRemoteSlashCommands, expandSlashCommandPrompt } from '../ssh/remote-commands.js';
+import {
+  fetchRemoteAgentConfigModels,
+  readRemoteAgentConfig,
+  updateRemoteAgentConfig,
+} from '../ssh/agent-config.js';
 import { estimateTokens, runHeadlessAgent } from '../chat/agent-runner.js';
+import { startPeerDelegation } from '../chat/delegation-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
 import { approvalRegistry, type ApprovalDecision } from '../chat/approval-registry.js';
 import { config } from '../config.js';
@@ -52,6 +58,36 @@ const patchNodeSchema = z.object({
   agents: z.array(z.enum(['agy', 'claude', 'codex', 'penguin'])).max(10).optional(),
   maxConcurrency: z.number().int().min(1).max(32).optional(),
   lowMemoryMode: z.boolean().optional(),
+});
+
+const agentEnumSchema = z.enum(['agy', 'claude', 'codex', 'penguin']);
+
+const updateAgentConfigSchema = z.object({
+  agent: agentEnumSchema,
+  baseUrl: z.string().max(500).optional(),
+  apiKey: z.string().max(1000).optional(),
+  clearApiKey: z.boolean().optional(),
+  model: z.string().max(240).optional(),
+  wireApi: z.string().max(40).optional(),
+  reasoningEffort: z.enum(['', 'low', 'medium', 'high', 'xhigh']).optional(),
+  provider: z.string().max(80).optional(),
+  clientType: z.string().max(60).optional(),
+  useExperimentalToken: z.boolean().optional(),
+  apiKeyEnvKey: z.enum(['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY']).optional(),
+  claudeModels: z
+    .object({
+      sonnet: z.string().max(240).optional(),
+      opus: z.string().max(240).optional(),
+      haiku: z.string().max(240).optional(),
+    })
+    .optional(),
+});
+
+const fetchAgentModelsSchema = z.object({
+  agent: agentEnumSchema,
+  baseUrl: z.string().max(500).optional(),
+  apiKey: z.string().max(1000).optional(),
+  provider: z.string().max(80).optional(),
 });
 
 export function registerApiRoutes(
@@ -561,6 +597,57 @@ Write-Output ('AGENTHUB_JSON:' + (ConvertTo-Json -InputObject @($out) -Compress)
     }
 
     return { models: Object.hasOwn(PRESET_MODELS, agent) ? PRESET_MODELS[agent] : [], live: false, cached: false };
+  });
+
+  // ---------- Remote Agent Configuration (cc-switch style) ----------
+  app.get('/api/nodes/:id/agent-config', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const q = request.query as { agent?: string };
+    const parsedAgent = agentEnumSchema.safeParse(q.agent || '');
+    if (!parsedAgent.success) {
+      return reply.code(400).send({ error: '无效的 agent 参数' });
+    }
+    const node = store.getNode(id);
+    if (!node) return reply.code(404).send({ error: 'Node not found' });
+    try {
+      const cfg = await readRemoteAgentConfig(node, parsedAgent.data, pools.get(node));
+      return { config: cfg };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.put('/api/nodes/:id/agent-config', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parsed = updateAgentConfigSchema.safeParse(request.body || {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: `参数校验失败: ${parsed.error.issues[0]?.message || 'invalid input'}` });
+    }
+    const node = store.getNode(id);
+    if (!node) return reply.code(404).send({ error: 'Node not found' });
+    const { agent, ...rest } = parsed.data;
+    try {
+      const cfg = await updateRemoteAgentConfig(node, agent, rest, pools.get(node));
+      store.deleteModelCache(id, agent);
+      return { config: cfg };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/nodes/:id/agent-config/fetch-models', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parsed = fetchAgentModelsSchema.safeParse(request.body || {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: `参数校验失败: ${parsed.error.issues[0]?.message || 'invalid input'}` });
+    }
+    const node = store.getNode(id);
+    if (!node) return reply.code(404).send({ error: 'Node not found' });
+    try {
+      return await fetchRemoteAgentConfigModels(node, parsed.data, pools.get(node));
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.delete('/api/nodes/:id', async (request) => {
@@ -1251,6 +1338,9 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       ...(b.clearSession ? { remoteSessionId: null } : {}),
     });
     if (!updated) return reply.code(404).send({ error: 'Conversation not found' });
+    if (b.clearSession) {
+      store.clearDelegationSessions(id);
+    }
     hubEvents.broadcast('conversation.updated', updated);
     return { conversation: updated };
   });
@@ -1742,6 +1832,81 @@ Start-Sleep -Milliseconds 600
       if (conv) hubEvents.broadcast('conversation.updated', conv);
     }
     return { ok: true, approval: updated };
+  });
+
+  app.post('/api/chats/:id/delegations/reset-sessions', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const conv = store.getConversation(id);
+    if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
+    const cleared = store.clearDelegationSessions(id);
+    return { ok: true, cleared };
+  });
+
+  // Direct user follow-up to a remote peer Agent from the Collaboration Modal (reuses peer session)
+  app.post('/api/chats/:id/delegations/message', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const conv = store.getConversation(id);
+    if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
+
+    const b = (request.body || {}) as {
+      targetNodeId?: string;
+      targetAgent?: AgentType;
+      prompt?: string;
+      cwd?: string;
+      model?: string;
+      newSession?: boolean;
+    };
+    const prompt = String(b.prompt || '').trim();
+    if (!prompt) return reply.code(400).send({ error: '消息内容不能为空' });
+
+    const targetNodeId = String(b.targetNodeId || '').trim();
+    const targetNode = store.getNode(targetNodeId);
+    if (!targetNode) return reply.code(404).send({ error: `目标设备 ${targetNodeId} 不存在` });
+
+    const allowedAgents: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
+    const targetAgent: AgentType =
+      b.targetAgent && allowedAgents.includes(b.targetAgent)
+        ? b.targetAgent
+        : ((targetNode.agents[0] as AgentType) || 'agy');
+
+    // Anchor to the latest assistant message (or latest message) in this conversation so main chat card stays synced
+    const msgs = store.listMessages(id);
+    let parentMsgId = '';
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === 'assistant') {
+        parentMsgId = msgs[i].id;
+        break;
+      }
+    }
+    if (!parentMsgId && msgs.length > 0) parentMsgId = msgs[msgs.length - 1].id;
+
+    // Inherit last known cwd for this peer in the same conversation if not explicitly specified
+    let inheritedCwd = (b.cwd || '').trim();
+    if (!inheritedCwd) {
+      const prior = store
+        .listDelegationsByConversation(id)
+        .filter((d) => d.toNodeId === targetNode.id && d.toAgent === targetAgent && !d.prompt.startsWith('[SSH] '));
+      inheritedCwd = prior[prior.length - 1]?.cwd || '~';
+    }
+
+    const { delegation, completion } = startPeerDelegation({
+      store,
+      pools,
+      conversationId: id,
+      parentMessageId: parentMsgId,
+      fromNodeId: '__user__',
+      fromAgent: conv.agent,
+      targetNode,
+      targetAgent,
+      prompt,
+      cwd: inheritedCwd,
+      model: (b.model || '').trim() || undefined,
+      newSession: Boolean(b.newSession),
+      depth: 1,
+    });
+    void completion;
+
+    return { ok: true, delegation };
   });
 
   app.get('/api/delegations', async (request) => {

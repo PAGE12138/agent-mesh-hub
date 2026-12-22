@@ -188,7 +188,7 @@ export function QuickConnectModal({ open, onClose }: { open: boolean; onClose: (
                     }}
                     className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                       osTab === item.id
-                        ? 'bg-white/[0.12] text-zinc-100'
+                        ? 'ovis-active-chip'
                         : 'text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
@@ -212,7 +212,7 @@ export function QuickConnectModal({ open, onClose }: { open: boolean; onClose: (
                     setWinAdmin((v) => !v);
                     setCopied(false);
                   }}
-                  className={`shrink-0 rounded-md border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+                  className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
                     winAdmin
                       ? 'border-sky-400/40 bg-sky-400/15 text-sky-200'
                       : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-200'

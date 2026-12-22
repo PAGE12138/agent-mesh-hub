@@ -33,12 +33,12 @@ export function Button({
         'inline-flex shrink-0 whitespace-nowrap items-center justify-center gap-1.5 rounded-lg font-medium transition-all duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed select-none',
         size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-9 px-3.5 text-[13px]',
         variant === 'primary' &&
-          'bg-zinc-100 text-zinc-950 hover:bg-white shadow-[0_1px_2px_rgba(0,0,0,0.5)] active:scale-[0.98]',
+          'bg-zinc-100 text-zinc-950 hover:bg-white shadow-[0_1px_2px_rgba(0,0,0,0.45)] active:scale-[0.97]',
         variant === 'secondary' &&
-          'bg-white/[0.04] text-zinc-200 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] hover:bg-white/[0.08] hover:border-white/[0.14] active:scale-[0.98]',
-        variant === 'ghost' && 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]',
+          'ovis-pill-surface text-zinc-200 hover:text-white active:scale-[0.97]',
+        variant === 'ghost' && 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-[0.97]',
         variant === 'danger' &&
-          'bg-red-500/10 text-red-300 border border-red-500/20 hover:bg-red-500/18 hover:border-red-500/35',
+          'bg-red-500/12 text-red-300 hover:bg-red-500/20 active:scale-[0.97]',
         className,
       )}
     />
@@ -69,12 +69,12 @@ export function Badge({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium tracking-tight',
-        tone === 'neutral' && 'border-white/[0.08] bg-white/[0.03] text-zinc-400',
-        tone === 'online' && 'border-emerald-400/20 bg-emerald-400/10 text-emerald-300',
-        tone === 'offline' && 'border-red-400/20 bg-red-400/10 text-red-300',
-        tone === 'warn' && 'border-amber-400/20 bg-amber-400/10 text-amber-300',
-        tone === 'accent' && 'border-sky-400/20 bg-sky-400/10 text-sky-300',
+        'inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium tracking-tight',
+        tone === 'neutral' && 'bg-white/[0.05] text-zinc-300',
+        tone === 'online' && 'bg-emerald-400/12 text-emerald-300',
+        tone === 'offline' && 'bg-red-400/12 text-red-300',
+        tone === 'warn' && 'bg-amber-400/12 text-amber-300',
+        tone === 'accent' && 'bg-sky-400/12 text-sky-300',
         className,
       )}
     >
@@ -118,20 +118,20 @@ export function Modal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
+          transition={{ duration: 0.12 }}
+          className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
           onClick={onClose}
         >
           <motion.div
             role="dialog"
             aria-modal="true"
             aria-label={title}
-            initial={{ opacity: 0, scale: 0.97, y: 10 }}
+            initial={{ opacity: 0, scale: 0.97, y: 6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 6 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            exit={{ opacity: 0, scale: 0.98, y: 4 }}
+            transition={{ duration: 0.14, ease: [0.2, 0.9, 0.2, 1] }}
             className={cn(
-              'w-full max-h-[88vh] overflow-y-auto rounded-2xl border border-white/[0.1] bg-[#111114]/95 p-6 shadow-[0_28px_90px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-2xl',
+              'ovis-modal-surface w-full max-h-[88vh] overflow-y-auto rounded-2xl p-6',
               maxWidth,
             )}
             onClick={(e) => e.stopPropagation()}
@@ -143,6 +143,7 @@ export function Modal({
               </div>
               <button
                 type="button"
+                aria-label="关闭"
                 onClick={onClose}
                 className="rounded-lg p-1.5 text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 cursor-pointer"
               >
@@ -189,7 +190,7 @@ export function ToastBanner({ message }: { message: string | null }) {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 8, scale: 0.98 }}
           transition={{ duration: 0.18 }}
-          className="fixed bottom-6 right-6 z-50 max-w-md rounded-xl border border-white/[0.12] bg-[#141418]/95 px-4 py-2.5 text-xs font-medium text-zinc-100 shadow-[0_16px_48px_rgba(0,0,0,0.65)] backdrop-blur-2xl"
+          className="ovis-pop-panel fixed bottom-6 right-6 z-50 max-w-md rounded-xl px-4 py-2.5 text-xs font-medium text-zinc-100"
         >
           {message}
         </motion.div>

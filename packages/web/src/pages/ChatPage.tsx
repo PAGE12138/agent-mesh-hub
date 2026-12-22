@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  ArrowRight,
   ArrowUp,
   AtSign,
   Check,
@@ -12,13 +11,11 @@ import {
   Download,
   FileCode2,
   FileText,
-  GitBranch,
   GitFork,
   History,
   Loader2,
   Network,
-  PanelRightClose,
-  PanelRightOpen,
+  PanelLeftOpen,
   Paperclip,
   Pencil,
   Play,
@@ -38,6 +35,7 @@ import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, Dele
 import { api } from '../api';
 import { EMPTY_DRAFT, useAppStore } from '../store';
 import { AgentActivityFeed } from '../components/AgentActivityFeed';
+import { AgentIcon } from '../components/AgentIcon';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
 import { ModelPickerPopover } from '../components/ModelPickerPopover';
@@ -45,6 +43,7 @@ import { AgyQuotaPopover } from '../components/AgyQuotaPopover';
 import { FolderPickerPopover } from '../components/FolderPickerPopover';
 import { MarkdownView } from '../components/MarkdownView';
 import { ArtifactPreviewModal, type PreviewArtifact } from '../components/ArtifactPreviewModal';
+import { ChatTurnNavigator, type ChatTurnItem } from '../components/ChatTurnNavigator';
 import { MentionCascadeMenu, type MentionSelection } from '../components/MentionCascadeMenu';
 import { SlashCommandMenu } from '../components/SlashCommandMenu';
 import { SheepLogo } from '../components/SheepLogo';
@@ -56,6 +55,8 @@ const PASTE_CHIP_MIN_LINES = 12;
 const MAX_ATTACHMENTS = 10;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const IMAGE_FILE_EXT_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
+const EMPTY_DELEGATIONS: DelegationRecord[] = [];
+const EMPTY_APPROVALS: ApprovalRecord[] = [];
 
 function isImageAttachment(att: ChatAttachment): boolean {
   if (att.kind === 'image') return true;
@@ -229,130 +230,146 @@ function ActionIconBtn({
       <button
         type="button"
         aria-label={label}
-        onClick={(e) => {
-          e.currentTarget.blur();
-          onClick();
-        }}
-        className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/[0.07] hover:text-zinc-200 cursor-pointer outline-none"
+        onClick={onClick}
+        className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/[0.07] hover:text-zinc-200 cursor-pointer active:scale-95"
       >
         {icon}
       </button>
-      <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-white/[0.1] bg-[#141418]/95 px-2 py-0.5 text-[10.5px] font-medium text-zinc-200 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover/tip:opacity-100">
+      <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-white/[0.1] bg-[#141418]/95 px-2 py-0.5 text-[11px] font-medium text-zinc-200 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover/tip:opacity-100">
         {label}
       </span>
     </div>
   );
 }
 
-function InlineDelegationCard({
-  delegation,
+const DelegationSummaryCard = memo(function DelegationSummaryCard({
+  delegations,
   nodes,
-  onInspect,
+  onOpen,
 }: {
-  delegation: DelegationRecord;
+  delegations: DelegationRecord[];
   nodes: NodeRecord[];
-  onInspect: () => void;
+  onOpen: (focusId: string) => void;
 }) {
-  const [expanded, setExpanded] = useState(delegation.status === 'running');
-  const fromNode = nodes.find((n) => n.id === delegation.fromNodeId);
-  const toNode = nodes.find((n) => n.id === delegation.toNodeId);
+  const sorted = useMemo(
+    () => delegations.slice().sort((a, b) => a.startedAt - b.startedAt),
+    [delegations],
+  );
+  const agentSorted = useMemo(() => sorted.filter((d) => !d.prompt.startsWith('[SSH] ')), [sorted]);
+  const sshSorted = useMemo(() => sorted.filter((d) => d.prompt.startsWith('[SSH] ')), [sorted]);
+  const runningList = sorted.filter((d) => d.status === 'running');
+  const errorCount = sorted.filter((d) => d.status === 'error').length;
+  const runningCount = runningList.length;
+  const totalCount = sorted.length;
+
+  // Prefer real delegated Agents for peer badges; fall back to SSH target nodes when only SSH ran
+  const peers = useMemo(() => {
+    const source = agentSorted.length > 0 ? agentSorted : sshSorted;
+    const seen = new Set<string>();
+    const out: { key: string; name: string; agent: AgentType }[] = [];
+    for (const d of source) {
+      const k = `${d.toNodeId}:${d.toAgent}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const n = nodes.find((x) => x.id === d.toNodeId);
+      out.push({ key: k, name: n?.name || d.toNodeId, agent: d.toAgent });
+    }
+    return out;
+  }, [agentSorted, sshSorted, nodes]);
+
+  const totalSpanMs = useMemo(() => {
+    if (sorted.length === 0) return null;
+    const minStart = sorted[0].startedAt;
+    let maxEnd = 0;
+    for (const d of sorted) {
+      const end = d.finishedAt ?? (d.durationMs != null ? d.startedAt + d.durationMs : 0);
+      if (end > maxEnd) maxEnd = end;
+    }
+    return maxEnd > minStart ? maxEnd - minStart : sorted.reduce((acc, d) => acc + (d.durationMs || 0), 0) || null;
+  }, [sorted]);
+
+  const focusId =
+    runningList.find((d) => !d.prompt.startsWith('[SSH] '))?.id ||
+    agentSorted[0]?.id ||
+    runningList[0]?.id ||
+    sorted[0]?.id ||
+    '';
+  const visiblePeers = peers.slice(0, 3);
+  const extraPeerCount = Math.max(0, peers.length - visiblePeers.length);
+
+  const summaryTitle =
+    runningCount > 0
+      ? agentSorted.length > 0
+        ? `跨设备协同中 · ${agentSorted.length} 轮对话${sshSorted.length > 0 ? ` · ${sshSorted.length} 条命令` : ''}`
+        : `跨机命令执行中 · ${runningCount}/${sshSorted.length}`
+      : agentSorted.length > 0
+        ? `跨设备协同 · ${agentSorted.length} 轮对话${sshSorted.length > 0 ? ` · ${sshSorted.length} 条命令` : ''}`
+        : `跨机 SSH 操作 · ${sshSorted.length} 条命令`;
 
   return (
-    <div className="my-2.5 overflow-hidden rounded-xl border border-white/[0.09] bg-white/[0.025] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
-      <div
-        className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-white/[0.03]"
-        onClick={() => setExpanded((v) => !v)}
-      >
-        <div className="flex min-w-0 items-center gap-2 text-xs">
-          {delegation.status === 'running' ? (
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
-          ) : delegation.status === 'done' ? (
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+    <button
+      type="button"
+      onClick={() => onOpen(focusId)}
+      className={`ovis-tonal-card group/del flex w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left transition-colors cursor-pointer active:scale-[0.995] ${
+        runningCount > 0 ? 'ring-1 ring-sky-400/35' : ''
+      }`}
+    >
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1.5">
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-sky-400/12 text-sky-400">
+          {runningCount > 0 ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : errorCount > 0 && errorCount === totalCount ? (
+            <XCircle className="h-3.5 w-3.5 text-red-400" />
           ) : (
-            <XCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
           )}
-          <span className="truncate font-medium text-zinc-300">
-            {fromNode?.name || delegation.fromNodeId}
-          </span>
-          <ArrowRight className="h-3 w-3 shrink-0 text-zinc-500" />
-          <span className="truncate font-semibold text-sky-300">
-            {toNode?.name || delegation.toNodeId} · {delegation.toAgent}
-          </span>
-          {delegation.durationMs != null && (
-            <span className="font-mono-code text-[11px] text-zinc-500 tabular-nums">
-              {(delegation.durationMs / 1000).toFixed(1)}s
-            </span>
+        </span>
+
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <span className="shrink-0 font-medium text-zinc-100">{summaryTitle}</span>
+          {errorCount > 0 && runningCount === 0 && (
+            <span className="shrink-0 text-[11px] text-red-400">· {errorCount} 失败</span>
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onInspect();
-            }}
-            className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] text-zinc-300 hover:bg-white/[0.09] cursor-pointer"
-          >
-            <GitBranch className="h-3 w-3" /> 协同脉络
-          </button>
-          {expanded ? <ChevronDown className="h-3.5 w-3.5 text-zinc-500" /> : <ChevronRight className="h-3.5 w-3.5 text-zinc-500" />}
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {visiblePeers.map((p) => (
+            <span
+              key={p.key}
+              className="ovis-pill-surface inline-flex max-w-[165px] items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] text-zinc-300"
+            >
+              <AgentIcon agent={p.agent} className="h-3 w-3 shrink-0" />
+              <span className="truncate">{p.name}</span>
+              <span className="font-mono-code shrink-0 text-zinc-500">· {p.agent}</span>
+            </span>
+          ))}
+          {extraPeerCount > 0 && (
+            <span className="font-mono-code text-[11px] text-zinc-500">+{extraPeerCount}</span>
+          )}
         </div>
       </div>
 
-      <AnimatePresence initial={false}>
-        {expanded && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            className="overflow-hidden border-t border-white/[0.06] bg-black/25 px-3.5 py-3 text-xs space-y-2.5"
-          >
-            <div>
-              <div className="mb-1 text-[10.5px] uppercase tracking-wider text-zinc-500">SSH 派发任务</div>
-              <div className="text-zinc-300 whitespace-pre-wrap">{delegation.prompt}</div>
-            </div>
-
-            {delegation.steps.length > 0 && (
-              <div className="space-y-1">
-                <div className="text-[10.5px] uppercase tracking-wider text-zinc-500">远端执行轨迹</div>
-                {delegation.steps.slice(-5).map((st) => (
-                  <div key={st.id} className="flex items-center gap-2 font-mono-code text-[11px] text-zinc-400">
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        st.status === 'running' ? 'bg-sky-400 animate-pulse' : st.status === 'error' ? 'bg-red-400' : 'bg-emerald-400'
-                      }`}
-                    />
-                    <span className="truncate">{st.title}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {delegation.resultText && (
-              <div>
-                <div className="mb-1 text-[10.5px] uppercase tracking-wider text-zinc-500">远端返回结果</div>
-                <div className="max-h-44 overflow-y-auto rounded-lg border border-white/[0.06] bg-black/35 p-2.5 text-zinc-200 whitespace-pre-wrap">
-                  {delegation.resultText.slice(0, 1200)}
-                </div>
-              </div>
-            )}
-
-            {delegation.error && <div className="text-red-300">{delegation.error}</div>}
-          </motion.div>
+      <div className="flex shrink-0 items-center gap-2 text-xs text-zinc-400 transition-colors group-hover/del:text-zinc-100">
+        {totalSpanMs != null && runningCount === 0 && (
+          <span className="font-mono-code hidden sm:inline text-[11px] text-zinc-500 tabular-nums">
+            {(totalSpanMs / 1000).toFixed(1)}s
+          </span>
         )}
-      </AnimatePresence>
-    </div>
+        <span className="shrink-0 whitespace-nowrap font-medium text-[11.5px] text-sky-400">
+          协同脉络
+        </span>
+        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-hover/del:translate-x-0.5 group-hover/del:text-sky-400" />
+      </div>
+    </button>
   );
-}
+});
 
-function AssistantMessageBlock({
+const AssistantMessageBlock = memo(function AssistantMessageBlock({
   msg,
   nodes,
-  delegations,
-  approvals,
-  onInspectDelegation,
+  relatedDelegations,
+  relatedApprovals,
+  onOpenDelegation,
   onCopy,
   onRegenerate,
   onBranch,
@@ -364,25 +381,23 @@ function AssistantMessageBlock({
 }: {
   msg: ChatMessageRecord;
   nodes: NodeRecord[];
-  delegations: DelegationRecord[];
-  approvals: ApprovalRecord[];
-  onInspectDelegation: (id: string) => void;
-  onCopy: () => void;
-  onRegenerate: () => void;
-  onBranch: () => void;
-  onRollback: () => void;
+  relatedDelegations: DelegationRecord[];
+  relatedApprovals: ApprovalRecord[];
+  onOpenDelegation: (id: string) => void;
+  onCopy: (content: string) => void;
+  onRegenerate: (msgId: string) => void;
+  onBranch: (msgId: string) => void;
+  onRollback: (msgId: string) => void;
   onAbort?: () => void;
-  onRetryStalled?: () => void;
+  onRetryStalled?: (msg: ChatMessageRecord) => void;
   onOpenArtifact: (artifact: PreviewArtifact) => void;
   onPreviewImage?: (att: ChatAttachment) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const node = nodes.find((n) => n.id === msg.nodeId);
-  const relatedDelegations = delegations.filter((d) => d.parentMessageId === msg.id);
-  const relatedApprovals = approvals.filter((a) => a.messageId === msg.id);
 
   const handleCopy = () => {
-    onCopy();
+    onCopy(msg.content);
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
   };
@@ -399,7 +414,7 @@ function AssistantMessageBlock({
           <Sparkles className="h-3.5 w-3.5 text-zinc-200" />
         </div>
         <span className="font-medium text-zinc-200">{node?.name || msg.nodeId}</span>
-        <span className="font-mono-code rounded border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[10.5px] text-zinc-400">
+        <span className="font-mono-code rounded border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[11px] text-zinc-400">
           {msg.agent}
           {msg.model ? ` · ${msg.model}` : ''}
         </span>
@@ -421,19 +436,16 @@ function AssistantMessageBlock({
         totalDurationMs={msg.durationMs}
         contentLength={msg.content.length}
         onAbort={onAbort}
-        onRetryStalled={onRetryStalled}
+        onRetryStalled={onRetryStalled ? () => onRetryStalled(msg) : undefined}
       />
 
       {relatedDelegations.length > 0 && (
         <div className="ml-8">
-          {relatedDelegations.map((d) => (
-            <InlineDelegationCard
-              key={d.id}
-              delegation={d}
-              nodes={nodes}
-              onInspect={() => onInspectDelegation(d.id)}
-            />
-          ))}
+          <DelegationSummaryCard
+            delegations={relatedDelegations}
+            nodes={nodes}
+            onOpen={onOpenDelegation}
+          />
         </div>
       )}
 
@@ -455,8 +467,8 @@ function AssistantMessageBlock({
             onPreviewImage={onPreviewImage}
           />
         ) : msg.status === 'streaming' ? (
-          <div className="flex items-center gap-2 py-1 text-xs text-zinc-500">
-            <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 animate-pulse" />
+          <div className="flex items-center gap-2.5 py-1 text-xs text-zinc-400">
+            <span className="ovis-think-dots" aria-hidden="true"><i /><i /><i /></span>
             <span>正在等待远端 Agent 返回内容...</span>
           </div>
         ) : null}
@@ -481,17 +493,17 @@ function AssistantMessageBlock({
               <ActionIconBtn
                 icon={<RefreshCw className="h-3 w-3" />}
                 label="重新生成"
-                onClick={onRegenerate}
+                onClick={() => onRegenerate(msg.id)}
               />
               <ActionIconBtn
                 icon={<GitFork className="h-3 w-3" />}
                 label="新建分支"
-                onClick={onBranch}
+                onClick={() => onBranch(msg.id)}
               />
               <ActionIconBtn
                 icon={<RotateCcw className="h-3 w-3" />}
                 label="回滚到此"
-                onClick={onRollback}
+                onClick={() => onRollback(msg.id)}
               />
             </div>
           )}
@@ -505,7 +517,7 @@ function AssistantMessageBlock({
                   }`
                 : undefined
             }
-            className="font-mono-code text-[10.5px] text-zinc-500 tabular-nums"
+            className="font-mono-code text-[11px] text-zinc-500 tabular-nums"
           >
             {formatMsgTime(msg.createdAt)}
           </span>
@@ -513,11 +525,12 @@ function AssistantMessageBlock({
       </div>
     </motion.div>
   );
-}
+});
 
-function UserMessageBlock({
+const UserMessageBlock = memo(function UserMessageBlock({
   msg,
   isStreaming,
+  highlighted,
   onCopy,
   onEditRerun,
   onBranch,
@@ -526,10 +539,11 @@ function UserMessageBlock({
 }: {
   msg: ChatMessageRecord;
   isStreaming: boolean;
-  onCopy: () => void;
-  onEditRerun: (nextText: string) => Promise<void>;
-  onBranch: () => void;
-  onRollback: () => void;
+  highlighted?: boolean;
+  onCopy: (content: string) => void;
+  onEditRerun: (msgId: string, nextText: string) => Promise<void>;
+  onBranch: (msgId: string) => void;
+  onRollback: (msgId: string) => void;
   onPreviewImage?: (att: ChatAttachment) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -538,7 +552,7 @@ function UserMessageBlock({
   const [submitting, setSubmitting] = useState(false);
 
   const handleCopy = () => {
-    onCopy();
+    onCopy(msg.content);
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
   };
@@ -547,7 +561,7 @@ function UserMessageBlock({
     if (!draft.trim()) return;
     setSubmitting(true);
     try {
-      await onEditRerun(draft.trim());
+      await onEditRerun(msg.id, draft.trim());
       setEditing(false);
     } catch {
       // Keep editor open so user never loses edited text
@@ -592,7 +606,7 @@ function UserMessageBlock({
 
   return (
     <div className="group flex flex-col items-end gap-1">
-      <div className="max-w-[88%] rounded-2xl border border-white/[0.09] bg-white/[0.055] px-4 py-3 text-[14px] leading-relaxed text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
+      <div className={`ovis-user-bubble max-w-[88%] rounded-2xl px-4 py-3 text-[14px] leading-relaxed text-zinc-100 ${highlighted ? 'ovis-turn-flash' : ''}`}>
         {msg.attachments && msg.attachments.length > 0 && (
           <div className="mb-2.5 flex flex-wrap gap-2">
             {msg.attachments.map((att) =>
@@ -620,7 +634,7 @@ function UserMessageBlock({
                   <FileText className="h-4 w-4 shrink-0 text-sky-400" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-medium">{att.name}</span>
-                    <span className="font-mono-code block text-[10px] text-zinc-500">
+                    <span className="font-mono-code block text-[11px] text-zinc-500">
                       {formatFileSize(att.size)}
                     </span>
                   </span>
@@ -639,10 +653,10 @@ function UserMessageBlock({
 
         {/* User Action Toolbar + Timestamp */}
       <div className="flex items-center gap-2">
-        <span className="font-mono-code text-[10.5px] text-zinc-500 tabular-nums">
+        <span className="font-mono-code text-[11px] text-zinc-500 tabular-nums">
           {formatMsgTime(msg.createdAt)}
         </span>
-        <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+        <div className="ovis-hover-actions flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
           <ActionIconBtn
             icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
             label={copied ? '已复制' : '复制'}
@@ -661,12 +675,12 @@ function UserMessageBlock({
               <ActionIconBtn
                 icon={<GitFork className="h-3 w-3" />}
                 label="分支"
-                onClick={onBranch}
+                onClick={() => onBranch(msg.id)}
               />
               <ActionIconBtn
                 icon={<RotateCcw className="h-3 w-3" />}
                 label="回滚到此"
-                onClick={onRollback}
+                onClick={() => onRollback(msg.id)}
               />
             </>
           )}
@@ -674,16 +688,19 @@ function UserMessageBlock({
       </div>
     </div>
   );
-}
+});
 
 export function ChatPage({
   onOpenConnect,
   onOpenHistory,
+  onOpenMobileMenu,
 }: {
   onOpenConnect: () => void;
   onOpenHistory?: (nodeId?: string, agent?: AgentType) => void;
+  onOpenMobileMenu?: () => void;
 }) {
   const {
+    bootstrapped,
     nodes,
     workspaces,
     conversations,
@@ -754,6 +771,8 @@ export function ChatPage({
     [draftKey, setChatDraft],
   );
 
+  const hasLoadedChatMessages = !activeChatId || Object.prototype.hasOwnProperty.call(messagesByChat, activeChatId);
+  const isLoadingInitialView = !bootstrapped || (Boolean(activeChatId) && !hasLoadedChatMessages);
   const messages = activeChatId ? messagesByChat[activeChatId] || [] : [];
   const chatQueue = activeChatId ? queuedByChat[activeChatId] || [] : [];
   const queuePaused = activeChatId ? Boolean(queuePausedByChat[activeChatId]) : false;
@@ -782,6 +801,9 @@ export function ChatPage({
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const dragDepthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const slashToggleBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -827,13 +849,88 @@ export function ChatPage({
     setSlashIndex(0);
   }, [slashQuery, selectedNodeId, selectedAgent]);
 
-  const chatApprovals = activeChatId ? approvals.filter((a) => a.conversationId === activeChatId) : [];
+  const chatApprovals = useMemo(
+    () => (activeChatId ? approvals.filter((a) => a.conversationId === activeChatId) : EMPTY_APPROVALS),
+    [activeChatId, approvals],
+  );
+
+  const delegationsByMsgId = useMemo(() => {
+    const map = new Map<string, DelegationRecord[]>();
+    for (const d of delegations) {
+      if (!d.parentMessageId) continue;
+      const arr = map.get(d.parentMessageId);
+      if (arr) arr.push(d);
+      else map.set(d.parentMessageId, [d]);
+    }
+    return map;
+  }, [delegations]);
+
+  const approvalsByMsgId = useMemo(() => {
+    const map = new Map<string, ApprovalRecord[]>();
+    for (const a of chatApprovals) {
+      if (!a.messageId) continue;
+      const arr = map.get(a.messageId);
+      if (arr) arr.push(a);
+      else map.set(a.messageId, [a]);
+    }
+    return map;
+  }, [chatApprovals]);
+
+  const prevTurnsRef = useRef<{ sig: string; items: ChatTurnItem[] }>({ sig: '', items: [] });
+  const turnItems = useMemo<ChatTurnItem[]>(() => {
+    let sig = '';
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (m.role === 'user') {
+        sig += `${m.id}:${m.content.length}:${m.attachments?.length || 0}|`;
+      }
+    }
+    if (sig === prevTurnsRef.current.sig) return prevTurnsRef.current.items;
+    const items: ChatTurnItem[] = [];
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (m.role !== 'user') continue;
+      const cleaned = m.content.replace(/\s+/g, ' ').trim();
+      let label = cleaned.slice(0, 72);
+      if (!label && m.attachments && m.attachments.length > 0) {
+        const first = m.attachments[0];
+        label = isImageAttachment(first) ? '[图片]' : `[附件] ${first.name}`;
+      }
+      items.push({ id: m.id, label: label || '未命名提问', createdAt: m.createdAt });
+    }
+    prevTurnsRef.current = { sig, items };
+    return items;
+  }, [messages]);
+
+  const handleJumpToTurn = useCallback((id: string, isLast: boolean) => {
+    const container = scrollContainerRef.current;
+    const el = messageRefs.current.get(id);
+    if (!container || !el) return;
+    stickToBottomRef.current = isLast;
+    const cRect = container.getBoundingClientRect();
+    const eRect = el.getBoundingClientRect();
+    const targetTop = Math.max(0, container.scrollTop + (eRect.top - cRect.top) - 24);
+    container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    setHighlightedMsgId(id);
+    if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMsgId((cur) => (cur === id ? null : cur));
+    }, 1150);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    },
+    [],
+  );
 
   // Reset transient overlays & resize textarea whenever switching conversations
   useLayoutEffect(() => {
     stickToBottomRef.current = true;
     lastSnappedChatRef.current = null;
     setShowScrollDown(false);
+    setHighlightedMsgId(null);
     setMentionQuery(null);
     setSlashQuery(null);
     setEditingPasteId(null);
@@ -853,18 +950,30 @@ export function ChatPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeChatId]);
 
+  // Initial snap on conversation switch stays synchronous in useLayoutEffect for 0px jump
   useLayoutEffect(() => {
-    if (!stickToBottomRef.current || messages.length === 0) return;
+    if (!stickToBottomRef.current || messages.length === 0 || !activeChatId) return;
+    if (lastSnappedChatRef.current === activeChatId) return;
     const el = scrollContainerRef.current;
     if (!el) return;
-    const isInitialForChat = activeChatId && lastSnappedChatRef.current !== activeChatId;
-    if (isInitialForChat) {
-      lastSnappedChatRef.current = activeChatId;
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
+    lastSnappedChatRef.current = activeChatId;
     el.scrollTop = el.scrollHeight;
-  }, [activeChatId, messages.length, messages[messages.length - 1]?.content?.length, chatApprovals.length, isStreaming]);
+  }, [activeChatId, messages.length]);
+
+  // Streaming auto-scroll coalesced via rAF to prevent forced layout thrashing during rapid tool bursts
+  const lastMsg = messages[messages.length - 1];
+  const lastMsgContentLen = lastMsg?.content?.length || 0;
+  const lastMsgStepsLen = lastMsg?.steps?.length || 0;
+  useEffect(() => {
+    if (!stickToBottomRef.current || messages.length === 0) return;
+    const raf = requestAnimationFrame(() => {
+      const el = scrollContainerRef.current;
+      if (el && stickToBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activeChatId, messages.length, lastMsgContentLen, lastMsgStepsLen, chatApprovals.length, isStreaming]);
 
   const handleSelectAgent = async (nodeId: string, agent: AgentType) => {
     const switchingNode = nodeId !== selectedNodeId;
@@ -1579,6 +1688,86 @@ export function ChatPage({
     };
   }, [messages, streamingMsg, selectedAgent, selectedModel]);
 
+  const handleCopyUserMsg = useCallback(
+    (text: string) => {
+      void copyToClipboard(text).then((ok) =>
+        showToast(ok ? '已复制该条消息' : '复制失败，请手动选中复制'),
+      );
+    },
+    [showToast],
+  );
+
+  const handleCopyAssistantMsg = useCallback(
+    (text: string) => {
+      void copyToClipboard(text).then((ok) =>
+        showToast(ok ? '已复制完整 Markdown 输出' : '复制失败，请手动选中复制'),
+      );
+    },
+    [showToast],
+  );
+
+  const handleEditRerunStable = useCallback(
+    (msgId: string, nextText: string) => handleEditRerun(msgId, nextText),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeConv?.id],
+  );
+
+  const handleBranchStable = useCallback(
+    (msgId: string) => {
+      void handleBranch(msgId);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeConv?.id],
+  );
+
+  const handleRollbackConfirm = useCallback((msgId: string) => {
+    setConfirmAction({ kind: 'rollback', messageId: msgId });
+  }, []);
+
+  const handleRegenerateConfirm = useCallback((msgId: string) => {
+    setConfirmAction({ kind: 'regenerate', messageId: msgId });
+  }, []);
+
+  const handleAbortStable = useCallback(() => {
+    void handleAbort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeConv?.id, chatQueue.length]);
+
+  const handleRetryStalledStable = useCallback(
+    (msg: ChatMessageRecord) => {
+      const hasTools = msg.steps.some((st) => st.kind === 'tool' || st.kind === 'delegation');
+      void (async () => {
+        await handleAbort();
+        if (hasTools && activeConv) {
+          await api.sendMessage(activeConv.id, {
+            content: '上一轮响应超时中断，请确认刚才执行的结果并直接给出最终回复。',
+            nodeId: selectedNodeId,
+            agent: selectedAgent,
+            model: selectedModel,
+            cwd: selectedCwd,
+          });
+        } else {
+          await handleRegenerate(msg.id);
+        }
+      })();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeConv?.id, selectedNodeId, selectedAgent, selectedModel, selectedCwd],
+  );
+
+  const handleOpenDelegationStable = useCallback(
+    (id: string) => openDelegationDrawer(id),
+    [openDelegationDrawer],
+  );
+
+  const handleOpenArtifactStable = useCallback((art: PreviewArtifact) => {
+    setPreviewArtifact(art);
+  }, []);
+
+  const handlePreviewImageStable = useCallback((att: ChatAttachment) => {
+    setLightboxImage(att);
+  }, []);
+
   const editingPasteBlock = editingPasteId ? pastedBlocks.find((b) => b.id === editingPasteId) || null : null;
   const hasOutgoingContent = Boolean(input.trim() || pendingAttachments.length > 0 || pastedBlocks.length > 0);
 
@@ -1625,8 +1814,18 @@ export function ChatPage({
       </AnimatePresence>
 
       {/* Top Control Strip */}
-      <div className="ovis-header relative z-20 flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-6 py-2">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="ovis-header relative z-20 flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-3 py-2 sm:px-6">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
+          {onOpenMobileMenu && (
+            <button
+              type="button"
+              aria-label="打开导航菜单"
+              onClick={onOpenMobileMenu}
+              className="ovis-pill-surface flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-300 md:hidden cursor-pointer"
+            >
+              <PanelLeftOpen className="h-4 w-4" />
+            </button>
+          )}
           <AgentPickerPopover
             nodes={nodes}
             selectedNodeId={selectedNodeId}
@@ -1657,22 +1856,19 @@ export function ChatPage({
           />
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              void handleTogglePermissionMode();
-            }}
+            onClick={() => void handleTogglePermissionMode()}
             title={
               selectedPermissionMode === 'ask'
                 ? '当前为审批确认模式：点击切换回自动执行'
                 : '当前为自动执行模式：点击开启网页端权限审批'
             }
-            className={`inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 text-xs transition-colors cursor-pointer outline-none ${
+            className={`inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs transition-colors cursor-pointer active:scale-[0.97] ${
               selectedPermissionMode === 'ask'
-                ? 'border-amber-400/40 bg-amber-400/12 text-amber-300'
-                : 'border-white/[0.08] bg-white/[0.025] text-zinc-400 hover:border-white/[0.16] hover:bg-white/[0.05] hover:text-zinc-100'
+                ? 'bg-amber-400/15 text-amber-300'
+                : 'ovis-pill-surface text-zinc-400 hover:text-zinc-100'
             }`}
           >
             {selectedPermissionMode === 'ask' ? (
@@ -1680,9 +1876,9 @@ export function ChatPage({
             ) : (
               <Shield className="h-3.5 w-3.5" />
             )}
-            <span>{selectedPermissionMode === 'ask' ? '需要审批' : '自动执行'}</span>
+            <span className="hidden sm:inline">{selectedPermissionMode === 'ask' ? '需要审批' : '自动执行'}</span>
             {pendingChatApprovals.length > 0 && (
-              <span className="font-mono-code rounded-full bg-amber-400/20 px-1.5 text-[10.5px] font-semibold text-amber-300 animate-pulse">
+              <span className="font-mono-code rounded-full bg-amber-400/20 px-1.5 text-[11px] font-semibold text-amber-300 tabular-nums animate-pulse">
                 {pendingChatApprovals.length}
               </span>
             )}
@@ -1691,29 +1887,25 @@ export function ChatPage({
           {onOpenHistory && nodes.length > 0 && (
             <button
               type="button"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onOpenHistory(selectedNodeId, selectedAgent);
-              }}
+              aria-label="历史对话"
+              onClick={() => onOpenHistory(selectedNodeId, selectedAgent)}
               title="历史对话"
-              className="inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 text-xs text-zinc-300 transition-colors hover:border-white/[0.16] hover:bg-white/[0.05] hover:text-zinc-100 cursor-pointer outline-none"
+              className="ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs text-zinc-300 hover:text-zinc-100 cursor-pointer"
             >
               <History className="h-3.5 w-3.5 text-zinc-400" />
-              <span>历史对话</span>
+              <span className="hidden sm:inline">历史对话</span>
             </button>
           )}
 
           {hasChatDelegation && (
             <button
               type="button"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                setMeshDrawerOpen(!meshDrawerOpen);
-              }}
-              className={`inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-2 rounded-xl border px-3 text-xs transition-colors cursor-pointer outline-none ${
+              aria-label="协同脉络"
+              onClick={() => setMeshDrawerOpen(!meshDrawerOpen)}
+              className={`inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-3 text-xs transition-colors cursor-pointer active:scale-[0.97] ${
                 meshDrawerOpen
-                  ? 'border-sky-400/35 bg-sky-400/12 text-sky-200'
-                  : 'border-white/[0.08] bg-white/[0.025] text-zinc-300 hover:border-white/[0.16] hover:bg-white/[0.05]'
+                  ? 'bg-sky-400/15 text-sky-200'
+                  : 'ovis-pill-surface text-zinc-300 hover:text-zinc-100'
               }`}
             >
               <Network className={`h-3.5 w-3.5 ${runningChatDelegations > 0 ? 'text-sky-400' : 'text-zinc-400'}`} />
@@ -1726,17 +1918,20 @@ export function ChatPage({
               ) : (
                 <span className="font-mono-code text-[11px] text-zinc-500">{chatDelegations.length}</span>
               )}
-              {meshDrawerOpen ? (
-                <PanelRightClose className="h-3.5 w-3.5 text-zinc-400" />
-              ) : (
-                <PanelRightOpen className="h-3.5 w-3.5 text-zinc-400" />
-              )}
             </button>
           )}
         </div>
       </div>
 
-      {/* Centered Editorial Chat Stream */}
+      {/* Centered Editorial Chat Stream + Right-Edge Turn Navigator */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <ChatTurnNavigator
+          key={activeChatId || 'empty'}
+          turns={turnItems}
+          scrollContainerRef={scrollContainerRef}
+          messageRefs={messageRefs}
+          onJump={handleJumpToTurn}
+        />
       <div
         ref={scrollContainerRef}
         onScroll={(e) => {
@@ -1748,10 +1943,15 @@ export function ChatPage({
             return prev === next ? prev : next;
           });
         }}
-        className="flex-1 overflow-y-auto px-6 pt-8 pb-10"
+        className="flex-1 overflow-y-auto px-3.5 pt-6 pb-8 sm:px-6 sm:pt-8 sm:pb-10"
       >
         <div className="mx-auto max-w-[780px]">
-          {messages.length === 0 ? (
+          {isLoadingInitialView ? (
+            <div className="flex items-center justify-center py-24 text-xs text-zinc-500">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin text-zinc-400" />
+              <span>加载对话...</span>
+            </div>
+          ) : messages.length === 0 ? (
             <motion.div
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
@@ -1822,56 +2022,40 @@ export function ChatPage({
             <div className="space-y-8 pb-6">
               {messages.map((msg) =>
                 msg.role === 'user' ? (
-                  <UserMessageBlock
+                  <div
                     key={msg.id}
-                    msg={msg}
-                    isStreaming={isStreaming}
-                    onCopy={() => {
-                      void copyToClipboard(msg.content).then((ok) =>
-                        showToast(ok ? '已复制该条消息' : '复制失败，请手动选中复制'),
-                      );
+                    ref={(node) => {
+                      if (node) messageRefs.current.set(msg.id, node);
+                      else messageRefs.current.delete(msg.id);
                     }}
-                    onEditRerun={(nextText) => handleEditRerun(msg.id, nextText)}
-                    onBranch={() => void handleBranch(msg.id)}
-                    onRollback={() => setConfirmAction({ kind: 'rollback', messageId: msg.id })}
-                    onPreviewImage={(att) => setLightboxImage(att)}
-                  />
+                  >
+                    <UserMessageBlock
+                      msg={msg}
+                      isStreaming={isStreaming}
+                      highlighted={highlightedMsgId === msg.id}
+                      onCopy={handleCopyUserMsg}
+                      onEditRerun={handleEditRerunStable}
+                      onBranch={handleBranchStable}
+                      onRollback={handleRollbackConfirm}
+                      onPreviewImage={handlePreviewImageStable}
+                    />
+                  </div>
                 ) : (
                   <AssistantMessageBlock
                     key={msg.id}
                     msg={msg}
                     nodes={nodes}
-                    delegations={delegations}
-                    approvals={chatApprovals}
-                    onInspectDelegation={(id) => openDelegationDrawer(id)}
-                    onCopy={() => {
-                      void copyToClipboard(msg.content).then((ok) =>
-                        showToast(ok ? '已复制完整 Markdown 输出' : '复制失败，请手动选中复制'),
-                      );
-                    }}
-                    onRegenerate={() => setConfirmAction({ kind: 'regenerate', messageId: msg.id })}
-                    onBranch={() => void handleBranch(msg.id)}
-                    onRollback={() => setConfirmAction({ kind: 'rollback', messageId: msg.id })}
-                    onAbort={() => void handleAbort()}
-                    onRetryStalled={() => {
-                      const hasTools = msg.steps.some((st) => st.kind === 'tool' || st.kind === 'delegation');
-                      void (async () => {
-                        await handleAbort();
-                        if (hasTools && activeConv) {
-                          await api.sendMessage(activeConv.id, {
-                            content: '上一轮响应超时中断，请确认刚才执行的结果并直接给出最终回复。',
-                            nodeId: selectedNodeId,
-                            agent: selectedAgent,
-                            model: selectedModel,
-                            cwd: selectedCwd,
-                          });
-                        } else {
-                          await handleRegenerate(msg.id);
-                        }
-                      })();
-                    }}
-                    onOpenArtifact={(art) => setPreviewArtifact(art)}
-                    onPreviewImage={(att) => setLightboxImage(att)}
+                    relatedDelegations={delegationsByMsgId.get(msg.id) || EMPTY_DELEGATIONS}
+                    relatedApprovals={approvalsByMsgId.get(msg.id) || EMPTY_APPROVALS}
+                    onOpenDelegation={handleOpenDelegationStable}
+                    onCopy={handleCopyAssistantMsg}
+                    onRegenerate={handleRegenerateConfirm}
+                    onBranch={handleBranchStable}
+                    onRollback={handleRollbackConfirm}
+                    onAbort={handleAbortStable}
+                    onRetryStalled={handleRetryStalledStable}
+                    onOpenArtifact={handleOpenArtifactStable}
+                    onPreviewImage={handlePreviewImageStable}
                   />
                 ),
               )}
@@ -1881,8 +2065,10 @@ export function ChatPage({
         </div>
       </div>
 
+      </div>
+
       {/* Bottom Floating Glass Composer */}
-      <div className="relative shrink-0 px-6 pb-3.5 pt-2">
+      <div className="relative shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-3.5">
         <div className="ovis-scroll-fade pointer-events-none absolute -top-14 left-0 right-0 h-14" aria-hidden="true" />
         <AnimatePresence>
           {showScrollDown && messages.length > 0 && (
@@ -1897,6 +2083,7 @@ export function ChatPage({
                 setShowScrollDown(false);
                 scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
               }}
+              aria-label="回到底部"
               title="回到底部"
               className="ovis-surface-card absolute -top-12 left-1/2 z-30 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full text-zinc-300 transition-colors hover:text-zinc-100 cursor-pointer"
             >
@@ -1978,7 +2165,7 @@ export function ChatPage({
                         title="点击撤回至输入框编辑"
                         className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
                       >
-                        <span className="font-mono-code shrink-0 text-[10.5px] text-zinc-500">#{idx + 1}</span>
+                        <span className="font-mono-code shrink-0 text-[11px] text-zinc-500">#{idx + 1}</span>
                         <span className="truncate">
                           {item.content ||
                             (pasteCount > 0
@@ -1988,10 +2175,10 @@ export function ChatPage({
                                 : '')}
                         </span>
                         {pasteCount > 0 && item.content && (
-                          <span className="shrink-0 text-[10.5px] text-sky-400">+{pasteCount}文本</span>
+                          <span className="shrink-0 text-[11px] text-sky-400">+{pasteCount}文本</span>
                         )}
                         {attCount > 0 && (item.content || pasteCount > 0) && (
-                          <span className="shrink-0 text-[10.5px] text-zinc-500">+{attCount}附件</span>
+                          <span className="shrink-0 text-[11px] text-zinc-500">+{attCount}附件</span>
                         )}
                       </button>
                       <button
@@ -2029,7 +2216,7 @@ export function ChatPage({
                         <span className="block truncate font-medium leading-tight">
                           已粘贴文本 #{idx + 1}
                         </span>
-                        <span className="font-mono-code block text-[10px] text-sky-300/80 leading-tight">
+                        <span className="font-mono-code block text-[11px] text-sky-300/80 leading-tight">
                           {block.lines} 行 · {formatCharCount(block.chars)} 字符
                         </span>
                       </span>
@@ -2080,7 +2267,7 @@ export function ChatPage({
                       <FileText className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                       <div className="min-w-0 flex-1">
                         <div className="truncate font-medium leading-tight">{att.name}</div>
-                        <div className="font-mono-code text-[10px] text-zinc-500 leading-tight">
+                        <div className="font-mono-code text-[11px] text-zinc-500 leading-tight">
                           {formatFileSize(att.size)}
                         </div>
                       </div>
@@ -2175,7 +2362,7 @@ export function ChatPage({
               }}
               onKeyDown={handleKeyDown}
               placeholder={isStreaming ? '继续输入，发送后自动排队...' : '输入消息，/ 命令，@ 协同派发，支持拖拽文件...'}
-              className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
+              className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[16px] md:text-[14px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
 
             <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
@@ -2184,14 +2371,14 @@ export function ChatPage({
                   ref={slashToggleBtnRef}
                   type="button"
                   onClick={triggerSlashButton}
-                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-sky-400/35 hover:bg-sky-400/10 hover:text-sky-200 cursor-pointer"
+                  className="ovis-pill-surface inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] text-zinc-300 hover:text-sky-200 cursor-pointer"
                 >
                   <Slash className="h-3 w-3" /> 命令
                 </button>
                 <button
                   type="button"
                   onClick={triggerAtButton}
-                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-sky-400/35 hover:bg-sky-400/10 hover:text-sky-200 cursor-pointer"
+                  className="ovis-pill-surface inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] text-zinc-300 hover:text-sky-200 cursor-pointer"
                 >
                   <AtSign className="h-3.5 w-3.5" /> 协同派发
                 </button>
@@ -2200,7 +2387,7 @@ export function ChatPage({
                   disabled={uploadingFiles}
                   onClick={() => fileInputRef.current?.click()}
                   title="上传文件或图片（支持拖拽，单个最大 50 MB）"
-                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11.5px] text-zinc-300 transition-colors hover:border-sky-400/35 hover:bg-sky-400/10 hover:text-sky-200 disabled:opacity-40 cursor-pointer"
+                  className="ovis-pill-surface inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] text-zinc-300 hover:text-sky-200 disabled:opacity-40 cursor-pointer"
                 >
                   <Paperclip className="h-3.5 w-3.5" /> 附件
                 </button>
@@ -2225,6 +2412,7 @@ export function ChatPage({
                 ) : (
                   <button
                     type="button"
+                    aria-label="发送消息"
                     disabled={!hasOutgoingContent || uploadingFiles}
                     onClick={() => void handleSend()}
                     className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
@@ -2290,7 +2478,7 @@ export function ChatPage({
                   {contextStats.estimated ? '~' : ''}
                   {formatCompactTokens(contextStats.used)} / {formatCompactTokens(contextStats.limit)}
                 </span>
-                <span className="text-[10.5px] text-zinc-500">{contextStats.pct}%</span>
+                <span className="text-[11px] text-zinc-500">{contextStats.pct}%</span>
               </button>
             )}
           </div>
@@ -2427,7 +2615,7 @@ export function ChatPage({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15 }}
             onClick={() => setLightboxImage(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-md"
+            className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-6"
           >
             <div
               onClick={(e) => e.stopPropagation()}

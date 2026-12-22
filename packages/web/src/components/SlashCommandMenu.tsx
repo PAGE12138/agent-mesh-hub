@@ -73,18 +73,19 @@ export function SlashCommandMenu({
   return (
     <motion.div
       ref={containerRef}
-      initial={{ opacity: 0, y: 6, scale: 0.99 }}
+      initial={{ opacity: 0, y: 4, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 4, scale: 0.99 }}
-      transition={{ duration: 0.14 }}
-      className="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-2xl border border-white/[0.12] bg-[#111114]/96 shadow-[0_24px_72px_rgba(0,0,0,0.72)] backdrop-blur-2xl"
+      exit={{ opacity: 0, y: 3, scale: 0.98 }}
+      transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
+      style={{ transformOrigin: 'bottom left' }}
+      className="ovis-pop-panel absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-2xl"
     >
       {/* Compact Header */}
       <div className="flex items-center justify-between border-b border-white/[0.06] px-3.5 py-2">
         <div className="flex items-center gap-2 text-[11.5px] font-medium text-zinc-300">
           <Slash className="h-3.5 w-3.5 text-sky-400" />
           <span>斜杠命令</span>
-          <span className="font-mono-code rounded border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-zinc-400">
+          <span className="font-mono-code rounded border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 text-[11px] text-zinc-400">
             {agent}
           </span>
         </div>
@@ -138,7 +139,7 @@ export function SlashCommandMenu({
                   <span className="min-w-0 truncate text-xs text-zinc-400">{cmd.label}</span>
                 </div>
                 <span
-                  className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${meta.cls}`}
+                  className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${meta.cls}`}
                 >
                   {meta.label}
                 </span>

@@ -568,6 +568,13 @@ export class HubStore {
     return rows.map(rowToDelegation);
   }
 
+  listDelegationsByConversation(conversationId: string): DelegationRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM delegations WHERE conversation_id = ? ORDER BY started_at ASC')
+      .all(conversationId) as Record<string, unknown>[];
+    return rows.map(rowToDelegation);
+  }
+
   getDelegation(id: string): DelegationRecord | null {
     const row = this.db.prepare('SELECT * FROM delegations WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? rowToDelegation(row) : null;
@@ -704,6 +711,9 @@ export class HubStore {
       this.db
         .prepare('UPDATE conversations SET remote_session_id = NULL, updated_at = ? WHERE id = ?')
         .run(Date.now(), conversationId);
+      this.db
+        .prepare('DELETE FROM delegation_sessions WHERE conversation_id = ?')
+        .run(conversationId);
       return this.listMessages(conversationId);
     });
   }
@@ -875,11 +885,74 @@ export class HubStore {
     this.db.prepare('DELETE FROM model_cache WHERE cache_key LIKE ?').run(`${nodeId}:%`);
   }
 
+  deleteModelCache(nodeId: string, agent: AgentType) {
+    this.db.prepare('DELETE FROM model_cache WHERE cache_key = ?').run(`${nodeId}:${agent}`);
+  }
+
   countAttachmentRefs(url: string): number {
     const row = this.db
       .prepare('SELECT COUNT(*) as cnt FROM chat_messages WHERE attachments_json LIKE ?')
       .get(`%${url}%`) as { cnt?: number } | undefined;
     return Number(row?.cnt || 0);
+  }
+
+  // ---------- Persistent Peer Delegation Sessions (per conversation + node + agent) ----------
+  getDelegationSession(
+    conversationId: string,
+    nodeId: string,
+    agent: AgentType,
+  ): { remoteSessionId: string; model: string; cwd: string; updatedAt: number } | null {
+    const row = this.db
+      .prepare(
+        `SELECT remote_session_id, model, cwd, updated_at
+         FROM delegation_sessions
+         WHERE conversation_id = ? AND node_id = ? AND agent = ?`,
+      )
+      .get(conversationId, nodeId, agent) as
+      | { remote_session_id?: string; model?: string; cwd?: string; updated_at?: number }
+      | undefined;
+    if (!row?.remote_session_id) return null;
+    return {
+      remoteSessionId: String(row.remote_session_id),
+      model: String(row.model || ''),
+      cwd: String(row.cwd || '~'),
+      updatedAt: Number(row.updated_at || 0),
+    };
+  }
+
+  setDelegationSession(
+    conversationId: string,
+    nodeId: string,
+    agent: AgentType,
+    remoteSessionId: string,
+    model = '',
+    cwd = '~',
+  ) {
+    if (!remoteSessionId.trim()) return;
+    this.db
+      .prepare(
+        `INSERT INTO delegation_sessions (conversation_id, node_id, agent, remote_session_id, model, cwd, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(conversation_id, node_id, agent) DO UPDATE SET
+           remote_session_id = excluded.remote_session_id,
+           model = excluded.model,
+           cwd = excluded.cwd,
+           updated_at = excluded.updated_at`,
+      )
+      .run(conversationId, nodeId, agent, remoteSessionId.trim(), model || '', cwd || '~', Date.now());
+  }
+
+  clearDelegationSession(conversationId: string, nodeId: string, agent: AgentType) {
+    this.db
+      .prepare('DELETE FROM delegation_sessions WHERE conversation_id = ? AND node_id = ? AND agent = ?')
+      .run(conversationId, nodeId, agent);
+  }
+
+  clearDelegationSessions(conversationId: string): number {
+    const res = this.db
+      .prepare('DELETE FROM delegation_sessions WHERE conversation_id = ?')
+      .run(conversationId);
+    return Number(res.changes || 0);
   }
 
   // ---------- Persistent Model Cache ----------

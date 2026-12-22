@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, ChevronDown, Server, Sparkles } from 'lucide-react';
+import { Check, ChevronDown, Server } from 'lucide-react';
+import { AgentIcon } from './AgentIcon';
 import type { AgentType, NodeRecord } from '@agenthub/shared';
 import { useEscapeKey } from './ui/primitives';
 
@@ -43,7 +44,7 @@ export function AgentPickerPopover({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-2 rounded-xl border border-white/[0.09] bg-white/[0.035] px-3 text-left transition-all hover:border-white/[0.18] hover:bg-white/[0.06] cursor-pointer"
+        className="ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-2 rounded-xl px-2.5 sm:px-3 text-left cursor-pointer"
       >
         <span
           className={`h-2 w-2 rounded-full ${
@@ -53,6 +54,7 @@ export function AgentPickerPopover({
         <div className="flex items-center gap-1.5 text-xs">
           <span className="font-medium text-zinc-100">{currentNode?.name || '选择设备'}</span>
           <span className="text-zinc-600">/</span>
+          <AgentIcon agent={selectedAgent} className="h-3.5 w-3.5" />
           <span className="font-mono-code text-sky-300">{AGENT_LABELS[selectedAgent] || selectedAgent}</span>
         </div>
         <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
@@ -61,11 +63,12 @@ export function AgentPickerPopover({
       <AnimatePresence>
         {open && (
           <motion.div
-            initial={{ opacity: 0, y: 6, scale: 0.98 }}
+            initial={{ opacity: 0, y: -4, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 4, scale: 0.98 }}
-            transition={{ duration: 0.14 }}
-            className="absolute left-0 top-full z-40 mt-2 w-84 overflow-hidden rounded-2xl border border-white/[0.1] bg-[#121216]/95 p-2 shadow-[0_24px_70px_rgba(0,0,0,0.75)] backdrop-blur-2xl"
+            exit={{ opacity: 0, y: -3, scale: 0.98 }}
+            transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
+            style={{ transformOrigin: 'top left' }}
+            className="ovis-pop-panel absolute left-0 top-full z-40 mt-2 w-[376px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl p-2"
           >
             {nodes.length === 0 ? (
               <div className="px-3 py-6 text-center text-xs text-zinc-500">尚未连接任何 EasyTier 设备</div>
@@ -85,7 +88,7 @@ export function AgentPickerPopover({
                           <Server className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
                           <span className="truncate text-xs font-medium text-zinc-200">{node.name}</span>
                         </div>
-                        <span className="font-mono-code shrink-0 text-[10px] text-zinc-500">
+                        <span className="font-mono-code shrink-0 text-[11px] text-zinc-500">
                           {node.memAvailMb != null ? `${node.memAvailMb}MB` : node.host}
                         </span>
                       </div>
@@ -106,8 +109,9 @@ export function AgentPickerPopover({
                                   : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:border-white/[0.16] hover:bg-white/[0.07]'
                               }`}
                             >
-                              {isSelected ? <Check className="h-3 w-3" /> : <Sparkles className="h-3 w-3 text-zinc-500" />}
+                              <AgentIcon agent={ag} className="h-3.5 w-3.5" />
                               <span>{AGENT_LABELS[ag] || ag}</span>
+                              {isSelected && <Check className="h-3 w-3" />}
                             </button>
                           );
                         })}

@@ -86,6 +86,17 @@ CREATE TABLE IF NOT EXISTS delegations (
   duration_ms INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS delegation_sessions (
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  node_id TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  remote_session_id TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT '',
+  cwd TEXT NOT NULL DEFAULT '~',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, node_id, agent)
+);
+
 CREATE TABLE IF NOT EXISTS model_cache (
   cache_key TEXT PRIMARY KEY,
   models_json TEXT NOT NULL DEFAULT '[]',

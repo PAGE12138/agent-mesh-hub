@@ -55,7 +55,7 @@ export function ApprovalCard({
             <XCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />
           )}
           <span className="font-medium text-zinc-200">{approved ? '已允许' : '已拒绝'}</span>
-          <span className="font-mono-code rounded border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[10.5px]">
+          <span className="font-mono-code rounded border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[11px]">
             {approval.toolName}
           </span>
           <span className="truncate text-zinc-500">{approval.title}</span>
@@ -84,7 +84,7 @@ export function ApprovalCard({
             <ShieldAlert className="h-3.5 w-3.5" />
           </span>
           <span className="font-semibold text-zinc-100">Agent 请求执行权限</span>
-          <span className="font-mono-code rounded border border-white/[0.1] bg-white/[0.04] px-1.5 py-0.5 text-[10.5px] text-zinc-300">
+          <span className="font-mono-code rounded border border-white/[0.1] bg-white/[0.04] px-1.5 py-0.5 text-[11px] text-zinc-300">
             {node?.name || approval.nodeId} · {approval.agent}
           </span>
         </div>

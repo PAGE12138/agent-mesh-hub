@@ -387,7 +387,7 @@ function buildSystemPrompt(opts: {
     ...fleetLines,
     '',
     `## Cross-Device MCP Tools (MCP server: ${opts.mcpServerName})`,
-    '- `dispatch_to_agent(target_node_id, target_agent, task_prompt, cwd?)`: Delegate a task via SSH to another server\'s Agent and receive its full result. Note: each server has its OWN separate filesystem — keep `cwd` as `"~"` unless you know the directory exists on the TARGET server! If you need the remote agent to write a file back to YOUR server, tell it to either return the content or call `remote_file_write(target_node_id="' + opts.node.id + '", remote_path=..., content=...)`.',
+    '- `dispatch_to_agent(target_node_id, target_agent, task_prompt, cwd?, model?, new_session?)`: Delegate a task via SSH to another server\'s Agent and receive its full result. Within the same conversation, repeated calls to the same `(target_node_id, target_agent)` AUTOMATICALLY REUSE the same remote agent session to preserve context — do NOT pass `new_session: true` unless the user explicitly asks to start a new/fresh session on that peer agent! Note: each server has its OWN separate filesystem — keep `cwd` as `"~"` unless you know the directory exists on the TARGET server! If you need the remote agent to write a file back to YOUR server, tell it to either return the content or call `remote_file_write(target_node_id="' + opts.node.id + '", remote_path=..., content=...)`.',
     '- `remote_ssh_exec(target_node_id, command, cwd?)`: Run shell commands directly on any EasyTier server.',
     '- `remote_file_read(target_node_id, remote_path)` / `remote_file_write(target_node_id, remote_path, content)`: Read/write files directly on any EasyTier server.',
     '- `fleet_nodes()`: Refresh current online nodes and available memory.',
@@ -600,6 +600,27 @@ export async function runHeadlessAgent(opts: {
     };
   };
 
+  const KEEP_FULL_RECENT_STEPS = 30;
+  const compactOlderSteps = () => {
+    const cutoff = steps.length - KEEP_FULL_RECENT_STEPS;
+    if (cutoff <= 0) return;
+    for (let i = 0; i < cutoff; i++) {
+      const st = steps[i];
+      if (st.status === 'running') continue;
+      let nextInput = st.inputPreview;
+      let nextOutput = st.outputPreview;
+      if (nextInput && nextInput.length > 280) {
+        nextInput = `${nextInput.slice(0, 260)}\n… [已折叠]`;
+      }
+      if (nextOutput && nextOutput.length > 360) {
+        nextOutput = `${nextOutput.slice(0, 340)}\n… [已折叠]`;
+      }
+      if (nextInput !== st.inputPreview || nextOutput !== st.outputPreview) {
+        steps[i] = { ...st, inputPreview: nextInput, outputPreview: nextOutput };
+      }
+    }
+  };
+
   let lastEmitAt = 0;
   let emitTimer: NodeJS.Timeout | null = null;
   const emit = (done = false) => {
@@ -607,6 +628,7 @@ export async function runHeadlessAgent(opts: {
       clearTimeout(emitTimer);
       emitTimer = null;
     }
+    compactOlderSteps();
     lastEmitAt = Date.now();
     opts.callbacks.onUpdate({
       content,
@@ -618,7 +640,8 @@ export async function runHeadlessAgent(opts: {
 
   const emitThrottled = () => {
     const now = Date.now();
-    const wait = 110 - (now - lastEmitAt);
+    const interval = steps.length >= 60 ? 320 : steps.length >= 25 ? 220 : 120;
+    const wait = interval - (now - lastEmitAt);
     if (wait <= 0) {
       emit(false);
     } else if (!emitTimer) {
@@ -1244,7 +1267,7 @@ exit $LASTEXITCODE
                   contextTokens: inp + cached,
                   durationSecOverride: agyGenSec > 0 ? agyGenSec : undefined,
                 });
-                emit();
+                emitThrottled();
               }
             }
             return;
@@ -1334,8 +1357,7 @@ exit $LASTEXITCODE
             toolStepMap.set(stepKey, steps.length);
             steps.push(st);
           }
-          if (isThinking && status === 'running') emitThrottled();
-          else emit();
+          emitThrottled();
           return;
         }
 
@@ -1555,7 +1577,7 @@ exit $LASTEXITCODE
                 durationMs: Date.now() - cur.ts,
               };
               claudeActiveThinkingIdx = null;
-              emit();
+              emitThrottled();
             }
             return;
           }
@@ -1640,7 +1662,7 @@ exit $LASTEXITCODE
                 steps.push(step);
               }
             }
-            emit();
+            emitThrottled();
           }
           return;
         }
@@ -1663,7 +1685,7 @@ exit $LASTEXITCODE
                 }
               }
             }
-            emit();
+            emitThrottled();
           }
           return;
         }
@@ -1780,7 +1802,7 @@ exit $LASTEXITCODE
               contextTokens: inp,
               contextWindow: ctxWin,
             });
-            emit();
+            emitThrottled();
           }
           return;
         }
@@ -1816,7 +1838,7 @@ exit $LASTEXITCODE
                 recordStreamDelta(delta);
               }
               codexItemTextLens.set(itemId, item.text.length);
-              emit();
+              emitThrottled();
             }
           } else if (item.type === 'reasoning' && typeof item.text === 'string') {
             const id = String(item.id || `rs-${steps.length}`);
@@ -1843,8 +1865,7 @@ exit $LASTEXITCODE
               toolStepMap.set(id, steps.length);
               steps.push(st);
             }
-            if (obj.type === 'item.updated') emitThrottled();
-            else emit();
+            emitThrottled();
           } else if (
             typeof item.type === 'string' &&
             item.type !== 'user_message' &&
@@ -1952,7 +1973,7 @@ exit $LASTEXITCODE
               toolStepMap.set(id, steps.length);
               steps.push(st);
             }
-            emit();
+            emitThrottled();
           }
           return;
         }
@@ -1979,7 +2000,7 @@ exit $LASTEXITCODE
           };
           toolStepMap.set(tid, steps.length);
           steps.push(st);
-          emit();
+          emitThrottled();
           return;
         }
         if (obj.type === 'tool_result') {
@@ -1992,16 +2013,16 @@ exit $LASTEXITCODE
               outputPreview: formatToolOutputPreview(obj.output ?? obj.result ?? obj.content),
               durationMs: Date.now() - steps[idx].ts,
             };
-            emit();
+            emitThrottled();
           }
           return;
         }
         if (typeof obj.content === 'string' && obj.content.trim()) {
           appendVisibleText(obj.content, 'replace');
-          emit();
+          emitThrottled();
         } else if (typeof obj.text === 'string' && obj.text.trim()) {
           appendVisibleText(obj.text, obj.status === 'completed' ? 'replace' : 'append');
-          emit();
+          emitThrottled();
         }
         if (obj.status === 'completed' || obj.status === 'done') {
           markTurnComplete();

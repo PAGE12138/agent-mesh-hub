@@ -1,4 +1,6 @@
 import type {
+  AgentConfigData,
+  AgentConfigUpdateInput,
   AgentType,
   AgyQuotaReport,
   ApprovalRecord,
@@ -74,6 +76,23 @@ export const api = {
   listNodeModels: (id: string, agent: AgentType, refresh = false) =>
     req<{ models: ModelOption[]; live: boolean; cached?: boolean }>(
       `/api/nodes/${encodeURIComponent(id)}/models?agent=${encodeURIComponent(agent)}${refresh ? '&refresh=1' : ''}`,
+    ),
+  getAgentConfig: (id: string, agent: AgentType) =>
+    req<{ config: AgentConfigData }>(
+      `/api/nodes/${encodeURIComponent(id)}/agent-config?agent=${encodeURIComponent(agent)}`,
+    ),
+  updateAgentConfig: (id: string, body: { agent: AgentType } & AgentConfigUpdateInput) =>
+    req<{ config: AgentConfigData }>(
+      `/api/nodes/${encodeURIComponent(id)}/agent-config`,
+      { method: 'PUT', body: JSON.stringify(body) },
+    ),
+  fetchAgentConfigModels: (
+    id: string,
+    body: { agent: AgentType; baseUrl?: string; apiKey?: string; provider?: string },
+  ) =>
+    req<{ models: ModelOption[]; sourceUrl: string }>(
+      `/api/nodes/${encodeURIComponent(id)}/agent-config/fetch-models`,
+      { method: 'POST', body: JSON.stringify(body) },
     ),
   listNodeCommands: (id: string, agent: AgentType, cwd = '~', refresh = false) =>
     req<{ commands: SlashCommandOption[]; cached?: boolean }>(
@@ -233,4 +252,26 @@ export const api = {
     req<{ ok: boolean; delegation: DelegationRecord }>(`/api/delegations/${encodeURIComponent(id)}/stop`, {
       method: 'POST',
     }),
+
+  resetDelegationSessions: (chatId: string) =>
+    req<{ ok: boolean; cleared: number }>(
+      `/api/chats/${encodeURIComponent(chatId)}/delegations/reset-sessions`,
+      { method: 'POST' },
+    ),
+
+  sendDelegationMessage: (
+    chatId: string,
+    body: {
+      targetNodeId: string;
+      targetAgent: AgentType;
+      prompt: string;
+      cwd?: string;
+      model?: string;
+      newSession?: boolean;
+    },
+  ) =>
+    req<{ ok: boolean; delegation: DelegationRecord }>(
+      `/api/chats/${encodeURIComponent(chatId)}/delegations/message`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
 };
