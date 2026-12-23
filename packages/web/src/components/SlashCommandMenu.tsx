@@ -111,6 +111,7 @@ export function SlashCommandMenu({
           commands.map((cmd, idx) => {
             const active = idx === activeIndex;
             const meta = CATEGORY_META[cmd.category];
+            const isCentralSkill = Boolean(cmd.sourcePath?.startsWith('hub://'));
             return (
               <button
                 key={`${cmd.category}-${cmd.name}`}
@@ -123,12 +124,12 @@ export function SlashCommandMenu({
                 }}
                 className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors cursor-pointer ${
                   active
-                    ? 'bg-white/[0.09] text-zinc-100'
+                    ? 'ovis-active-row text-zinc-100'
                     : 'text-zinc-300 hover:bg-white/[0.04]'
                 }`}
               >
                 <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <span className="font-mono-code shrink-0 text-[12.5px] font-medium text-sky-300">
+                  <span className="font-mono-code shrink-0 text-[12.5px] font-medium text-sky-400">
                     {cmd.name}
                   </span>
                   {cmd.argsHint && (
@@ -139,9 +140,9 @@ export function SlashCommandMenu({
                   <span className="min-w-0 truncate text-xs text-zinc-400">{cmd.label}</span>
                 </div>
                 <span
-                  className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${meta.cls}`}
+                  className={`shrink-0 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${meta.cls}`}
                 >
-                  {meta.label}
+                  {isCentralSkill ? '中央 Skill' : meta.label}
                 </span>
               </button>
             );

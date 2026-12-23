@@ -7,6 +7,12 @@ import type { SshPoolManager } from '../ssh/node-pool.js';
 import { shellQuote } from '../ssh/node-pool.js';
 import { posixPathExpr } from '../ssh/agent-comms.js';
 import { encodePowerShell, isWindowsNode, psSingleQuote } from '../ssh/windows-ps.js';
+import {
+  extractInvokedCentralSkillIds,
+  resolveEffectiveProjectSkills,
+  syncSkillsToRemoteNode,
+  type SyncedRemoteSkillInfo,
+} from '../skills/hub-skills.js';
 import { config } from '../config.js';
 
 export interface HeadlessRunCallbacks {
@@ -360,6 +366,8 @@ function buildSystemPrompt(opts: {
   permissionMode: PermissionMode;
   depth: number;
   mcpServerName: string;
+  enabledSkills?: SyncedRemoteSkillInfo[];
+  invokedSkillIds?: string[];
 }): string {
   const fleetLines = opts.allNodes.map(
     (n) =>
@@ -394,6 +402,23 @@ function buildSystemPrompt(opts: {
     '- `request_user_approval(tool_name, summary, command_or_detail?, risk_level?)`: Pause and request explicit interactive approval from the user in the Web UI before risky or high-impact actions.',
     opts.permissionMode === 'ask'
       ? `\n## IMPORTANT: Interactive Approval Mode is ENABLED\nBefore executing shell commands that modify files, install packages, restart services, delete data, or write/overwrite files, you MUST call MCP tool \`request_user_approval\` (from MCP server \`${opts.mcpServerName}\`) first and wait for the user's explicit decision in the Web UI. If denied, do NOT execute the action and explain cleanly.`
+      : '',
+    opts.enabledSkills && opts.enabledSkills.length > 0
+      ? [
+          '',
+          '## Central Skills (Managed by Ovis Hub & Synced on This Server)',
+          ...(opts.invokedSkillIds && opts.invokedSkillIds.length > 0
+            ? [
+                `IMPORTANT: The user explicitly invoked skill(s) via slash command: ${opts.invokedSkillIds.map((id) => `\`/${id}\``).join(', ')}. You MUST read the corresponding \`SKILL.md\` file(s) below first and strictly follow their instructions!`,
+              ]
+            : [
+                'The following central skills are enabled for this project and synced locally on this server. Read the corresponding `SKILL.md` when relevant:',
+              ]),
+          ...opts.enabledSkills.map((sk) => {
+            const explicit = opts.invokedSkillIds?.includes(sk.id) ? ' [EXPLICITLY INVOKED - READ FIRST]' : '';
+            return `- \`/${sk.id}\`${sk.name && sk.name !== sk.id ? ` (${sk.name})` : ''}${explicit}${sk.description ? `: ${sk.description}` : ''} => Read \`${sk.remoteSkillMdPath}\``;
+          }),
+        ].join('\n')
       : '',
     opts.depth > 0
       ? '\nNote: You are currently executing a delegated subtask. Focus concisely on completing your assigned task and return clear, verified results.'
@@ -442,6 +467,19 @@ export async function runHeadlessAgent(opts: {
   const mcpServerName = opts.agent === 'agy' ? `agenthub-${runId}` : 'agenthub';
   const allNodes = opts.store.listNodes();
   const permissionMode: PermissionMode = opts.permissionMode === 'ask' ? 'ask' : 'auto';
+  let syncedSkills: SyncedRemoteSkillInfo[] = [];
+  const invokedSkillIds = extractInvokedCentralSkillIds(opts.store, opts.prompt);
+  try {
+    const activeSkills = resolveEffectiveProjectSkills(opts.store, opts.node.id, opts.cwd);
+    const mergedSkillIds = Array.from(
+      new Set([...invokedSkillIds, ...activeSkills.map((s) => s.id)]),
+    );
+    if (mergedSkillIds.length > 0) {
+      syncedSkills = await syncSkillsToRemoteNode(opts.store, opts.node, conn, mergedSkillIds);
+    }
+  } catch {
+    // Non-fatal: continue agent execution even if optional skill sync transiently fails
+  }
   const sysPrompt = buildSystemPrompt({
     node: opts.node,
     agent: opts.agent,
@@ -450,6 +488,8 @@ export async function runHeadlessAgent(opts: {
     permissionMode,
     depth,
     mcpServerName,
+    enabledSkills: syncedSkills,
+    invokedSkillIds,
   });
 
   const steps: ChatStep[] = [
@@ -796,6 +836,15 @@ if (Test-Path $pf) {
       return blocks.length > 0 ? `\n\n${blocks.join('\n\n')}` : '';
     };
     let effectiveUserPrompt = opts.prompt;
+    if (invokedSkillIds.length > 0 && syncedSkills.length > 0) {
+      const invokedSynced = syncedSkills.filter((sk) => invokedSkillIds.includes(sk.id));
+      if (invokedSynced.length > 0) {
+        const skillDirectives = invokedSynced
+          .map((sk) => `- /${sk.id}: 请先读取并严格遵循 \`${sk.remoteSkillMdPath}\``)
+          .join('\n');
+        effectiveUserPrompt = `[用户通过斜杠命令主动调用了以下中央 Skill（已同步至本机，请先读取对应 SKILL.md 再执行）:\n${skillDirectives}\n]\n\n${effectiveUserPrompt}`;
+      }
+    }
 
     if (!winNode && resolvedAtts.length > 0) {
       await conn.exec(`mkdir -p ${shellQuote(tmpDir)}`, { timeoutMs: 8000 });
@@ -1767,6 +1816,24 @@ exit $LASTEXITCODE
           return;
         }
 
+        if (obj.type === 'turn.failed' || obj.type === 'error') {
+          const errObj = (obj.error && typeof obj.error === 'object' ? obj.error : null) as Record<string, unknown> | null;
+          const errMsg = String(errObj?.message || obj.message || '').trim();
+          if (errMsg) {
+            steps.push({
+              id: `cx-err-${steps.length}`,
+              kind: 'info',
+              title: `Codex 报错: ${errMsg.slice(0, 120)}`,
+              detail: errMsg.slice(0, 320),
+              inputPreview: errMsg.slice(0, 1200),
+              status: 'error',
+              ts: Date.now(),
+            });
+            emitThrottled();
+          }
+          return;
+        }
+
         if (obj.type === 'turn.completed') {
           if (obj.usage && typeof obj.usage === 'object') {
             const u = obj.usage as Record<string, unknown>;
@@ -1860,6 +1927,26 @@ exit $LASTEXITCODE
               status: isDone ? 'done' : 'running',
               ts: startTs,
             };
+            if (existingIdx !== undefined) steps[existingIdx] = st;
+            else {
+              toolStepMap.set(id, steps.length);
+              steps.push(st);
+            }
+            emitThrottled();
+          } else if (item.type === 'error') {
+            // Codex CLI emits non-fatal startup/MCP warnings as item.type="error" — surface as info, NOT a tool call!
+            const errMsg = String(item.message || item.text || '').trim() || '远端提示';
+            const id = String(item.id || `cx-warn-${steps.length}`);
+            const st: ChatStep = {
+              id,
+              kind: 'info',
+              title: '远端环境提示',
+              detail: errMsg.slice(0, 220),
+              inputPreview: errMsg.slice(0, 1200),
+              status: 'done',
+              ts: Date.now(),
+            };
+            const existingIdx = toolStepMap.get(id);
             if (existingIdx !== undefined) steps[existingIdx] = st;
             else {
               toolStepMap.set(id, steps.length);

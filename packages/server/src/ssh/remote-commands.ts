@@ -245,8 +245,10 @@ export function expandSlashCommandPrompt(
     return `请把我们当前会话到目前为止的核心目标、已完成改动、关键路径和待办事项压缩提炼成一份简短清晰的状态备忘，方便后续继续。${extraSuffix}`;
   }
 
-  // Discovered custom command or skill file on that node
-  const matchedCustom = customCommands?.find((c) => c.name.toLowerCase() === cmd && c.sourcePath);
+  // Discovered custom command or skill file on that node (hub:// central skills are synced & expanded with exact remote paths in agent-runner)
+  const matchedCustom = customCommands?.find(
+    (c) => c.name.toLowerCase() === cmd && c.sourcePath && !c.sourcePath.startsWith('hub://'),
+  );
   if (matchedCustom?.sourcePath) {
     if (matchedCustom.category === 'skill') {
       return `请先读取并严格遵循技能文件 \`${matchedCustom.sourcePath}\` 中的说明来完成任务。${extra ? `\n\n用户需求：\n${extra}` : ''}`;

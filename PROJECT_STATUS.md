@@ -345,3 +345,54 @@ agent-mesh-hub/
   - **Zero Welcome-Screen Flash** (`packages/web/src/pages/ChatPage.tsx`): Guarded the Ovis new-chat welcome screen behind `bootstrapped && hasLoadedChatMessages` so initial page reload and uncached conversation switches never flash the empty welcome screen before messages arrive.
 - **Verification**:
   - Frontend hot-build `npm run build -w packages/web` passed cleanly on the Hub server with zero backend restart.
+
+### 2026-12-22 | Antigravity (`Gemini Helium`) | Central Hub Skill Library & Per-Project AGENTS.md Manager (v0.6.28)
+- **Changes**:
+  - **Shared Contracts & SQLite Schema** (`packages/shared/src/index.ts`, `packages/server/src/db/schema.sql`, `packages/server/src/db/store.ts`): Added `HubSkillSummary`, `HubSkillRecord`, `RemoteDiscoveredSkill`, `ProjectConfigData`, plus SQLite tables `skill_settings` (`default_enabled`, `source`, `source_ref`) and `project_configs` (per-`(node_id, cwd)` `enabled_skills_json` / `disabled_skills_json`).
+  - **Central Skill Library & SFTP Sync Engine** (`packages/server/src/skills/hub-skills.ts`): Stored full multi-file skills on Hub disk (`${dataDir}/skills/<slug>/SKILL.md` + scripts/references); implemented manual CRUD, GitHub HTTPS repo/subpath import (`git clone --depth 1` via `execFile`), online node skill discovery & recursive SFTP pull (POSIX zero-`python3` + Windows PowerShell), hash-cached incremental SFTP sync to `~/.agents/skills/<slug>/`, and zero-`python3` SFTP `AGENTS.md` / `AGENT.md` / `CLAUDE.md` read & write.
+  - **REST APIs & Automatic Runtime Injection** (`packages/server/src/routes/api.ts`, `packages/server/src/chat/agent-runner.ts`): Registered `/api/skills*`, `/api/nodes/:id/skills/discover`, `/api/projects/config`, `/api/projects/agents-md`, and `/api/projects/skills`; automatically syncs enabled central skills to the target node before each run and injects `# Enabled Central Skills` into `buildSystemPrompt`, while merging enabled central skills into the `/` slash command menu.
+  - **Skill Library Page & Per-Conversation Project Config Modal** (`packages/web/src/pages/SkillsPage.tsx`, `packages/web/src/components/ProjectConfigModal.tsx`, `packages/web/src/App.tsx`, `packages/web/src/pages/ChatPage.tsx`, `packages/web/src/api.ts`, `packages/web/src/store.ts`): Added 3rd sidebar nav `Skill 库` (create/edit `SKILL.md`, GitHub import, pull from device, global default toggle, push to all online nodes, inline delete) and ChatPage top-bar `项目规则` modal (`AGENTS.md` editor with template fill & optional `CLAUDE.md` sync + per-project Skill enable/disable switches and immediate device sync).
+- **Verification**:
+  - Full `npm run build` (`shared` + `server` + `web`) passed cleanly on the Hub server.
+  - Verified compiled `hub-skills.js` directly against all 4 live nodes (CRUD smoke test, SFTP `readProjectConfig`, and zero-`python3` `scanRemoteNodeSkills`).
+- **Notes / Next**:
+  - Two live user peer-delegations were actively running during build; Hub backend restart (`./start.sh`) is safely deferred until those runs finish so active work is not interrupted.
+
+### 2026-12-22 | Antigravity (`Gemini Helium`) | Fix Collaboration Modal Follow-Up UX, Live Steps & Delegation Buffer (v0.6.29)
+- **Changes**:
+  - **Live Steps, Scroll Pinning & Tab Stability** (`packages/web/src/components/MeshDrawer.tsx`): Auto-expanded live execution steps while a peer delegation is `running` (windowed to latest 12 steps, auto-collapsing on completion) so users immediately see real-time progress after sending a follow-up; fixed `handleSendFollowUp` setting `selectedDelegationId` which blocked `stickBottomRef` auto-scrolling; restricted tab auto-selection to modal open / chat switch so SSE updates no longer kick users out of `跨机命令`; stopped raw `[SSH]`-only targets from polluting `peerTargets` when real Agent peers exist; added Chinese IME composition guard on `Enter`.
+  - **Raised Delegation Retention Limit** (`packages/web/src/api.ts`, `packages/web/src/store.ts`): Raised `GET /api/delegations?limit=200` and client `upsertDelegationLocal` cap `60 -> 300` so heavy SSH command runs never evict Agent dialogues from the modal.
+- **Verification**:
+  - Frontend hot-build `npm run build -w packages/web` passed cleanly on Hub with zero backend restart.
+
+### 2026-12-22 | Antigravity (`Gemini Helium`) | Auto-Handoff & 1-Click Handoff from Peer Agents to Primary Agent (v0.6.30)
+- **Changes**:
+  - **Buffered Auto-Handoff & Manual Handoff APIs** (`packages/server/src/routes/api.ts`, `packages/web/src/api.ts`): Extended `POST /api/chats/:id/delegations/message` with `notifyPrimary` (default `true`) and added `POST /api/chats/:id/delegations/:delId/handoff`. When a user's follow-up to a peer Agent finishes cleanly, `schedulePrimaryHandoff()` waits until any in-flight primary streaming message or concurrent peer delegation in the same conversation completes (avoiding premature abort), consolidates multiple completed peer results if needed, and feeds the exact peer output straight into the Primary Agent in the main chat to inspect/verify/continue.
+  - **UI Controls in Collaboration Modal** (`packages/web/src/components/MeshDrawer.tsx`): Added a default-ON `完成后回传主控` toggle pill in the modal composer bar and a 1-click `回传主控` button on every completed peer Agent reply bubble.
+- **Verification**:
+  - Full `npm run build` (`shared` + `server` + `web`) passed cleanly on Hub; confirmed zero active chats/delegations and safely restarted Hub via `./start.sh`, activating `v0.6.28`–`v0.6.30` live.
+  - Verified live HTTP `/api/health`, `/api/skills`, `/api/projects/config`, and `/api/chats/:id/delegations/:delId/handoff`.
+
+### 2026-12-22 | Antigravity (`Gemini Helium`) | Universal Central `/skill` Invocation, Unified `配置` Nav & Codex Error/Windows Sync Fixes (v0.6.31–v0.6.32)
+- **Changes**:
+  - **Universal Central `/skill` Invocation** (`packages/server/src/skills/hub-skills.ts`, `routes/api.ts`, `chat/agent-runner.ts`, `ssh/remote-commands.ts`, `packages/web/src/components/SlashCommandMenu.tsx`, `pages/ChatPage.tsx`, `pages/SkillsPage.tsx`, `store.ts`): Exposed all Central Hub Skills in `/` across every server (labeled `中央 Skill`), enabled inline multi-skill autocomplete (e.g. `/oil-ui /oil-ux`), added `extractInvokedCentralSkillIds()` to auto-sync invoked skills on demand to any target server (Linux, `[gpu-queue]`, Windows 11) and inject exact remote `SKILL.md` directives into both main chat and delegated peer runs.
+  - **Unified `配置` Navigation** (`packages/web/src/App.tsx`, `pages/FleetPage.tsx`, `pages/SkillsPage.tsx`, `store.ts`): Removed the 3rd sidebar tab and renamed `设备管理` to `配置`, hosting clean `设备管理` and `Skill 库` sub-tabs inside `配置` (with `openSkillLibrary()` routing directly to `配置 -> Skill 库`).
+  - **Windows Broken-Junction Fallback & Codex Error Event Fix** (`packages/server/src/skills/hub-skills.ts`, `chat/agent-runner.ts`): Added automatic `~/.ovis/skills` fallback when `~/.agents/skills` on a remote host is a dangling symlink/NTFS junction; handled Codex CLI JSONL `item.type === "error"` as `kind: 'info'` (with actual warning text instead of fake `调用工具: error`, preventing false tool-run detection on stalled retry) and added top-level `error`/`turn.failed` parsing.
+- **Verification**:
+  - Full `npm run build` passed on Hub; safely restarted Hub when idle.
+  - Verified `/api/nodes/:id/commands` returns `/oil-ui` & `/oil-ux` on every node, and `POST /api/skills/{oil-ui,oil-ux}/sync` succeeded **4/4** across all 4 live nodes (including Windows 11).
+
+### 2026-12-22 | Antigravity (`Gemini Helium`) | Zero-Python3 SFTP Remote History & SSH Channel Auto-Recovery (v0.6.33)
+- **Changes**:
+  - **SSH Pool Channel-Open Auto-Recovery** (`packages/server/src/ssh/node-pool.ts`): Added `isRecoverableChannelOrSocketError()` covering `(SSH) Channel open failure: open failed` (`MaxSessions` exhaustion); `drainQueue()` and `openSftp()` now evict poisoned clients and automatically reconnect & retry once, and exec timeouts send `SIGTERM` before closing so remote processes do not leak `sshd` channels.
+  - **Zero-`python3` SFTP Remote History** (`packages/server/src/ssh/remote-history.ts`): Migrated all 6 remaining `runPosixPython` call sites (`agy`, `codex`, `claude` list & read) to pure POSIX `find` + pooled SFTP `sftpReadSlice` parsed in Hub's Node.js process, permanently eliminating `[gpu-queue]` GPU-wait hangs on GPU nodes; also extended `cleanUserPromptText` to strip `# Ovis Multi-Device Collaboration Context`, `<compacted_context_summary>`, and central skill directive wrappers from imported session titles.
+- **Verification**:
+  - `npm run build -w packages/server` passed cleanly on Hub; safely restarted Hub when idle.
+  - Live `GET /api/nodes/:id/history` and session read verified cleanly on the `[gpu-queue]` GPU server (`codex`, `claude`, `penguin`) in sub-second latency.
+
+### 2026-12-22 | Antigravity (`Gemini Helium`) | SFTP-First POSIX `agy` & Pipelined Concurrent SFTP History Listing (v0.6.34)
+- **Changes**:
+  - **SFTP-First POSIX `agy` + 16-Way Pipelined SFTP Reads** (`packages/server/src/ssh/remote-history.ts`): Flipped POSIX `agy` session listing to scan `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` via SFTP first (falling back to `agy conversations list` with `8s` timeout only when no transcripts exist), handled truncated `<USER_REQUEST>` head slices cleanly in `cleanUserPromptText`, and added `mapConcurrent(..., 16)` across POSIX `agy`, `codex`, and `claude` session list scans to eliminate sequential SFTP RTT stalls over WAN links.
+- **Verification**:
+  - `npm run build -w packages/server` passed cleanly on Hub; safely restarted Hub when idle (`streaming=0, running=0`).
+  - Live latency verified across nodes: edge `agy` dropped from `23.1s` to `6.8s` (30/30 sessions over WAN), GPU server `claude` `791ms` / `codex` `1094ms`, Hub `codex` `581ms`.

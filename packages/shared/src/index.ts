@@ -263,3 +263,45 @@ export interface AgentConfigUpdateInput {
     haiku?: string;
   };
 }
+
+export type HubSkillSource = 'manual' | 'github' | 'node';
+
+export interface HubSkillSummary {
+  id: string;
+  name: string;
+  description: string;
+  source: HubSkillSource;
+  sourceRef: string;
+  defaultEnabled: boolean;
+  files: string[];
+  hash: string;
+  updatedAt: number;
+}
+
+export interface HubSkillRecord extends HubSkillSummary {
+  content: string;
+}
+
+export interface RemoteDiscoveredSkill {
+  id: string;
+  name: string;
+  description: string;
+  remoteDir: string;
+  sourceLabel: string;
+}
+
+export interface ProjectConfigData {
+  nodeId: string;
+  cwd: string;
+  resolvedCwd: string;
+  agentsMdFile: string;
+  agentsMdPath: string;
+  agentsMdExists: boolean;
+  agentsMdContent: string;
+  claudeMdExists: boolean;
+  claudeMdSynced: boolean;
+  enabledSkills: string[];
+  disabledSkills: string[];
+  effectiveSkills: string[];
+}
+

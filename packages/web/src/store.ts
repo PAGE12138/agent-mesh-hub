@@ -31,6 +31,7 @@ export interface QueuedMessage {
 }
 
 export type NavTab = 'chat' | 'fleet';
+export type ConfigSubTab = 'nodes' | 'skills';
 export type ThemeMode = 'dark' | 'light';
 
 export interface CachedModelsEntry {
@@ -177,6 +178,7 @@ if (typeof document !== 'undefined') {
 interface AppState {
   bootstrapped: boolean;
   tab: NavTab;
+  configSubTab: ConfigSubTab;
   theme: ThemeMode;
   sidebarCollapsed: boolean;
   nodes: NodeRecord[];
@@ -200,6 +202,8 @@ interface AppState {
   toast: string | null;
 
   setTab: (tab: NavTab) => void;
+  setConfigSubTab: (sub: ConfigSubTab) => void;
+  openSkillLibrary: () => void;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   toggleSidebar: () => void;
@@ -209,6 +213,7 @@ interface AppState {
   loadNodeModels: (nodeId: string, agent: AgentType, forceRefresh?: boolean) => Promise<void>;
   invalidateNodeModels: (nodeId: string, agent: AgentType) => void;
   loadNodeCommands: (nodeId: string, agent: AgentType, cwd?: string, forceRefresh?: boolean) => Promise<void>;
+  clearCommandsCache: () => void;
   loadNodeQuota: (nodeId: string, forceRefresh?: boolean) => Promise<void>;
   setActiveChatId: (id: string | null) => Promise<void>;
   setSelectedDelegationId: (id: string | null) => void;
@@ -245,6 +250,7 @@ interface AppState {
 export const useAppStore = create<AppState>((set, get) => ({
   bootstrapped: false,
   tab: 'chat',
+  configSubTab: 'nodes',
   theme: initialTheme,
   sidebarCollapsed: readInitialSidebarCollapsed(),
   nodes: [],
@@ -277,6 +283,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       return { tab };
     }),
+
+  setConfigSubTab: (configSubTab) => set({ configSubTab }),
+
+  openSkillLibrary: () => set({ tab: 'fleet', configSubTab: 'skills' }),
 
   setSseConnected: (sseConnected) => set({ sseConnected }),
 
@@ -392,6 +402,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       }));
     }
   },
+
+  clearCommandsCache: () => set({ commandsCache: {} }),
 
   loadNodeQuota: async (nodeId, forceRefresh = false) => {
     if (!nodeId) return;
@@ -811,7 +823,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => {
       const idx = s.delegations.findIndex((x) => x.id === d.id);
       const next = idx === -1 ? [d, ...s.delegations] : s.delegations.map((x, i) => (i === idx ? d : x));
-      return { delegations: next.slice(0, 60) };
+      return { delegations: next.slice(0, 300) };
     }),
 
   upsertApprovalLocal: (a) =>

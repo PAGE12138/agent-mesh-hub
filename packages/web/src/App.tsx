@@ -14,7 +14,7 @@ import {
   Pencil,
   PlugZap,
   Plus,
-  Server,
+  SlidersHorizontal,
   Sun,
   Trash2,
 } from 'lucide-react';
@@ -37,7 +37,7 @@ const WorkspaceModal = lazy(() => import('./components/WorkspaceModal').then((m)
 
 const NAV_ITEMS: { key: NavTab; label: string; icon: typeof MessageSquare }[] = [
   { key: 'chat', label: '对话', icon: MessageSquare },
-  { key: 'fleet', label: '设备管理', icon: Server },
+  { key: 'fleet', label: '配置', icon: SlidersHorizontal },
 ];
 
 function formatSidebarDate(ts: number): string {
@@ -51,6 +51,8 @@ export function App() {
   const {
     tab,
     setTab,
+    setConfigSubTab,
+    openSkillLibrary,
     theme,
     toggleTheme,
     sidebarCollapsed,
@@ -645,6 +647,7 @@ export function App() {
             <button
               type="button"
               onClick={() => {
+                setConfigSubTab('nodes');
                 setTab('fleet');
                 closeMobileMenu();
               }}
@@ -677,6 +680,7 @@ export function App() {
           <ChatPage
             onOpenConnect={() => setConnectOpen(true)}
             onOpenHistory={(nodeId, agent) => openRemoteHistory({ nodeId, agent })}
+            onOpenSkills={openSkillLibrary}
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
           />
         </div>

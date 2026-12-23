@@ -10,6 +10,15 @@ export const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const MAX_EXEC_BUFFER_BYTES = 16 * 1024 * 1024;
 const MAX_LINE_BUFFER_BYTES = 4 * 1024 * 1024;
 
+function isRecoverableChannelOrSocketError(err: unknown): boolean {
+  const e = err as (NodeJS.ErrnoException & { level?: string }) | null;
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    e?.level === 'client-socket' ||
+    /not connected|socket|channel open failure|open failed|connection reset|closed|econnreset|epipe/i.test(msg)
+  );
+}
+
 interface QueuedExec {
   cmd: string;
   stdin?: string;
@@ -137,90 +146,108 @@ export class SshNodeConnection {
     });
   }
 
+  private runExecOnClient(client: Client, job: QueuedExec) {
+    return new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) => {
+      let settled = false;
+      let stdout = '';
+      let stderr = '';
+      let outBytes = 0;
+      let errBytes = 0;
+      const outDec = new StringDecoder('utf8');
+      const errDec = new StringDecoder('utf8');
+      client.exec(job.cmd, (err, stream) => {
+        if (err) {
+          if (isRecoverableChannelOrSocketError(err) && this.controlClient === client) {
+            try {
+              client.end();
+            } catch {}
+            this.controlClient = null;
+          }
+          return reject(err);
+        }
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            try {
+              stream.signal('TERM');
+            } catch {}
+            try {
+              stream.close();
+              stream.destroy();
+            } catch {}
+            reject(new Error(`SSH exec timeout after ${job.timeoutMs}ms`));
+          }
+        }, job.timeoutMs);
+
+        stream.on('error', (sErr: Error) => {
+          clearTimeout(timer);
+          if (!settled) {
+            settled = true;
+            reject(sErr);
+          }
+        });
+        stream.stderr.on('error', () => {});
+
+        stream.on('data', (d: Buffer) => {
+          if (outBytes < MAX_EXEC_BUFFER_BYTES) {
+            stdout += outDec.write(d);
+            outBytes += d.length;
+          }
+        });
+        stream.stderr.on('data', (d: Buffer) => {
+          if (errBytes < MAX_EXEC_BUFFER_BYTES) {
+            stderr += errDec.write(d);
+            errBytes += d.length;
+          }
+        });
+        stream.on('close', (code: number | null) => {
+          clearTimeout(timer);
+          stdout += outDec.end();
+          stderr += errDec.end();
+          try {
+            stream.destroy();
+          } catch {}
+          if (!settled) {
+            settled = true;
+            resolve({ stdout, stderr, code: code ?? -1 });
+          }
+        });
+        if (job.stdin !== undefined) {
+          try {
+            stream.end(job.stdin);
+          } catch {}
+        }
+      });
+    });
+  }
+
   private async drainQueue() {
     if (this.activeExecs >= this.maxConcurrentExecs || this.execQueue.length === 0) return;
     const job = this.execQueue.shift()!;
     this.activeExecs++;
     try {
+      let res: { stdout: string; stderr: string; code: number };
       const client = await this.ensureControl();
-      const res = await new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) => {
-        let settled = false;
-        let stdout = '';
-        let stderr = '';
-        let outBytes = 0;
-        let errBytes = 0;
-        const outDec = new StringDecoder('utf8');
-        const errDec = new StringDecoder('utf8');
-        client.exec(job.cmd, (err, stream) => {
-          if (err) {
-            // Transport-level exec open error may mean dead socket
-            const e = err as NodeJS.ErrnoException & { level?: string };
-            if (e.level === 'client-socket' || /not connected|socket/i.test(e.message)) {
-              if (this.controlClient === client) {
-                try {
-                  client.end();
-                } catch {}
-                this.controlClient = null;
-              }
-            }
-            return reject(err);
-          }
-          const timer = setTimeout(() => {
-            if (!settled) {
-              settled = true;
-              try {
-                stream.close();
-                stream.destroy();
-              } catch {}
-              // Do NOT tear down the shared controlClient on a single command timeout
-              reject(new Error(`SSH exec timeout after ${job.timeoutMs}ms`));
-            }
-          }, job.timeoutMs);
-
-          stream.on('error', (sErr: Error) => {
-            clearTimeout(timer);
-            if (!settled) {
-              settled = true;
-              reject(sErr);
-            }
-          });
-          stream.stderr.on('error', () => {});
-
-          stream.on('data', (d: Buffer) => {
-            if (outBytes < MAX_EXEC_BUFFER_BYTES) {
-              stdout += outDec.write(d);
-              outBytes += d.length;
-            }
-          });
-          stream.stderr.on('data', (d: Buffer) => {
-            if (errBytes < MAX_EXEC_BUFFER_BYTES) {
-              stderr += errDec.write(d);
-              errBytes += d.length;
-            }
-          });
-          stream.on('close', (code: number | null) => {
-            clearTimeout(timer);
-            stdout += outDec.end();
-            stderr += errDec.end();
+      try {
+        res = await this.runExecOnClient(client, job);
+      } catch (firstErr) {
+        if (isRecoverableChannelOrSocketError(firstErr)) {
+          if (this.controlClient === client) {
             try {
-              stream.destroy();
+              client.end();
             } catch {}
-            if (!settled) {
-              settled = true;
-              resolve({ stdout, stderr, code: code ?? -1 });
-            }
-          });
-          if (job.stdin !== undefined) {
-            try {
-              stream.end(job.stdin);
-            } catch {}
+            this.controlClient = null;
           }
-        });
-      });
+          const freshClient = await this.ensureControl();
+          res = await this.runExecOnClient(freshClient, job);
+        } else {
+          throw firstErr;
+        }
+      }
       job.resolve(res);
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : String(e);
-      if (!errMsg.startsWith('SSH exec timeout') && this.controlClient && /socket|connection|reset|closed|timeout/i.test(errMsg)) {
+      if (!errMsg.startsWith('SSH exec timeout') && this.controlClient && isRecoverableChannelOrSocketError(e)) {
         try {
           this.controlClient.end();
         } catch {}
@@ -370,7 +397,7 @@ export class SshNodeConnection {
    * Open an SFTP session on the dedicated stream pool so large file downloads
    * (e.g. multi-hundred-MB archives) and inline images never block control execQueue probes.
    */
-  public async openSftp(): Promise<{ sftp: SFTPWrapper; release: () => void }> {
+  public async openSftp(attempt = 0): Promise<{ sftp: SFTPWrapper; release: () => void }> {
     let slot = this.streamClients.find((p) => p.activeChannels < 5);
     if (!slot) {
       const client = await this.connectNewClient();
@@ -386,23 +413,34 @@ export class SshNodeConnection {
     const targetSlot = slot;
     let released = false;
 
-    return new Promise((resolve, reject) => {
-      targetSlot.client.sftp((err, sftp) => {
-        if (err) {
-          targetSlot.activeChannels = Math.max(0, targetSlot.activeChannels - 1);
-          return reject(err);
-        }
-        const release = () => {
-          if (released) return;
-          released = true;
-          targetSlot.activeChannels = Math.max(0, targetSlot.activeChannels - 1);
-          try {
-            sftp.end();
-          } catch {}
-        };
-        resolve({ sftp, release });
+    try {
+      return await new Promise((resolve, reject) => {
+        targetSlot.client.sftp((err, sftp) => {
+          if (err) {
+            targetSlot.activeChannels = Math.max(0, targetSlot.activeChannels - 1);
+            return reject(err);
+          }
+          const release = () => {
+            if (released) return;
+            released = true;
+            targetSlot.activeChannels = Math.max(0, targetSlot.activeChannels - 1);
+            try {
+              sftp.end();
+            } catch {}
+          };
+          resolve({ sftp, release });
+        });
       });
-    });
+    } catch (err) {
+      if (attempt === 0 && isRecoverableChannelOrSocketError(err)) {
+        this.streamClients = this.streamClients.filter((p) => p.client !== targetSlot.client);
+        try {
+          targetSlot.client.end();
+        } catch {}
+        return this.openSftp(1);
+      }
+      throw err;
+    }
   }
 
   public closeAll() {

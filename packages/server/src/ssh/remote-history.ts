@@ -4,6 +4,8 @@ import type {
   RemoteSessionMessage,
   RemoteSessionSummary,
 } from '@agenthub/shared';
+import path from 'node:path';
+import type { SFTPWrapper } from 'ssh2';
 import type { SshNodeConnection } from './node-pool.js';
 import { shellQuote } from './node-pool.js';
 import { encodePowerShell, extractMarkedJson, isWindowsNode, psSingleQuote } from './windows-ps.js';
@@ -44,16 +46,19 @@ export function cleanUserPromptText(raw: string): string {
   let text = String(raw || '').replace(/^\uFEFF+/, '').trim();
   if (!text) return '';
 
-  // Unwrap agy <USER_REQUEST>...</USER_REQUEST>; if it's purely a <CONTEXT_SUMMARY> compaction block with no user request, drop it
+  // Unwrap agy <USER_REQUEST>...</USER_REQUEST>; also handle truncated head slices missing the closing tag
   const userReqMatch = text.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
   if (userReqMatch) {
     text = userReqMatch[1].replace(/^\uFEFF+/, '').trim();
+  } else if (text.startsWith('<USER_REQUEST>')) {
+    text = text.slice('<USER_REQUEST>'.length).replace(/^\uFEFF+/, '').trim();
   } else if (text.includes('<CONTEXT_SUMMARY>') || text.includes('<summary>')) {
     return '';
   }
 
-  // Strip AgentMesh Multi-Device Collaboration Context wrapper if present
-  const meshIdx = text.indexOf('# AgentMesh Multi-Device Collaboration Context');
+  // Strip Ovis / AgentMesh Multi-Device Collaboration Context wrapper if present
+  const ovisIdx = text.indexOf('# Ovis Multi-Device Collaboration Context');
+  const meshIdx = ovisIdx !== -1 && ovisIdx <= 4 ? ovisIdx : text.indexOf('# AgentMesh Multi-Device Collaboration Context');
   if (meshIdx !== -1 && meshIdx <= 4) {
     const sepIdx = text.indexOf('\n---\n', meshIdx);
     const crlfSepIdx = sepIdx === -1 ? text.indexOf('\r\n---\r\n', meshIdx) : sepIdx;
@@ -71,16 +76,28 @@ export function cleanUserPromptText(raw: string): string {
     }
   }
 
-  // Strip AgentMesh prior_conversation_history replay wrapper if present
-  const priorEnd = text.indexOf('</prior_conversation_history>');
-  if (text.startsWith('<prior_conversation_history>') && priorEnd !== -1) {
-    let rest = text.slice(priorEnd + '</prior_conversation_history>'.length).trim();
-    if (rest.startsWith('Current User Request:\n')) {
-      rest = rest.slice('Current User Request:\n'.length).trim();
-    } else if (rest.startsWith('Current User Request:')) {
-      rest = rest.slice('Current User Request:'.length).trim();
+  // Strip prior_conversation_history / compacted_context_summary replay wrappers if present
+  for (const tag of ['prior_conversation_history', 'compacted_context_summary']) {
+    const closeTag = `</${tag}>`;
+    const endIdx = text.indexOf(closeTag);
+    if (text.startsWith(`<${tag}>`) && endIdx !== -1) {
+      let rest = text.slice(endIdx + closeTag.length).trim();
+      const recentEnd = rest.indexOf('</recent_messages_after_compaction>');
+      if (rest.startsWith('<recent_messages_after_compaction>') && recentEnd !== -1) {
+        rest = rest.slice(recentEnd + '</recent_messages_after_compaction>'.length).trim();
+      }
+      if (rest.startsWith('Current User Request:\n')) {
+        rest = rest.slice('Current User Request:\n'.length).trim();
+      } else if (rest.startsWith('Current User Request:')) {
+        rest = rest.slice('Current User Request:'.length).trim();
+      }
+      text = rest;
     }
-    text = rest;
+  }
+  // Strip explicit central skill invocation directive wrapper if present
+  const skMatch = text.match(/^\[用户通过斜杠命令主动调用了以下中央 Skill[\s\S]*?\]\s*\n\n([\s\S]*)$/);
+  if (skMatch) {
+    text = skMatch[1].trim();
   }
 
   return text.trim();
@@ -162,11 +179,86 @@ function parseTimestamp(val: unknown): number {
   return 0;
 }
 
-async function runPosixPython<T>(conn: SshNodeConnection, script: string, timeoutMs = 15_000): Promise<T | null> {
-  const b64 = Buffer.from(script, 'utf8').toString('base64');
-  const cmd = `python3 -c "import base64;exec(base64.b64decode('${b64}').decode('utf-8'))"`;
+async function resolvePosixHome(conn: SshNodeConnection): Promise<string> {
+  const res = await conn.exec(`printf '%s\n' "$HOME"`, { timeoutMs: 6000 });
+  return res.stdout.split('\n').map((l) => l.trim()).filter(Boolean).pop()?.replace(/\/+$/, '') || '/root';
+}
+
+async function mapConcurrent<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = nextIdx++;
+        if (idx >= items.length) break;
+        results[idx] = await fn(items[idx]);
+      }
+    }),
+  );
+  return results;
+}
+
+function sftpReadSlice(sftp: SFTPWrapper, filePath: string, maxBytes: number, fromEnd = false): Promise<string | null> {
+  return new Promise((resolve) => {
+    sftp.stat(filePath, (stErr, stats) => {
+      if (stErr || !stats) return resolve(null);
+      const total = Number(stats.size || 0);
+      if (total <= 0) return resolve('');
+      const readLen = Math.min(total, maxBytes);
+      const offset = fromEnd && total > maxBytes ? total - maxBytes : 0;
+      sftp.open(filePath, 'r', (openErr, handle) => {
+        if (openErr || !handle) return resolve(null);
+        const buf = Buffer.allocUnsafe(readLen);
+        let filled = 0;
+        const readChunk = () => {
+          const want = Math.min(65_536, readLen - filled);
+          if (want <= 0) {
+            sftp.close(handle, () => resolve(buf.subarray(0, filled).toString('utf8').replace(/^\uFEFF/, '')));
+            return;
+          }
+          sftp.read(handle, buf, filled, want, offset + filled, (rErr, bytesRead) => {
+            if (rErr || !bytesRead || bytesRead <= 0) {
+              sftp.close(handle, () => resolve(buf.subarray(0, filled).toString('utf8').replace(/^\uFEFF/, '')));
+              return;
+            }
+            filled += bytesRead;
+            readChunk();
+          });
+        };
+        readChunk();
+      });
+    });
+  });
+}
+
+async function listPosixFilesByMtime(
+  conn: SshNodeConnection,
+  findExpr: string,
+  limit: number,
+  timeoutMs = 10_000,
+): Promise<Array<{ mtimeMs: number; filePath: string }>> {
+  // Zero-python3 pure POSIX find sorted by mtime DESC (immune to [gpu-queue] wrappers)
+  const cmd =
+    `(${findExpr} -printf '%T@\t%p\n' 2>/dev/null || ` +
+    `${findExpr} -exec stat -f '%m\t%N' {} + 2>/dev/null) | sort -rn | head -n ${limit}`;
   const res = await conn.exec(cmd, { timeoutMs });
-  return extractMarkedJson<T>(res.stdout);
+  const out: Array<{ mtimeMs: number; filePath: string }> = [];
+  for (const raw of res.stdout.split(/\r?\n/)) {
+    const tab = raw.indexOf('\t');
+    if (tab <= 0) continue;
+    const sec = Number(raw.slice(0, tab).trim());
+    const fp = raw.slice(tab + 1).trim();
+    if (!fp) continue;
+    out.push({ mtimeMs: Number.isFinite(sec) && sec > 0 ? Math.floor(sec * 1000) : Date.now(), filePath: fp });
+  }
+  return out;
 }
 
 function parseAgyTableOutput(stdout: string, nodeId: string, limit: number): RemoteSessionSummary[] {
@@ -312,46 +404,56 @@ Write-Output ('AGENTHUB_JSON:' + (@{ sessions = @($list) } | ConvertTo-Json -Dep
       }));
     }
 
+    // Prefer fast SFTP scan of transcript.jsonl directly (~300ms) instead of spawning the heavy
+    // `agy conversations list` CLI first (which can take 15-23s on low-memory edge nodes).
+    const home = await resolvePosixHome(conn);
+    const brainRoot = `${home}/.gemini/antigravity-cli/brain`;
+    const files = await listPosixFilesByMtime(
+      conn,
+      `find ${shellQuote(brainRoot)} -maxdepth 4 -type f -path '*/.system_generated/logs/transcript.jsonl'`,
+      safeLimit,
+    );
+    if (files.length > 0) {
+      const { sftp, release } = await conn.openSftp();
+      try {
+        const out = await mapConcurrent(files, 16, async (f): Promise<RemoteSessionSummary> => {
+          const sid = path.posix.basename(path.posix.dirname(path.posix.dirname(path.posix.dirname(f.filePath))));
+          const head = (await sftpReadSlice(sftp, f.filePath, 24_576)) || '';
+          let title = '';
+          for (const line of head.split(/\r?\n/)) {
+            if (!line.includes('"USER_INPUT"')) continue;
+            try {
+              const o = JSON.parse(line) as { type?: string; content?: unknown };
+              if (o.type === 'USER_INPUT' && typeof o.content === 'string') {
+                const cleaned = cleanUserPromptText(o.content.slice(0, 4000));
+                if (cleaned) {
+                  title = cleaned;
+                  break;
+                }
+              }
+            } catch {}
+          }
+          return {
+            sessionId: sid,
+            nodeId: node.id,
+            agent: 'agy',
+            title: title.replace(/\s+/g, ' ').slice(0, 60) || `会话 ${sid.slice(0, 8)}`,
+            cwd: '~',
+            updatedAt: f.mtimeMs,
+            sourcePath: f.filePath,
+          };
+        });
+        if (out.length > 0) return out;
+      } finally {
+        release();
+      }
+    }
+
     const res = await conn.exec(
       `${POSIX_ENV_INIT}agy conversations list --sort age --limit ${safeLimit} < /dev/null`,
-      { timeoutMs: 15_000 },
+      { timeoutMs: 8_000 },
     );
-    const fromCli = parseAgyTableOutput(res.stdout, node.id, safeLimit);
-    if (fromCli.length > 0) return fromCli;
-
-    const py = `
-import os, json, glob
-root = os.path.expanduser('~/.gemini/antigravity-cli/brain')
-items = []
-if os.path.isdir(root):
-    files = glob.glob(os.path.join(root, '*', '.system_generated', 'logs', 'transcript.jsonl'))
-    files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-    for f in files[:${safeLimit}]:
-        sid = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(f))))
-        title = ''
-        try:
-            with open(f, 'r', encoding='utf-8', errors='replace') as fp:
-                for line in fp:
-                    if '"USER_INPUT"' not in line: continue
-                    o = json.loads(line)
-                    if o.get('type') == 'USER_INPUT' and isinstance(o.get('content'), str):
-                        title = o['content'][:4000]
-                        break
-        except Exception:
-            pass
-        items.append({'sessionId': sid, 'title': title, 'cwd': '~', 'updatedAt': int(os.path.getmtime(f)*1000), 'sourcePath': f})
-print('AGENTHUB_JSON:' + json.dumps({'sessions': items}, ensure_ascii=False))
-`;
-    const fb = await runPosixPython<{ sessions?: Array<Record<string, unknown>> }>(conn, py);
-    return (fb?.sessions || []).map((s) => ({
-      sessionId: String(s.sessionId),
-      nodeId: node.id,
-      agent: 'agy',
-      title: cleanUserPromptText(String(s.title || '')).replace(/\s+/g, ' ').slice(0, 60) || `会话 ${String(s.sessionId).slice(0, 8)}`,
-      cwd: String(s.cwd || '~'),
-      updatedAt: Number(s.updatedAt) || Date.now(),
-      sourcePath: typeof s.sourcePath === 'string' ? s.sourcePath : undefined,
-    }));
+    return parseAgyTableOutput(res.stdout, node.id, safeLimit);
   }
 
   // ---------- PENGUIN ----------
@@ -448,90 +550,84 @@ Write-Output ('AGENTHUB_JSON:' + (@{ sessions = @($out) } | ConvertTo-Json -Dept
       }));
     }
 
-    const py = `
-import os, json, re
-root = os.path.expanduser('~/.codex')
-idx_map = {}
-idx_file = os.path.join(root, 'session_index.jsonl')
-if os.path.isfile(idx_file):
-    try:
-        with open(idx_file, 'r', encoding='utf-8', errors='replace') as fp:
-            for line in fp:
-                line = line.strip()
-                if not line: continue
-                try:
-                    o = json.loads(line)
-                    if o.get('id'):
-                        idx_map[o['id']] = o.get('thread_name') or ''
-                except Exception:
-                    pass
-    except Exception:
-        pass
+    const home = await resolvePosixHome(conn);
+    const codexRoot = `${home}/.codex`;
+    const files = await listPosixFilesByMtime(
+      conn,
+      `find ${shellQuote(`${codexRoot}/sessions`)} -type f -name '*.jsonl'`,
+      safeLimit,
+    );
+    if (files.length === 0) return [];
+    const { sftp, release } = await conn.openSftp();
+    try {
+      const idxMap = new Map<string, string>();
+      const idxRaw = (await sftpReadSlice(sftp, `${codexRoot}/session_index.jsonl`, 512 * 1024, true)) || '';
+      for (const line of idxRaw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const o = JSON.parse(trimmed) as { id?: string; thread_name?: string };
+          if (o.id) idxMap.set(String(o.id), String(o.thread_name || ''));
+        } catch {}
+      }
 
-sess_dir = os.path.join(root, 'sessions')
-files = []
-if os.path.isdir(sess_dir):
-    for dp, _, fns in os.walk(sess_dir):
-        for fn in fns:
-            if fn.endswith('.jsonl'):
-                p = os.path.join(dp, fn)
-                try:
-                    files.append((os.path.getmtime(p), p))
-                except Exception:
-                    pass
-files.sort(key=lambda x: x[0], reverse=True)
+      const skipP = ['<environment_context>', '<skills_instructions>', '<permissions', '<collaboration_mode>', '<user_instructions>', '# AGENTS.md'];
+      const uuidRe = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 
-skip_p = ('<environment_context>', '<skills_instructions>', '<permissions', '<collaboration_mode>', '<user_instructions>', '# AGENTS.md')
-out = []
-uuid_re = re.compile(r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.jsonl$', re.I)
-
-for mtime, p in files[:${safeLimit}]:
-    sid, cwd, model, first_user = '', '~', '', ''
-    try:
-        with open(p, 'r', encoding='utf-8', errors='replace') as fp:
-            for i, line in enumerate(fp):
-                if i > 50: break
-                line = line.strip()
-                if not line: continue
-                try:
-                    o = json.loads(line)
-                except Exception:
-                    continue
-                t = o.get('type')
-                pl = o.get('payload') or {}
-                if t == 'session_meta':
-                    sid = pl.get('id') or pl.get('session_id') or sid
-                    cwd = pl.get('cwd') or cwd
-                elif t == 'event_msg' and pl.get('type') == 'thread_settings_applied':
-                    ts = pl.get('thread_settings') or {}
-                    if ts.get('model'): model = str(ts['model'])
-                elif not first_user and t == 'response_item' and pl.get('type') == 'message' and pl.get('role') == 'user':
-                    parts = [c.get('text', '') for c in (pl.get('content') or []) if isinstance(c, dict) and c.get('text')]
-                    txt = '\\n'.join(parts).strip()
-                    if txt and not txt.startswith(skip_p):
-                        first_user = txt[:4000]
-    except Exception:
-        pass
-    if not sid:
-        m = uuid_re.search(os.path.basename(p))
-        if m: sid = m.group(1)
-    if not sid: continue
-    title = idx_map.get(sid) or first_user
-    out.append({'sessionId': sid, 'title': title, 'cwd': cwd, 'model': model, 'updatedAt': int(mtime * 1000), 'sourcePath': p})
-
-print('AGENTHUB_JSON:' + json.dumps({'sessions': out}, ensure_ascii=False))
-`;
-    const data = await runPosixPython<{ sessions?: Array<Record<string, unknown>> }>(conn, py, 18_000);
-    return (data?.sessions || []).map((s) => ({
-      sessionId: String(s.sessionId),
-      nodeId: node.id,
-      agent: 'codex',
-      title: cleanUserPromptText(String(s.title || '')).replace(/\s+/g, ' ').slice(0, 72) || `Codex 会话 ${String(s.sessionId).slice(0, 8)}`,
-      cwd: String(s.cwd || '~'),
-      model: typeof s.model === 'string' && s.model ? s.model : undefined,
-      updatedAt: Number(s.updatedAt) || Date.now(),
-      sourcePath: typeof s.sourcePath === 'string' ? s.sourcePath : undefined,
-    }));
+      const parsed = await mapConcurrent(files, 16, async (f): Promise<RemoteSessionSummary | null> => {
+        let sid = '';
+        let cwd = '~';
+        let model = '';
+        let firstUser = '';
+        const head = (await sftpReadSlice(sftp, f.filePath, 40_960)) || '';
+        const lines = head.split(/\r?\n/);
+        for (let i = 0; i < Math.min(lines.length, 60); i++) {
+          const trimmed = lines[i].trim();
+          if (!trimmed) continue;
+          try {
+            const o = JSON.parse(trimmed) as { type?: string; payload?: Record<string, unknown> };
+            const t = o.type;
+            const pl = o.payload || {};
+            if (t === 'session_meta') {
+              sid = String(pl.id || pl.session_id || sid || '');
+              if (pl.cwd) cwd = String(pl.cwd);
+            } else if (t === 'event_msg' && pl.type === 'thread_settings_applied') {
+              const ts = (pl.thread_settings || {}) as Record<string, unknown>;
+              if (ts.model) model = String(ts.model);
+            } else if (!firstUser && t === 'response_item' && pl.type === 'message' && pl.role === 'user') {
+              const parts = Array.isArray(pl.content)
+                ? pl.content
+                    .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object' && (c as Record<string, unknown>).text))
+                    .map((c) => String(c.text))
+                : [];
+              const txt = parts.join('\n').trim();
+              if (txt && !skipP.some((p) => txt.startsWith(p))) {
+                firstUser = txt.slice(0, 4000);
+              }
+            }
+          } catch {}
+        }
+        if (!sid) {
+          const m = path.posix.basename(f.filePath).match(uuidRe);
+          if (m) sid = m[1];
+        }
+        if (!sid) return null;
+        const rawTitle = idxMap.get(sid) || firstUser;
+        return {
+          sessionId: sid,
+          nodeId: node.id,
+          agent: 'codex',
+          title: cleanUserPromptText(rawTitle).replace(/\s+/g, ' ').slice(0, 72) || `Codex 会话 ${sid.slice(0, 8)}`,
+          cwd,
+          model: model || undefined,
+          updatedAt: f.mtimeMs,
+          sourcePath: f.filePath,
+        };
+      });
+      return parsed.filter((s): s is RemoteSessionSummary => Boolean(s));
+    } finally {
+      release();
+    }
   }
 
   // ---------- CLAUDE ----------
@@ -622,96 +718,97 @@ Write-Output ('AGENTHUB_JSON:' + (@{ sessions = @($out) } | ConvertTo-Json -Dept
       }));
     }
 
-    const py = `
-import os, json
-root = os.path.expanduser('~/.claude')
-hist_map = {}
-hist_file = os.path.join(root, 'history.jsonl')
-if os.path.isfile(hist_file):
-    try:
-        with open(hist_file, 'r', encoding='utf-8', errors='replace') as fp:
-            for line in fp:
-                line = line.strip()
-                if not line: continue
-                try:
-                    o = json.loads(line)
-                    sid = o.get('sessionId')
-                    if sid and sid not in hist_map:
-                        hist_map[sid] = (o.get('display') or '', o.get('project') or '')
-                except Exception:
-                    pass
-    except Exception:
-        pass
+    const home = await resolvePosixHome(conn);
+    const claudeRoot = `${home}/.claude`;
+    const files = await listPosixFilesByMtime(
+      conn,
+      `find ${shellQuote(`${claudeRoot}/projects`)} -name subagents -prune -o -type f -name '*.jsonl' ! -name 'agent-*'`,
+      safeLimit,
+    );
+    if (files.length === 0) return [];
+    const { sftp, release } = await conn.openSftp();
+    try {
+      const histMap = new Map<string, { display: string; project: string }>();
+      const histRaw = (await sftpReadSlice(sftp, `${claudeRoot}/history.jsonl`, 512 * 1024, true)) || '';
+      for (const line of histRaw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const o = JSON.parse(trimmed) as { sessionId?: string; display?: string; project?: string };
+          if (o.sessionId && !histMap.has(o.sessionId)) {
+            histMap.set(o.sessionId, { display: String(o.display || ''), project: String(o.project || '') });
+          }
+        } catch {}
+      }
 
-proj_dir = os.path.join(root, 'projects')
-files = []
-if os.path.isdir(proj_dir):
-    for dp, dns, fns in os.walk(proj_dir):
-        dns[:] = [d for d in dns if d != 'subagents']
-        for fn in fns:
-            if fn.endswith('.jsonl') and not fn.startswith('agent-'):
-                p = os.path.join(dp, fn)
-                try:
-                    files.append((os.path.getmtime(p), p))
-                except Exception:
-                    pass
-files.sort(key=lambda x: x[0], reverse=True)
+      const skipP = ['<local-command-', '<command-name>', '<system-reminder>'];
 
-skip_p = ('<local-command-', '<command-name>', '<system-reminder>')
-out = []
-for mtime, p in files[:${safeLimit}]:
-    sid = os.path.splitext(os.path.basename(p))[0]
-    cwd, model, first_user = '', '', ''
-    try:
-        with open(p, 'r', encoding='utf-8', errors='replace') as fp:
-            for i, line in enumerate(fp):
-                if i > 60: break
-                line = line.strip()
-                if not line: continue
-                try:
-                    o = json.loads(line)
-                except Exception:
-                    continue
-                if not cwd and o.get('cwd'):
-                    cwd = str(o['cwd'])
-                t = o.get('type')
-                if not model and t == 'assistant':
-                    m = (o.get('message') or {}).get('model')
-                    if m: model = str(m)
-                if not model and t == 'attachment':
-                    att = o.get('attachment') or {}
-                    if att.get('type') == 'model':
-                        mid = ((att.get('identity') or {}).get('modelId'))
-                        if mid: model = str(mid)
-                if not first_user and t == 'user' and not o.get('isMeta') and not o.get('isSidechain') and not o.get('isCompactSummary') and not o.get('isVisibleInTranscriptOnly'):
-                    content = (o.get('message') or {}).get('content')
-                    txt = ''
-                    if isinstance(content, str):
-                        txt = content
-                    elif isinstance(content, list):
-                        txt = '\\n'.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text' and b.get('text'))
-                    txt = txt.strip()
-                    if txt and not txt.startswith(skip_p):
-                        first_user = txt[:4000]
-    except Exception:
-        pass
-    h_title, h_cwd = hist_map.get(sid, ('', ''))
-    title = h_title or first_user
-    out.append({'sessionId': sid, 'title': title, 'cwd': cwd or h_cwd or '~', 'model': model, 'updatedAt': int(mtime * 1000), 'sourcePath': p})
-
-print('AGENTHUB_JSON:' + json.dumps({'sessions': out}, ensure_ascii=False))
-`;
-    const data = await runPosixPython<{ sessions?: Array<Record<string, unknown>> }>(conn, py, 18_000);
-    return (data?.sessions || []).map((s) => ({
-      sessionId: String(s.sessionId),
-      nodeId: node.id,
-      agent: 'claude',
-      title: cleanUserPromptText(String(s.title || '')).replace(/\s+/g, ' ').slice(0, 72) || `Claude 会话 ${String(s.sessionId).slice(0, 8)}`,
-      cwd: String(s.cwd || '~'),
-      model: typeof s.model === 'string' && s.model ? s.model : undefined,
-      updatedAt: Number(s.updatedAt) || Date.now(),
-      sourcePath: typeof s.sourcePath === 'string' ? s.sourcePath : undefined,
-    }));
+      return await mapConcurrent(files, 16, async (f): Promise<RemoteSessionSummary> => {
+        const sid = path.posix.basename(f.filePath, '.jsonl');
+        let cwd = '';
+        let model = '';
+        let firstUser = '';
+        const head = (await sftpReadSlice(sftp, f.filePath, 49_152)) || '';
+        const lines = head.split(/\r?\n/);
+        for (let i = 0; i < Math.min(lines.length, 65); i++) {
+          const trimmed = lines[i].trim();
+          if (!trimmed) continue;
+          try {
+            const o = JSON.parse(trimmed) as Record<string, unknown>;
+            if (!cwd && o.cwd) cwd = String(o.cwd);
+            const t = o.type;
+            if (!model && t === 'assistant') {
+              const m = (o.message as Record<string, unknown> | undefined)?.model;
+              if (m) model = String(m);
+            }
+            if (!model && t === 'attachment') {
+              const att = o.attachment as Record<string, unknown> | undefined;
+              if (att?.type === 'model') {
+                const mid = (att.identity as Record<string, unknown> | undefined)?.modelId;
+                if (mid) model = String(mid);
+              }
+            }
+            if (
+              !firstUser &&
+              t === 'user' &&
+              !o.isMeta &&
+              !o.isSidechain &&
+              !o.isCompactSummary &&
+              !o.isVisibleInTranscriptOnly
+            ) {
+              const content = (o.message as Record<string, unknown> | undefined)?.content;
+              let txt = '';
+              if (typeof content === 'string') {
+                txt = content;
+              } else if (Array.isArray(content)) {
+                txt = content
+                  .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object' && (b as Record<string, unknown>).type === 'text' && (b as Record<string, unknown>).text))
+                  .map((b) => String(b.text))
+                  .join('\n');
+              }
+              txt = txt.trim();
+              if (txt && !skipP.some((p) => txt.startsWith(p))) {
+                firstUser = txt.slice(0, 4000);
+              }
+            }
+          } catch {}
+        }
+        const h = histMap.get(sid);
+        const rawTitle = h?.display || firstUser;
+        return {
+          sessionId: sid,
+          nodeId: node.id,
+          agent: 'claude',
+          title: cleanUserPromptText(rawTitle).replace(/\s+/g, ' ').slice(0, 72) || `Claude 会话 ${sid.slice(0, 8)}`,
+          cwd: cwd || h?.project || '~',
+          model: model || undefined,
+          updatedAt: f.mtimeMs,
+          sourcePath: f.filePath,
+        };
+      });
+    } finally {
+      release();
+    }
   }
 
   return [];
@@ -804,36 +901,34 @@ Write-Output ('AGENTHUB_JSON:' + (@{ cwd = '~'; messages = @($msgs) } | ConvertT
       };
     }
 
-    const py = `
-import os, json
-sid = ${JSON.stringify(sessionId)}
-tf = os.path.expanduser(f'~/.gemini/antigravity-cli/brain/{sid}/.system_generated/logs/transcript.jsonl')
-msgs = []
-if os.path.isfile(tf):
-    with open(tf, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp:
-            line = line.strip()
-            if not line: continue
-            try:
-                o = json.loads(line)
-            except Exception:
-                continue
-            t = o.get('type')
-            if t == 'USER_INPUT' and isinstance(o.get('content'), str) and o['content'].strip():
-                msgs.append({'role': 'user', 'content': o['content'], 'createdAt': o.get('created_at') or ''})
-            elif t == 'PLANNER_RESPONSE' and isinstance(o.get('content'), str) and o['content'].strip():
-                msgs.append({'role': 'assistant', 'content': o['content'], 'model': o.get('model') or '', 'createdAt': o.get('created_at') or ''})
-print('AGENTHUB_JSON:' + json.dumps({'cwd': '~', 'messages': msgs[-200:]}, ensure_ascii=False))
-`;
-    const data = await runPosixPython<{ messages?: Array<Record<string, unknown>> }>(conn, py, 20_000);
-    const messages = mergeAssistantTurns(
-      (data?.messages || []).map((m) => ({
-        role: m.role === 'user' ? 'user' : 'assistant',
-        content: String(m.content || ''),
-        model: typeof m.model === 'string' && m.model ? m.model : undefined,
-        createdAt: parseTimestamp(m.createdAt) || Date.now(),
-      })),
-    );
+    const home = await resolvePosixHome(conn);
+    const tf = `${home}/.gemini/antigravity-cli/brain/${sessionId}/.system_generated/logs/transcript.jsonl`;
+    const { sftp, release } = await conn.openSftp();
+    let raw = '';
+    try {
+      raw = (await sftpReadSlice(sftp, tf, 6 * 1024 * 1024, true)) || '';
+    } finally {
+      release();
+    }
+    const rawMsgs: RemoteSessionMessage[] = [];
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const o = JSON.parse(trimmed) as { type?: string; content?: unknown; model?: string; created_at?: string };
+        if (o.type === 'USER_INPUT' && typeof o.content === 'string' && o.content.trim()) {
+          rawMsgs.push({ role: 'user', content: o.content, createdAt: parseTimestamp(o.created_at) || Date.now() });
+        } else if (o.type === 'PLANNER_RESPONSE' && typeof o.content === 'string' && o.content.trim()) {
+          rawMsgs.push({
+            role: 'assistant',
+            content: o.content,
+            model: o.model ? String(o.model) : undefined,
+            createdAt: parseTimestamp(o.created_at) || Date.now(),
+          });
+        }
+      } catch {}
+    }
+    const messages = mergeAssistantTurns(rawMsgs.slice(-200));
     const firstTitle = messages.find((m) => m.role === 'user')?.content.replace(/\s+/g, ' ').slice(0, 60);
     return {
       session: {
@@ -932,68 +1027,68 @@ Write-Output ('AGENTHUB_JSON:' + (@{ cwd = $cwd; model = $model; sourcePath = $t
       };
     }
 
-    const py = `
-import os, json
-root = os.path.realpath(os.path.expanduser('~/.codex'))
-sid = ${JSON.stringify(sessionId)}
-hint = ${JSON.stringify(sourcePath || '')}
-target = ''
-if hint:
-    rp = os.path.realpath(hint)
-    if rp.startswith(root + os.sep) and os.path.isfile(rp):
-        target = rp
-if not target:
-    sess_dir = os.path.join(root, 'sessions')
-    if os.path.isdir(sess_dir):
-        for dp, _, fns in os.walk(sess_dir):
-            for fn in fns:
-                if sid in fn and fn.endswith('.jsonl'):
-                    target = os.path.join(dp, fn)
-                    break
-            if target: break
-
-cwd, model, msgs = '~', '', []
-if target:
-    with open(target, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp:
-            line = line.strip()
-            if not line: continue
-            try:
-                o = json.loads(line)
-            except Exception:
-                continue
-            t = o.get('type')
-            pl = o.get('payload') or {}
-            if t == 'session_meta' and pl.get('cwd'):
-                cwd = str(pl['cwd'])
-            elif t == 'event_msg' and pl.get('type') == 'thread_settings_applied':
-                ts = pl.get('thread_settings') or {}
-                if ts.get('model'): model = str(ts['model'])
-            elif t == 'response_item' and pl.get('type') == 'message' and pl.get('role') in ('user', 'assistant'):
-                parts = []
-                for c in (pl.get('content') or []):
-                    if isinstance(c, dict) and c.get('type') in ('input_text', 'output_text', 'text') and c.get('text'):
-                        parts.append(str(c['text']))
-                txt = '\\n'.join(parts).strip()
-                if txt:
-                    msgs.append({'role': pl['role'], 'content': txt, 'model': model, 'createdAt': o.get('timestamp') or ''})
-
-print('AGENTHUB_JSON:' + json.dumps({'cwd': cwd, 'model': model, 'sourcePath': target, 'messages': msgs[-200:]}, ensure_ascii=False))
-`;
-    const data = await runPosixPython<{
-      cwd?: string;
-      model?: string;
-      sourcePath?: string;
-      messages?: Array<Record<string, unknown>>;
-    }>(conn, py, 20_000);
-    const messages = mergeAssistantTurns(
-      (data?.messages || []).map((m) => ({
-        role: m.role === 'user' ? 'user' : 'assistant',
-        content: String(m.content || ''),
-        model: typeof m.model === 'string' && m.model ? m.model : undefined,
-        createdAt: parseTimestamp(m.createdAt) || Date.now(),
-      })),
-    );
+    const home = await resolvePosixHome(conn);
+    const codexRoot = `${home}/.codex`;
+    let target = '';
+    if (sourcePath && sourcePath.startsWith(`${codexRoot}/`) && !sourcePath.includes('..')) {
+      target = sourcePath;
+    }
+    if (!target) {
+      const fRes = await conn.exec(
+        `find ${shellQuote(`${codexRoot}/sessions`)} -type f -name ${shellQuote(`*${sessionId}*.jsonl`)} 2>/dev/null | head -n 1`,
+        { timeoutMs: 8000 },
+      );
+      target = fRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)[0] || '';
+    }
+    let cwd = '~';
+    let model = '';
+    const rawMsgs: RemoteSessionMessage[] = [];
+    if (target) {
+      const { sftp, release } = await conn.openSftp();
+      let raw = '';
+      try {
+        raw = (await sftpReadSlice(sftp, target, 8 * 1024 * 1024, true)) || '';
+      } finally {
+        release();
+      }
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const o = JSON.parse(trimmed) as { type?: string; timestamp?: string; payload?: Record<string, unknown> };
+          const t = o.type;
+          const pl = o.payload || {};
+          if (t === 'session_meta' && pl.cwd) {
+            cwd = String(pl.cwd);
+          } else if (t === 'event_msg' && pl.type === 'thread_settings_applied') {
+            const ts = (pl.thread_settings || {}) as Record<string, unknown>;
+            if (ts.model) model = String(ts.model);
+          } else if (t === 'response_item' && pl.type === 'message' && (pl.role === 'user' || pl.role === 'assistant')) {
+            const parts: string[] = [];
+            for (const c of Array.isArray(pl.content) ? pl.content : []) {
+              if (
+                c &&
+                typeof c === 'object' &&
+                ['input_text', 'output_text', 'text'].includes(String((c as Record<string, unknown>).type || '')) &&
+                (c as Record<string, unknown>).text
+              ) {
+                parts.push(String((c as Record<string, unknown>).text));
+              }
+            }
+            const txt = parts.join('\n').trim();
+            if (txt) {
+              rawMsgs.push({
+                role: pl.role,
+                content: txt,
+                model: model || undefined,
+                createdAt: parseTimestamp(o.timestamp) || Date.now(),
+              });
+            }
+          }
+        } catch {}
+      }
+    }
+    const messages = mergeAssistantTurns(rawMsgs.slice(-200));
     const firstTitle = messages.find((m) => m.role === 'user')?.content.replace(/\s+/g, ' ').slice(0, 60);
     return {
       session: {
@@ -1001,11 +1096,11 @@ print('AGENTHUB_JSON:' + json.dumps({'cwd': cwd, 'model': model, 'sourcePath': t
         nodeId: node.id,
         agent: 'codex',
         title: firstTitle || `Codex 会话 ${sessionId.slice(0, 8)}`,
-        cwd: data?.cwd || '~',
-        model: data?.model || undefined,
+        cwd,
+        model: model || undefined,
         updatedAt: messages[messages.length - 1]?.createdAt || Date.now(),
         messageCount: messages.length,
-        sourcePath: data?.sourcePath || sourcePath,
+        sourcePath: target || sourcePath,
       },
       messages,
     };
@@ -1106,77 +1201,80 @@ Write-Output ('AGENTHUB_JSON:' + (@{ cwd = $cwd; model = $model; sourcePath = $t
       };
     }
 
-    const py = `
-import os, json
-root = os.path.realpath(os.path.expanduser('~/.claude'))
-sid = ${JSON.stringify(sessionId)}
-hint = ${JSON.stringify(sourcePath || '')}
-target = ''
-if hint:
-    rp = os.path.realpath(hint)
-    if rp.startswith(root + os.sep) and os.path.isfile(rp):
-        target = rp
-if not target:
-    proj_dir = os.path.join(root, 'projects')
-    if os.path.isdir(proj_dir):
-        for dp, dns, fns in os.walk(proj_dir):
-            dns[:] = [d for d in dns if d != 'subagents']
-            if f'{sid}.jsonl' in fns:
-                target = os.path.join(dp, f'{sid}.jsonl')
-                break
-
-cwd, model, msgs = '~', '', []
-if target:
-    with open(target, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp:
-            line = line.strip()
-            if not line: continue
-            try:
-                o = json.loads(line)
-            except Exception:
-                continue
-            if o.get('cwd'): cwd = str(o['cwd'])
-            if o.get('isSidechain') or o.get('isCompactSummary') or o.get('isVisibleInTranscriptOnly'): continue
-            t = o.get('type')
-            if t == 'user' and not o.get('isMeta'):
-                content = (o.get('message') or {}).get('content')
-                txt = ''
-                if isinstance(content, str):
-                    txt = content
-                elif isinstance(content, list):
-                    txt = '\\n'.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text' and b.get('text'))
-                txt = txt.strip()
-                if txt:
-                    msgs.append({'role': 'user', 'content': txt, 'createdAt': o.get('timestamp') or ''})
-            elif t == 'assistant':
-                msg = o.get('message') or {}
-                if msg.get('model'): model = str(msg['model'])
-                content = msg.get('content')
-                txt = ''
-                if isinstance(content, str):
-                    txt = content
-                elif isinstance(content, list):
-                    txt = '\\n'.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text' and b.get('text'))
-                txt = txt.strip()
-                if txt:
-                    msgs.append({'role': 'assistant', 'content': txt, 'model': model, 'createdAt': o.get('timestamp') or ''})
-
-print('AGENTHUB_JSON:' + json.dumps({'cwd': cwd, 'model': model, 'sourcePath': target, 'messages': msgs[-200:]}, ensure_ascii=False))
-`;
-    const data = await runPosixPython<{
-      cwd?: string;
-      model?: string;
-      sourcePath?: string;
-      messages?: Array<Record<string, unknown>>;
-    }>(conn, py, 20_000);
-    const messages = mergeAssistantTurns(
-      (data?.messages || []).map((m) => ({
-        role: m.role === 'user' ? 'user' : 'assistant',
-        content: String(m.content || ''),
-        model: typeof m.model === 'string' && m.model ? m.model : undefined,
-        createdAt: parseTimestamp(m.createdAt) || Date.now(),
-      })),
-    );
+    const home = await resolvePosixHome(conn);
+    const claudeRoot = `${home}/.claude`;
+    let target = '';
+    if (sourcePath && sourcePath.startsWith(`${claudeRoot}/`) && !sourcePath.includes('..')) {
+      target = sourcePath;
+    }
+    if (!target) {
+      const fRes = await conn.exec(
+        `find ${shellQuote(`${claudeRoot}/projects`)} -name subagents -prune -o -type f -name ${shellQuote(`${sessionId}.jsonl`)} -print 2>/dev/null | head -n 1`,
+        { timeoutMs: 8000 },
+      );
+      target = fRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)[0] || '';
+    }
+    let cwd = '~';
+    let model = '';
+    const rawMsgs: RemoteSessionMessage[] = [];
+    if (target) {
+      const { sftp, release } = await conn.openSftp();
+      let raw = '';
+      try {
+        raw = (await sftpReadSlice(sftp, target, 8 * 1024 * 1024, true)) || '';
+      } finally {
+        release();
+      }
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const o = JSON.parse(trimmed) as Record<string, unknown>;
+          if (o.cwd) cwd = String(o.cwd);
+          if (o.isSidechain || o.isCompactSummary || o.isVisibleInTranscriptOnly) continue;
+          const t = o.type;
+          if (t === 'user' && !o.isMeta) {
+            const content = (o.message as Record<string, unknown> | undefined)?.content;
+            let txt = '';
+            if (typeof content === 'string') {
+              txt = content;
+            } else if (Array.isArray(content)) {
+              txt = content
+                .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object' && (b as Record<string, unknown>).type === 'text' && (b as Record<string, unknown>).text))
+                .map((b) => String(b.text))
+                .join('\n');
+            }
+            txt = txt.trim();
+            if (txt) {
+              rawMsgs.push({ role: 'user', content: txt, createdAt: parseTimestamp(o.timestamp) || Date.now() });
+            }
+          } else if (t === 'assistant') {
+            const msg = (o.message || {}) as Record<string, unknown>;
+            if (msg.model) model = String(msg.model);
+            const content = msg.content;
+            let txt = '';
+            if (typeof content === 'string') {
+              txt = content;
+            } else if (Array.isArray(content)) {
+              txt = content
+                .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object' && (b as Record<string, unknown>).type === 'text' && (b as Record<string, unknown>).text))
+                .map((b) => String(b.text))
+                .join('\n');
+            }
+            txt = txt.trim();
+            if (txt) {
+              rawMsgs.push({
+                role: 'assistant',
+                content: txt,
+                model: model || undefined,
+                createdAt: parseTimestamp(o.timestamp) || Date.now(),
+              });
+            }
+          }
+        } catch {}
+      }
+    }
+    const messages = mergeAssistantTurns(rawMsgs.slice(-200));
     const firstTitle = messages.find((m) => m.role === 'user')?.content.replace(/\s+/g, ' ').slice(0, 60);
     return {
       session: {
@@ -1184,11 +1282,11 @@ print('AGENTHUB_JSON:' + json.dumps({'cwd': cwd, 'model': model, 'sourcePath': t
         nodeId: node.id,
         agent: 'claude',
         title: firstTitle || `Claude 会话 ${sessionId.slice(0, 8)}`,
-        cwd: data?.cwd || '~',
-        model: data?.model || undefined,
+        cwd,
+        model: model || undefined,
         updatedAt: messages[messages.length - 1]?.createdAt || Date.now(),
         messageCount: messages.length,
-        sourcePath: data?.sourcePath || sourcePath,
+        sourcePath: target || sourcePath,
       },
       messages,
     };

@@ -955,6 +955,144 @@ export class HubStore {
     return Number(res.changes || 0);
   }
 
+  // ---------- Central Skill Settings & Per-Project Skill Configs ----------
+  normalizeProjectCwd(cwd: string): string {
+    const clean = (cwd || '~').trim();
+    if (!clean || clean === '~') return '~';
+    if (clean === '/' || /^[a-zA-Z]:[\/]?$/.test(clean)) return clean;
+    return clean.replace(/[\/]+$/, '');
+  }
+
+  getSkillSetting(skillId: string): {
+    skillId: string;
+    defaultEnabled: boolean;
+    source: 'manual' | 'github' | 'node';
+    sourceRef: string;
+    updatedAt: number;
+  } | null {
+    const row = this.db
+      .prepare('SELECT skill_id, default_enabled, source, source_ref, updated_at FROM skill_settings WHERE skill_id = ?')
+      .get(skillId) as
+      | { skill_id?: string; default_enabled?: number; source?: string; source_ref?: string; updated_at?: number }
+      | undefined;
+    if (!row?.skill_id) return null;
+    const src = row.source === 'github' || row.source === 'node' ? row.source : 'manual';
+    return {
+      skillId: String(row.skill_id),
+      defaultEnabled: Boolean(row.default_enabled),
+      source: src,
+      sourceRef: String(row.source_ref || ''),
+      updatedAt: Number(row.updated_at || 0),
+    };
+  }
+
+  listSkillSettings(): Map<
+    string,
+    { defaultEnabled: boolean; source: 'manual' | 'github' | 'node'; sourceRef: string; updatedAt: number }
+  > {
+    const rows = this.db
+      .prepare('SELECT skill_id, default_enabled, source, source_ref, updated_at FROM skill_settings')
+      .all() as Array<{
+      skill_id?: string;
+      default_enabled?: number;
+      source?: string;
+      source_ref?: string;
+      updated_at?: number;
+    }>;
+    const map = new Map<
+      string,
+      { defaultEnabled: boolean; source: 'manual' | 'github' | 'node'; sourceRef: string; updatedAt: number }
+    >();
+    for (const r of rows) {
+      if (!r.skill_id) continue;
+      const src = r.source === 'github' || r.source === 'node' ? r.source : 'manual';
+      map.set(String(r.skill_id), {
+        defaultEnabled: Boolean(r.default_enabled),
+        source: src,
+        sourceRef: String(r.source_ref || ''),
+        updatedAt: Number(r.updated_at || 0),
+      });
+    }
+    return map;
+  }
+
+  upsertSkillSetting(input: {
+    skillId: string;
+    defaultEnabled?: boolean;
+    source?: 'manual' | 'github' | 'node';
+    sourceRef?: string;
+  }) {
+    const existing = this.getSkillSetting(input.skillId);
+    const defaultEnabled = input.defaultEnabled ?? existing?.defaultEnabled ?? false;
+    const source = input.source ?? existing?.source ?? 'manual';
+    const sourceRef = input.sourceRef ?? existing?.sourceRef ?? '';
+    this.db
+      .prepare(
+        `INSERT INTO skill_settings (skill_id, default_enabled, source, source_ref, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(skill_id) DO UPDATE SET
+           default_enabled = excluded.default_enabled,
+           source = excluded.source,
+           source_ref = excluded.source_ref,
+           updated_at = excluded.updated_at`,
+      )
+      .run(input.skillId, defaultEnabled ? 1 : 0, source, sourceRef, Date.now());
+  }
+
+  deleteSkillSetting(skillId: string) {
+    this.db.prepare('DELETE FROM skill_settings WHERE skill_id = ?').run(skillId);
+    // Clean deleted skill ID from all project configs
+    const rows = this.db
+      .prepare('SELECT node_id, cwd, enabled_skills_json, disabled_skills_json FROM project_configs')
+      .all() as Array<{
+      node_id?: string;
+      cwd?: string;
+      enabled_skills_json?: string;
+      disabled_skills_json?: string;
+    }>;
+    const upd = this.db.prepare(
+      'UPDATE project_configs SET enabled_skills_json = ?, disabled_skills_json = ?, updated_at = ? WHERE node_id = ? AND cwd = ?',
+    );
+    for (const r of rows) {
+      if (!r.node_id || !r.cwd) continue;
+      const en = parseJson<string[]>(r.enabled_skills_json, []);
+      const dis = parseJson<string[]>(r.disabled_skills_json, []);
+      const nextEn = en.filter((x) => x !== skillId);
+      const nextDis = dis.filter((x) => x !== skillId);
+      if (nextEn.length !== en.length || nextDis.length !== dis.length) {
+        upd.run(JSON.stringify(nextEn), JSON.stringify(nextDis), Date.now(), r.node_id, r.cwd);
+      }
+    }
+  }
+
+  getProjectSkillConfig(nodeId: string, cwd: string): { enabledSkills: string[]; disabledSkills: string[] } {
+    const normCwd = this.normalizeProjectCwd(cwd);
+    const row = this.db
+      .prepare('SELECT enabled_skills_json, disabled_skills_json FROM project_configs WHERE node_id = ? AND cwd = ?')
+      .get(nodeId, normCwd) as { enabled_skills_json?: string; disabled_skills_json?: string } | undefined;
+    if (!row) return { enabledSkills: [], disabledSkills: [] };
+    return {
+      enabledSkills: parseJson<string[]>(row.enabled_skills_json, []),
+      disabledSkills: parseJson<string[]>(row.disabled_skills_json, []),
+    };
+  }
+
+  setProjectSkillConfig(nodeId: string, cwd: string, enabledSkills: string[], disabledSkills: string[]) {
+    const normCwd = this.normalizeProjectCwd(cwd);
+    const cleanEn = Array.from(new Set(enabledSkills.filter(Boolean)));
+    const cleanDis = Array.from(new Set(disabledSkills.filter((x) => x && !cleanEn.includes(x))));
+    this.db
+      .prepare(
+        `INSERT INTO project_configs (node_id, cwd, enabled_skills_json, disabled_skills_json, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(node_id, cwd) DO UPDATE SET
+           enabled_skills_json = excluded.enabled_skills_json,
+           disabled_skills_json = excluded.disabled_skills_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(nodeId, normCwd, JSON.stringify(cleanEn), JSON.stringify(cleanDis), Date.now());
+  }
+
   // ---------- Persistent Model Cache ----------
   getCachedModels(nodeId: string, agent: AgentType): { models: ModelOption[]; live: boolean; updatedAt: number } | null {
     const key = `${nodeId}:${agent}`;

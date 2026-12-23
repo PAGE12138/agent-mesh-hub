@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import type { AgentType, AgyQuotaGroup, AgyQuotaReport, ChatAttachment, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, RemoteSessionMessage, SlashCommandOption } from '@agenthub/shared';
+import type { AgentType, AgyQuotaGroup, AgyQuotaReport, ChatAttachment, DelegationRecord, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, RemoteSessionMessage, SlashCommandOption } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { shellQuote } from '../ssh/node-pool.js';
@@ -20,6 +20,20 @@ import {
   readRemoteAgentConfig,
   updateRemoteAgentConfig,
 } from '../ssh/agent-config.js';
+import {
+  deleteHubSkill,
+  getHubSkill,
+  importSkillFromRemoteNode,
+  importSkillsFromGitHub,
+  listHubSkills,
+  patchHubSkill,
+  readProjectConfig,
+  resolveEffectiveProjectSkills,
+  scanRemoteNodeSkills,
+  syncSkillsToRemoteNode,
+  upsertHubSkill,
+  writeProjectAgentsMd,
+} from '../skills/hub-skills.js';
 import { estimateTokens, runHeadlessAgent } from '../chat/agent-runner.js';
 import { startPeerDelegation } from '../chat/delegation-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
@@ -1163,14 +1177,41 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const cwd = (q.cwd || '~').trim() || '~';
     const forceRefresh = q.refresh === '1' || q.refresh === 'true';
     const cacheKey = `${id}:${agent}:${cwd}`;
+    const mergeCentralSkills = (baseCmds: SlashCommandOption[]): SlashCommandOption[] => {
+      // ALL central Hub skills are invocable via `/skill-id` on EVERY server (synced on demand!)
+      const allCentral = listHubSkills(store);
+      if (allCentral.length === 0) return baseCmds;
+      const centralMap = new Map<string, SlashCommandOption>();
+      for (const sk of allCentral) {
+        const slashName = `/${sk.id}`;
+        centralMap.set(slashName.toLowerCase(), {
+          name: slashName,
+          label: sk.description || sk.name,
+          category: 'skill',
+          sourcePath: `hub://${sk.id}`,
+          insertOnly: true,
+        });
+      }
+      // Deduplicate against remote-discovered entries (Hub central skill takes precedence)
+      const filteredBase = baseCmds.filter((c) => !centralMap.has(c.name.toLowerCase()));
+      const centralList = Array.from(centralMap.values());
+      const firstNonNativeIdx = filteredBase.findIndex((c) => c.category !== 'native');
+      if (firstNonNativeIdx === -1) return [...filteredBase, ...centralList];
+      return [
+        ...filteredBase.slice(0, firstNonNativeIdx),
+        ...centralList,
+        ...filteredBase.slice(firstNonNativeIdx),
+      ];
+    };
+
     const cached = slashCommandsCache.get(cacheKey);
     if (!forceRefresh && cached && Date.now() - cached.updatedAt < 5 * 60_000) {
-      return { commands: cached.commands, cached: true, updatedAt: cached.updatedAt };
+      return { commands: mergeCentralSkills(cached.commands), cached: true, updatedAt: cached.updatedAt };
     }
     const commands = await discoverRemoteSlashCommands(node, agent, pools.get(node), cwd);
     const updatedAt = Date.now();
     slashCommandsCache.set(cacheKey, { commands, updatedAt });
-    return { commands, cached: false, updatedAt };
+    return { commands: mergeCentralSkills(commands), cached: false, updatedAt };
   });
 
   // ---------- Remote Agent Native History ----------
@@ -1842,7 +1883,108 @@ Start-Sleep -Milliseconds 600
     return { ok: true, cleared };
   });
 
-  // Direct user follow-up to a remote peer Agent from the Collaboration Modal (reuses peer session)
+  // Buffered auto-handoff queue: hands completed peer Agent results back to the Primary Agent once idle
+  const pendingPrimaryHandoffs = new Map<string, DelegationRecord[]>();
+  const primaryHandoffTimers = new Map<string, NodeJS.Timeout>();
+
+  const dispatchPrimaryHandoffNow = (conversationId: string, batch: DelegationRecord[]) => {
+    const freshConv = store.getConversation(conversationId);
+    if (!freshConv || batch.length === 0) return null;
+    if (!store.getNode(freshConv.nodeId)) return null;
+
+    const blocks = batch.map((d, idx) => {
+      const peerNode = store.getNode(d.toNodeId);
+      const peerLabel = `${peerNode?.name || d.toNodeId} (${d.toNodeId}/${d.toAgent})`;
+      const dur = d.durationMs != null ? `${(d.durationMs / 1000).toFixed(1)}s` : '';
+      const heading = batch.length > 1 ? `### 协同结果 #${idx + 1} · ${peerLabel}${dur ? ` (${dur})` : ''}` : `### 来自 ${peerLabel} 的协同结果${dur ? ` (${dur})` : ''}`;
+      return [
+        heading,
+        `**用户追加指令**：`,
+        d.prompt.slice(0, 1500),
+        '',
+        `**远端 Agent 执行结果**：`,
+        (d.resultText || '(已完成，无文本输出)').slice(0, 10_000),
+      ].join('\n');
+    });
+
+    const handoffPrompt = [
+      `[协同脉络回传 · 请主控 Agent 查看并核对以下远端协同结果]`,
+      '',
+      blocks.join('\n\n---\n\n'),
+      '',
+      '请根据上述远端 Agent 的实际输出核对结果（不要重复猜测或操作错误的服务），向用户简明汇报确认结果或继续下一步。',
+    ].join('\n');
+
+    const userMsg = store.createMessage({
+      conversationId,
+      role: 'user',
+      content: handoffPrompt,
+      attachments: [],
+      mentions: [],
+      status: 'done',
+      nodeId: freshConv.nodeId,
+      agent: freshConv.agent,
+      model: freshConv.model,
+    });
+    hubEvents.broadcast('message.updated', userMsg);
+    const assistantMsg = startAssistantTurn(freshConv, userMsg.id, handoffPrompt, [], []);
+    return { userMessage: userMsg, assistantMessage: assistantMsg };
+  };
+
+  const schedulePrimaryHandoff = (conversationId: string, completed: DelegationRecord) => {
+    const queue = pendingPrimaryHandoffs.get(conversationId) || [];
+    if (!queue.some((x) => x.id === completed.id)) {
+      queue.push(completed);
+      pendingPrimaryHandoffs.set(conversationId, queue);
+    }
+
+    const tryFlush = () => {
+      const curQueue = pendingPrimaryHandoffs.get(conversationId);
+      if (!curQueue || curQueue.length === 0) return;
+
+      const hasStreamingPrimary = store
+        .listMessages(conversationId)
+        .some((m) => m.status === 'streaming');
+      const hasRunningPeer = store
+        .listDelegationsByConversation(conversationId)
+        .some((d) => d.status === 'running' && !d.prompt.startsWith('[SSH] '));
+
+      if (hasStreamingPrimary || hasRunningPeer) {
+        if (!primaryHandoffTimers.has(conversationId)) {
+          const t = setTimeout(() => {
+            primaryHandoffTimers.delete(conversationId);
+            tryFlush();
+          }, 1200);
+          primaryHandoffTimers.set(conversationId, t);
+        }
+        return;
+      }
+
+      const toSend = curQueue.slice();
+      pendingPrimaryHandoffs.delete(conversationId);
+      const existingTimer = primaryHandoffTimers.get(conversationId);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        primaryHandoffTimers.delete(conversationId);
+      }
+      try {
+        dispatchPrimaryHandoffNow(conversationId, toSend);
+      } catch {
+        // Non-fatal if conversation or node was deleted meanwhile
+      }
+    };
+
+    // Short debounce lets a rapid 2nd queued follow-up start before deciding whether to wait or flush immediately
+    const prevT = primaryHandoffTimers.get(conversationId);
+    if (prevT) clearTimeout(prevT);
+    const t = setTimeout(() => {
+      primaryHandoffTimers.delete(conversationId);
+      tryFlush();
+    }, 350);
+    primaryHandoffTimers.set(conversationId, t);
+  };
+
+  // Direct user follow-up to a remote peer Agent from the Collaboration Modal (reuses peer session + optional auto-handoff to Primary)
   app.post('/api/chats/:id/delegations/message', async (request, reply) => {
     const { id } = request.params as { id: string };
     const conv = store.getConversation(id);
@@ -1855,6 +1997,7 @@ Start-Sleep -Milliseconds 600
       cwd?: string;
       model?: string;
       newSession?: boolean;
+      notifyPrimary?: boolean;
     };
     const prompt = String(b.prompt || '').trim();
     if (!prompt) return reply.code(400).send({ error: '消息内容不能为空' });
@@ -1868,6 +2011,7 @@ Start-Sleep -Milliseconds 600
       b.targetAgent && allowedAgents.includes(b.targetAgent)
         ? b.targetAgent
         : ((targetNode.agents[0] as AgentType) || 'agy');
+    const notifyPrimary = b.notifyPrimary !== false;
 
     // Anchor to the latest assistant message (or latest message) in this conversation so main chat card stays synced
     const msgs = store.listMessages(id);
@@ -1904,9 +2048,261 @@ Start-Sleep -Milliseconds 600
       newSession: Boolean(b.newSession),
       depth: 1,
     });
-    void completion;
+
+    if (notifyPrimary) {
+      void completion.then((finished) => {
+        if (!finished.error && finished.resultText.trim()) {
+          schedulePrimaryHandoff(id, finished.delegation);
+        }
+      });
+    } else {
+      void completion;
+    }
 
     return { ok: true, delegation };
+  });
+
+  // Manually hand off any completed peer Agent reply back to the Primary Agent in the main chat
+  app.post('/api/chats/:id/delegations/:delId/handoff', async (request, reply) => {
+    const { id, delId } = request.params as { id: string; delId: string };
+    const conv = store.getConversation(id);
+    if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
+    const del = store.getDelegation(delId);
+    if (!del || del.conversationId !== id) {
+      return reply.code(404).send({ error: '协同记录不存在' });
+    }
+    if (del.status === 'running') {
+      return reply.code(400).send({ error: '该协同任务仍在执行中，完成后再回传' });
+    }
+    if (!del.resultText.trim()) {
+      return reply.code(400).send({ error: '该协同记录没有可回传的文本结果' });
+    }
+
+    const hasStreamingPrimary = store.listMessages(id).some((m) => m.status === 'streaming');
+    if (hasStreamingPrimary) {
+      schedulePrimaryHandoff(id, del);
+      return { ok: true, queued: true };
+    }
+    const dispatched = dispatchPrimaryHandoffNow(id, [del]);
+    if (!dispatched) return reply.code(400).send({ error: '无法启动主控 Agent 回传' });
+    return { ok: true, queued: false, ...dispatched };
+  });
+
+  // ---------- Central Hub Skill Library & Per-Project AGENTS.md / Skills ----------
+  app.get('/api/skills', async () => {
+    return { skills: listHubSkills(store) };
+  });
+
+  app.get('/api/skills/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      const skill = getHubSkill(store, id);
+      if (!skill) return reply.code(404).send({ error: 'Skill not found' });
+      return { skill };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/skills', async (request, reply) => {
+    const schema = z.object({
+      id: z.string().min(1).max(64),
+      name: z.string().max(120).optional(),
+      description: z.string().max(300).optional(),
+      content: z.string().max(400_000),
+      defaultEnabled: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(request.body || {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message || '参数无效' });
+    }
+    try {
+      const skill = upsertHubSkill(store, {
+        ...parsed.data,
+        source: 'manual',
+      });
+      return { skill };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.patch('/api/skills/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const schema = z.object({
+      name: z.string().max(120).optional(),
+      description: z.string().max(300).optional(),
+      content: z.string().max(400_000).optional(),
+      defaultEnabled: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(request.body || {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message || '参数无效' });
+    }
+    try {
+      const skill = patchHubSkill(store, id, parsed.data);
+      if (!skill) return reply.code(404).send({ error: 'Skill not found' });
+      return { skill };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.delete('/api/skills/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      const ok = deleteHubSkill(store, id);
+      if (!ok) return reply.code(404).send({ error: 'Skill not found' });
+      return { ok: true };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/skills/import-github', async (request, reply) => {
+    const b = (request.body || {}) as { url?: string };
+    const url = String(b.url || '').trim();
+    if (!url) return reply.code(400).send({ error: '请输入 GitHub 仓库地址' });
+    try {
+      const imported = await importSkillsFromGitHub(store, url);
+      return { imported };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/nodes/:id/skills/discover', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const node = store.getNode(id);
+    if (!node) return reply.code(404).send({ error: 'Node not found' });
+    try {
+      const skills = await scanRemoteNodeSkills(node, pools.get(node));
+      return { skills };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/skills/import-node', async (request, reply) => {
+    const b = (request.body || {}) as { nodeId?: string; remoteDir?: string; id?: string };
+    const node = store.getNode(String(b.nodeId || ''));
+    if (!node) return reply.code(404).send({ error: '目标设备不存在' });
+    const remoteDir = String(b.remoteDir || '').trim();
+    if (!remoteDir) return reply.code(400).send({ error: 'remoteDir 不能为空' });
+    try {
+      const skill = await importSkillFromRemoteNode(store, node, pools.get(node), remoteDir, b.id);
+      return { skill };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/skills/:id/sync', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const skill = getHubSkill(store, id);
+    if (!skill) return reply.code(404).send({ error: 'Skill not found' });
+    const b = (request.body || {}) as { nodeIds?: string[]; force?: boolean };
+    const allNodes = store.listNodes();
+    const targets =
+      Array.isArray(b.nodeIds) && b.nodeIds.length > 0
+        ? allNodes.filter((n) => b.nodeIds!.includes(n.id))
+        : allNodes.filter((n) => n.status === 'online');
+
+    const results = await Promise.all(
+      targets.map(async (node) => {
+        try {
+          await syncSkillsToRemoteNode(store, node, pools.get(node), [skill.id], Boolean(b.force));
+          return { nodeId: node.id, nodeName: node.name, ok: true };
+        } catch (err) {
+          return {
+            nodeId: node.id,
+            nodeName: node.name,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }),
+    );
+    return { results };
+  });
+
+  app.get('/api/projects/config', async (request, reply) => {
+    const q = request.query as { nodeId?: string; cwd?: string };
+    const node = store.getNode(String(q.nodeId || ''));
+    if (!node) return reply.code(404).send({ error: '目标设备不存在' });
+    const cwd = String(q.cwd || '~').trim() || '~';
+    try {
+      const cfg = await readProjectConfig(store, node, pools.get(node), cwd);
+      const skills = listHubSkills(store);
+      return { config: cfg, skills };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.put('/api/projects/agents-md', async (request, reply) => {
+    const schema = z.object({
+      nodeId: z.string().min(1),
+      cwd: z.string().default('~'),
+      content: z.string().max(400_000),
+      filename: z.enum(['AGENTS.md', 'AGENT.md']).optional(),
+      syncClaudeMd: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(request.body || {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message || '参数无效' });
+    }
+    const node = store.getNode(parsed.data.nodeId);
+    if (!node) return reply.code(404).send({ error: '目标设备不存在' });
+    try {
+      const cfg = await writeProjectAgentsMd(
+        store,
+        node,
+        pools.get(node),
+        parsed.data.cwd,
+        parsed.data.content,
+        { filename: parsed.data.filename, syncClaudeMd: parsed.data.syncClaudeMd },
+      );
+      return { config: cfg };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.put('/api/projects/skills', async (request, reply) => {
+    const schema = z.object({
+      nodeId: z.string().min(1),
+      cwd: z.string().default('~'),
+      enabledSkills: z.array(z.string()),
+      disabledSkills: z.array(z.string()),
+      syncNow: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(request.body || {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message || '参数无效' });
+    }
+    const node = store.getNode(parsed.data.nodeId);
+    if (!node) return reply.code(404).send({ error: '目标设备不存在' });
+
+    store.setProjectSkillConfig(
+      node.id,
+      parsed.data.cwd,
+      parsed.data.enabledSkills,
+      parsed.data.disabledSkills,
+    );
+
+    const effective = resolveEffectiveProjectSkills(store, node.id, parsed.data.cwd);
+    if (parsed.data.syncNow && effective.length > 0) {
+      await syncSkillsToRemoteNode(
+        store,
+        node,
+        pools.get(node),
+        effective.map((s) => s.id),
+      ).catch(() => {});
+    }
+
+    const cfg = await readProjectConfig(store, node, pools.get(node), parsed.data.cwd);
+    return { config: cfg };
   });
 
   app.get('/api/delegations', async (request) => {

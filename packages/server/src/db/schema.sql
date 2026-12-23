@@ -97,6 +97,23 @@ CREATE TABLE IF NOT EXISTS delegation_sessions (
   PRIMARY KEY (conversation_id, node_id, agent)
 );
 
+CREATE TABLE IF NOT EXISTS skill_settings (
+  skill_id TEXT PRIMARY KEY,
+  default_enabled INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'manual',
+  source_ref TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_configs (
+  node_id TEXT NOT NULL,
+  cwd TEXT NOT NULL,
+  enabled_skills_json TEXT NOT NULL DEFAULT '[]',
+  disabled_skills_json TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (node_id, cwd)
+);
+
 CREATE TABLE IF NOT EXISTS model_cache (
   cache_key TEXT PRIMARY KEY,
   models_json TEXT NOT NULL DEFAULT '[]',

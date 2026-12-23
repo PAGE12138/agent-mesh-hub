@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  CornerUpLeft,
   GitBranch,
   Loader2,
   MessageSquare,
@@ -71,7 +72,9 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
   toIsPrimary,
   highlighted,
   stopping,
+  handingOff,
   onStop,
+  onHandoff,
   onCopyResult,
   onOpenArtifact,
 }: {
@@ -83,14 +86,17 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
   toIsPrimary: boolean;
   highlighted: boolean;
   stopping: boolean;
+  handingOff: boolean;
   onStop: (id: string) => void;
+  onHandoff: (id: string) => void;
   onCopyResult: (text: string) => void;
   onOpenArtifact: (art: PreviewArtifact) => void;
 }) {
   const isLongPrompt = d.prompt.length > 320 || d.prompt.split('\n').length > 7;
   const [promptExpanded, setPromptExpanded] = useState(false);
-  const [stepsOpen, setStepsOpen] = useState(false);
+  const [stepsToggled, setStepsToggled] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false);
+  const stepsOpen = stepsToggled !== null ? stepsToggled : d.status === 'running';
 
   const visibleSteps = useMemo(
     () => (d.steps || []).filter((s) => s.id !== 'stall-warn'),
@@ -224,6 +230,22 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
                 <span>{stopping ? '停止中' : '停止'}</span>
               </button>
             )}
+            {d.resultText && d.status === 'done' && !toIsPrimary && (
+              <button
+                type="button"
+                disabled={handingOff}
+                onClick={() => onHandoff(d.id)}
+                title="把该协同结果直接回传给主控 Agent 查看并继续"
+                className="ovis-pill-surface inline-flex h-6 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-[11px] text-sky-400 transition-colors hover:text-sky-300 disabled:opacity-45 cursor-pointer"
+              >
+                {handingOff ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <CornerUpLeft className="h-3 w-3" />
+                )}
+                <span>回传主控</span>
+              </button>
+            )}
             {d.resultText && d.status !== 'running' && (
               <button
                 type="button"
@@ -243,7 +265,7 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
           <div className={`w-full max-w-[88%] space-y-1.5 flex flex-col ${toIsPrimary ? 'items-end' : 'items-start'}`}>
             <button
               type="button"
-              onClick={() => setStepsOpen((v) => !v)}
+              onClick={() => setStepsToggled(!stepsOpen)}
               className={`inline-flex max-w-full items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11.5px] transition-colors cursor-pointer ${
                 d.status === 'running'
                   ? 'bg-sky-400/10 text-zinc-200'
@@ -269,7 +291,7 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
 
             {stepsOpen && (
               <div className="ovis-tonal-well w-full max-h-52 space-y-1.5 overflow-y-auto rounded-xl p-3 text-[11.5px] text-left">
-                {visibleSteps.map((st) => {
+                {(d.status === 'running' ? visibleSteps.slice(-12) : visibleSteps).map((st) => {
                   const offsetSec = Math.max(0, (st.ts - d.startedAt) / 1000).toFixed(1);
                   return (
                     <div key={st.id} className="space-y-0.5">
@@ -447,7 +469,9 @@ export function MeshDrawer() {
   } = useAppStore();
 
   const [stoppingIds, setStoppingIds] = useState<Record<string, boolean>>({});
+  const [handoffIds, setHandoffIds] = useState<Record<string, boolean>>({});
   const [resettingSessions, setResettingSessions] = useState(false);
+  const [autoNotifyPrimary, setAutoNotifyPrimary] = useState(true);
   const [previewArtifact, setPreviewArtifact] = useState<PreviewArtifact | null>(null);
   const [showGraph, setShowGraph] = useState(false);
   const [activeTab, setActiveTab] = useState<'chat' | 'ssh'>('chat');
@@ -459,6 +483,7 @@ export function MeshDrawer() {
   const followUpInputRef = useRef<HTMLTextAreaElement | null>(null);
   const exchangeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const stickBottomRef = useRef(true);
+  const wasOpenRef = useRef(false);
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeChatId) || null,
@@ -501,9 +526,11 @@ export function MeshDrawer() {
 
   useEscapeKey(shouldShow && !previewArtifact, () => setMeshDrawerOpen(false));
 
-  // Auto-select tab when opening or switching chats
+  // Auto-select tab ONLY when opening the modal or switching conversations (never override user tab on SSE ticks!)
   useEffect(() => {
-    if (!shouldShow) return;
+    const justOpened = shouldShow && !wasOpenRef.current;
+    wasOpenRef.current = shouldShow;
+    if (!shouldShow || !justOpened) return;
     if (selectedDelegationId) {
       const target = chatDelegations.find((d) => d.id === selectedDelegationId);
       if (target) {
@@ -512,7 +539,8 @@ export function MeshDrawer() {
       }
     }
     setActiveTab(agentDelegations.length > 0 ? 'chat' : 'ssh');
-  }, [shouldShow, activeChatId, selectedDelegationId, agentDelegations.length, chatDelegations]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shouldShow, activeChatId]);
 
   useEffect(() => {
     setFilterNodeId(null);
@@ -561,10 +589,12 @@ export function MeshDrawer() {
         addTarget(d.fromNodeId, d.fromAgent);
       }
     }
-    for (let i = chatDelegations.length - 1; i >= 0; i--) {
-      const d = chatDelegations[i];
-      if (`${d.toNodeId}:${d.toAgent}` !== primaryKey) {
-        addTarget(d.toNodeId, d.toAgent);
+    if (out.length === 0) {
+      for (let i = chatDelegations.length - 1; i >= 0; i--) {
+        const d = chatDelegations[i];
+        if (`${d.toNodeId}:${d.toAgent}` !== primaryKey) {
+          addTarget(d.toNodeId, d.toAgent);
+        }
       }
     }
     if (out.length === 0) {
@@ -665,20 +695,48 @@ export function MeshDrawer() {
     setFollowUpText('');
     if (followUpInputRef.current) followUpInputRef.current.style.height = 'auto';
     stickBottomRef.current = true;
+    setSelectedDelegationId(null);
     setActiveTab('chat');
+    setSelectedTargetKey(activeTarget.key);
     try {
       const { delegation } = await api.sendDelegationMessage(activeChatId, {
         targetNodeId: activeTarget.nodeId,
         targetAgent: activeTarget.agent,
         prompt: clean,
+        notifyPrimary: autoNotifyPrimary,
       });
       upsertDelegationLocal(delegation);
-      setSelectedDelegationId(delegation.id);
+      requestAnimationFrame(() => {
+        const sc = scrollRef.current;
+        if (sc) sc.scrollTop = sc.scrollHeight;
+      });
     } catch (e) {
       setFollowUpText(clean);
       showToast(`发送失败: ${(e as Error).message}`);
     } finally {
       setSendingFollowUp(false);
+    }
+  };
+
+  const handleHandoffToPrimary = async (delegationId: string) => {
+    if (!activeChatId || handoffIds[delegationId]) return;
+    setHandoffIds((s) => ({ ...s, [delegationId]: true }));
+    try {
+      const res = await api.handoffDelegationToPrimary(activeChatId, delegationId);
+      showToast(
+        res.queued
+          ? '主控 Agent 正忙，将在当前回复完成后自动回传结果'
+          : '已将协同结果回传给主控 Agent 查看',
+      );
+      if (!res.queued) setMeshDrawerOpen(false);
+    } catch (e) {
+      showToast(`回传失败: ${(e as Error).message}`);
+    } finally {
+      setHandoffIds((s) => {
+        const next = { ...s };
+        delete next[delegationId];
+        return next;
+      });
     }
   };
 
@@ -1040,7 +1098,9 @@ export function MeshDrawer() {
                               toIsPrimary={toIsPrimary}
                               highlighted={selectedDelegationId === d.id}
                               stopping={Boolean(stoppingIds[d.id])}
+                              handingOff={Boolean(handoffIds[d.id])}
                               onStop={(id) => void handleStop(id)}
+                              onHandoff={(id) => void handleHandoffToPrimary(id)}
                               onCopyResult={handleCopyText}
                               onOpenArtifact={setPreviewArtifact}
                             />
@@ -1106,12 +1166,27 @@ export function MeshDrawer() {
                         })}
                       </div>
 
-                      {targetIsRunning && (
-                        <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-sky-400">
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                          <span>当前目标执行中，发送后自动顺延</span>
-                        </span>
-                      )}
+                      <div className="flex shrink-0 items-center gap-2">
+                        {targetIsRunning && (
+                          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-sky-400">
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            <span>执行中，发送后自动顺延</span>
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setAutoNotifyPrimary((v) => !v)}
+                          title="开启后，远端协同 Agent 执行完成会自动把结果回传给主控 Agent 查看核对"
+                          className={`inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-2.5 text-[11px] transition-colors cursor-pointer ${
+                            autoNotifyPrimary
+                              ? 'ovis-active-chip font-medium'
+                              : 'ovis-pill-surface text-zinc-400 hover:text-zinc-100'
+                          }`}
+                        >
+                          <CornerUpLeft className="h-3 w-3" />
+                          <span>完成后回传主控</span>
+                        </button>
+                      </div>
                     </div>
 
                     <div className="ovis-composer flex items-end gap-2 rounded-2xl px-3 py-2">
@@ -1126,7 +1201,7 @@ export function MeshDrawer() {
                           el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
                         }}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.shiftKey) {
+                          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                             e.preventDefault();
                             void handleSendFollowUp();
                           }

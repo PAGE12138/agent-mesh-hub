@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUp,
   AtSign,
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -43,6 +44,7 @@ import { AgyQuotaPopover } from '../components/AgyQuotaPopover';
 import { FolderPickerPopover } from '../components/FolderPickerPopover';
 import { MarkdownView } from '../components/MarkdownView';
 import { ArtifactPreviewModal, type PreviewArtifact } from '../components/ArtifactPreviewModal';
+import { ProjectConfigModal } from '../components/ProjectConfigModal';
 import { ChatTurnNavigator, type ChatTurnItem } from '../components/ChatTurnNavigator';
 import { MentionCascadeMenu, type MentionSelection } from '../components/MentionCascadeMenu';
 import { SlashCommandMenu } from '../components/SlashCommandMenu';
@@ -693,10 +695,12 @@ const UserMessageBlock = memo(function UserMessageBlock({
 export function ChatPage({
   onOpenConnect,
   onOpenHistory,
+  onOpenSkills,
   onOpenMobileMenu,
 }: {
   onOpenConnect: () => void;
   onOpenHistory?: (nodeId?: string, agent?: AgentType) => void;
+  onOpenSkills?: () => void;
   onOpenMobileMenu?: () => void;
 }) {
   const {
@@ -791,6 +795,7 @@ export function ChatPage({
   const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null);
   const [draftPermissionMode, setDraftPermissionMode] = useState<PermissionMode>('auto');
   const [previewArtifact, setPreviewArtifact] = useState<PreviewArtifact | null>(null);
+  const [projectConfigOpen, setProjectConfigOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<ChatAttachment | null>(null);
   const [editingPasteId, setEditingPasteId] = useState<string | null>(null);
   const [editingPasteDraft, setEditingPasteDraft] = useState('');
@@ -1131,9 +1136,15 @@ export function ChatPage({
     setInput(val);
     const cursor = textareaRef.current?.selectionStart ?? val.length;
     const before = val.slice(0, cursor);
-    const slashM = before.match(/^\/([^\s]*)$/);
-    if (slashM) {
-      setSlashQuery(slashM[1]);
+    const leadingSlashM = before.match(/^\/([^\s]*)$/);
+    if (leadingSlashM) {
+      setSlashQuery(leadingSlashM[1]);
+      setMentionQuery(null);
+      return;
+    }
+    const inlineSlashM = before.match(/\s\/([a-zA-Z0-9._-]*)$/);
+    if (inlineSlashM) {
+      setSlashQuery(inlineSlashM[1]);
       setMentionQuery(null);
       return;
     }
@@ -1247,20 +1258,25 @@ export function ChatPage({
 
   const selectSlashCommand = (cmd: SlashCommandOption) => {
     setSlashQuery(null);
-    // Standalone Ovis built-in commands without required args execute immediately
-    if (cmd.category === 'ovis' && !cmd.insertOnly) {
+    const el = textareaRef.current;
+    const cursor = el?.selectionStart ?? input.length;
+    const before = input.slice(0, cursor);
+    const after = input.slice(cursor);
+    const isStartOfInput = /^\/[^\s]*$/.test(before);
+    // Standalone Ovis built-in commands without required args execute immediately at start of input
+    if (isStartOfInput && cmd.category === 'ovis' && !cmd.insertOnly) {
       setInput('');
-      if (textareaRef.current) textareaRef.current.style.height = 'auto';
+      if (el) el.style.height = 'auto';
       void tryExecuteOvisSlashCommand(cmd.name);
       return;
     }
-    const next = `${cmd.name} `;
+    const replaced = before.replace(/(^|\s)\/[^\s]*$/, `$1${cmd.name} `);
+    const next = replaced + after;
     setInput(next);
     setTimeout(() => {
-      const el = textareaRef.current;
       if (el) {
         el.focus();
-        el.setSelectionRange(next.length, next.length);
+        el.setSelectionRange(replaced.length, replaced.length);
       }
     }, 0);
   };
@@ -1270,17 +1286,19 @@ export function ChatPage({
       setSlashQuery(null);
       return;
     }
-    setInput('/');
+    const needsSpace = input.length > 0 && !/\s$/.test(input);
+    const next = `${input}${needsSpace ? ' ' : ''}/`;
+    setInput(next);
     setSlashQuery('');
     setMentionQuery(null);
     if (selectedNodeId) {
-      void loadNodeCommands(selectedNodeId, selectedAgent, selectedCwd || '~');
+      void loadNodeCommands(selectedNodeId, selectedAgent, selectedCwd || '~', true);
     }
     setTimeout(() => {
       const el = textareaRef.current;
       if (el) {
         el.focus();
-        el.setSelectionRange(1, 1);
+        el.setSelectionRange(next.length, next.length);
       }
     }, 0);
   };
@@ -1884,6 +1902,19 @@ export function ChatPage({
             )}
           </button>
 
+          {selectedNodeId && (
+            <button
+              type="button"
+              aria-label="项目规则与 Skills"
+              onClick={() => setProjectConfigOpen(true)}
+              title="管理当前项目的 AGENTS.md 与可用 Skills"
+              className="ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs text-zinc-300 hover:text-zinc-100 cursor-pointer"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-sky-400" />
+              <span className="hidden sm:inline">项目规则</span>
+            </button>
+          )}
+
           {onOpenHistory && nodes.length > 0 && (
             <button
               type="button"
@@ -2093,7 +2124,9 @@ export function ChatPage({
         </AnimatePresence>
         <div className="relative mx-auto max-w-[780px]">
           <AnimatePresence>
-            {slashQuery !== null && nodes.length > 0 && (
+            {slashQuery !== null &&
+              nodes.length > 0 &&
+              (input.trimStart().startsWith('/') || filteredSlashCommands.length > 0) && (
               <SlashCommandMenu
                 agent={selectedAgent}
                 commands={filteredSlashCommands}
@@ -2486,6 +2519,14 @@ export function ChatPage({
       </div>
 
       <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />
+
+      <ProjectConfigModal
+        open={projectConfigOpen}
+        node={nodes.find((n) => n.id === selectedNodeId) || null}
+        cwd={selectedCwd}
+        onClose={() => setProjectConfigOpen(false)}
+        onOpenSkillLibrary={() => onOpenSkills?.()}
+      />
 
       {/* Pasted Text Block Inspector / Editor Modal */}
       <Modal

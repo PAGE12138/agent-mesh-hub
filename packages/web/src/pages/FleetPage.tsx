@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, Cpu, PanelLeftOpen, Pencil, PlugZap, Radar, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
+import { Check, Cpu, PanelLeftOpen, Pencil, PlugZap, Radar, RefreshCw, Server, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
 import type { AgentType, NodeRecord } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
 import { AgentConfigModal } from '../components/AgentConfigModal';
 import { AgentIcon } from '../components/AgentIcon';
 import { Button, EmptyState } from '../components/ui/primitives';
+
+const SkillsPage = lazy(() => import('./SkillsPage').then((m) => ({ default: m.SkillsPage })));
 
 const ALL_AGENTS: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
 
@@ -17,7 +19,7 @@ export function FleetPage({
   onOpenConnect: () => void;
   onOpenMobileMenu?: () => void;
 }) {
-  const { nodes, upsertNodeLocal, removeNodeLocal, showToast } = useAppStore();
+  const { nodes, configSubTab, setConfigSubTab, upsertNodeLocal, removeNodeLocal, showToast } = useAppStore();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editingAgentsId, setEditingAgentsId] = useState<string | null>(null);
@@ -104,25 +106,68 @@ export function FleetPage({
   const lowMemCount = nodes.filter((n) => n.lowMemoryMode).length;
 
   return (
-    <div className="mx-auto h-full max-w-6xl space-y-6 overflow-y-auto px-4 py-5 sm:px-6 sm:py-7">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          {onOpenMobileMenu && (
+    <div className="flex h-full flex-col overflow-hidden">
+      {/* Unified Configuration Header with Sub-tabs */}
+      <div className="ovis-header flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-white/[0.06] px-4 py-2 sm:px-6">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            {onOpenMobileMenu && (
+              <button
+                type="button"
+                aria-label="打开导航菜单"
+                onClick={onOpenMobileMenu}
+                className="ovis-pill-surface flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-300 md:hidden cursor-pointer"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+            )}
+            <h1 className="text-[16px] font-semibold tracking-[-0.02em] text-zinc-100">配置</h1>
+          </div>
+
+          <div className="ovis-tonal-well inline-flex items-center gap-1 rounded-xl p-1">
             <button
               type="button"
-              aria-label="打开导航菜单"
-              onClick={onOpenMobileMenu}
-              className="ovis-pill-surface flex h-8 w-8 items-center justify-center rounded-xl text-zinc-300 md:hidden cursor-pointer"
+              onClick={() => setConfigSubTab('nodes')}
+              className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer ${
+                configSubTab === 'nodes'
+                  ? 'ovis-active-chip font-medium'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
             >
-              <PanelLeftOpen className="h-4 w-4" />
+              <Server className="h-3.5 w-3.5" />
+              <span>设备管理</span>
             </button>
-          )}
-          <h1 className="text-xl font-semibold tracking-[-0.025em] text-zinc-100">设备管理</h1>
+            <button
+              type="button"
+              onClick={() => setConfigSubTab('skills')}
+              className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer ${
+                configSubTab === 'skills'
+                  ? 'ovis-active-chip font-medium'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Skill 库</span>
+            </button>
+          </div>
         </div>
-        <Button variant="primary" onClick={onOpenConnect}>
-          <PlugZap className="h-3.5 w-3.5" /> 连接新设备
-        </Button>
+
+        {configSubTab === 'nodes' && (
+          <Button size="sm" variant="primary" onClick={onOpenConnect}>
+            <PlugZap className="h-3.5 w-3.5" /> 连接新设备
+          </Button>
+        )}
       </div>
+
+      {configSubTab === 'skills' ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <Suspense fallback={null}>
+            <SkillsPage embedded />
+          </Suspense>
+        </div>
+      ) : (
+      <div className="flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-6xl space-y-6 px-4 py-5 sm:px-6 sm:py-6">
 
       {nodes.length > 0 && (
         <div className="ovis-metric-band grid grid-cols-2 overflow-hidden rounded-2xl lg:grid-cols-4">
@@ -366,6 +411,10 @@ export function FleetPage({
             );
           })}
         </div>
+      )}
+
+        </div>
+      </div>
       )}
 
       <AgentConfigModal

@@ -8,11 +8,15 @@ import type {
   ChatMessageRecord,
   ConversationRecord,
   DelegationRecord,
+  HubSkillRecord,
+  HubSkillSummary,
   MentionRef,
   ModelOption,
   NodeRecord,
   PermissionMode,
+  ProjectConfigData,
   RemoteDirEntry,
+  RemoteDiscoveredSkill,
   RemoteSessionMessage,
   RemoteSessionSummary,
   SlashCommandOption,
@@ -247,7 +251,64 @@ export const api = {
       body: JSON.stringify({ decision, ...(note ? { note } : {}) }),
     }),
 
-  listDelegations: () => req<{ delegations: DelegationRecord[] }>('/api/delegations'),
+  // Central Hub Skill Library & Per-Project AGENTS.md / Skills
+  listSkills: () => req<{ skills: HubSkillSummary[] }>('/api/skills'),
+  getSkill: (id: string) => req<{ skill: HubSkillRecord }>(`/api/skills/${encodeURIComponent(id)}`),
+  createSkill: (body: { id: string; name?: string; description?: string; content: string; defaultEnabled?: boolean }) =>
+    req<{ skill: HubSkillRecord }>('/api/skills', { method: 'POST', body: JSON.stringify(body) }),
+  updateSkill: (id: string, body: { name?: string; description?: string; content?: string; defaultEnabled?: boolean }) =>
+    req<{ skill: HubSkillRecord }>(`/api/skills/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteSkill: (id: string) =>
+    req<{ ok: boolean }>(`/api/skills/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  importSkillsFromGitHub: (url: string) =>
+    req<{ imported: HubSkillSummary[] }>('/api/skills/import-github', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+  discoverNodeSkills: (nodeId: string) =>
+    req<{ skills: RemoteDiscoveredSkill[] }>(`/api/nodes/${encodeURIComponent(nodeId)}/skills/discover`),
+  importSkillFromNode: (body: { nodeId: string; remoteDir: string; id?: string }) =>
+    req<{ skill: HubSkillRecord }>('/api/skills/import-node', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  syncSkillToNodes: (id: string, body?: { nodeIds?: string[]; force?: boolean }) =>
+    req<{ results: Array<{ nodeId: string; nodeName: string; ok: boolean; error?: string }> }>(
+      `/api/skills/${encodeURIComponent(id)}/sync`,
+      { method: 'POST', body: JSON.stringify(body || {}) },
+    ),
+
+  getProjectConfig: (nodeId: string, cwd: string) =>
+    req<{ config: ProjectConfigData; skills: HubSkillSummary[] }>(
+      `/api/projects/config?nodeId=${encodeURIComponent(nodeId)}&cwd=${encodeURIComponent(cwd || '~')}`,
+    ),
+  updateProjectAgentsMd: (body: {
+    nodeId: string;
+    cwd: string;
+    content: string;
+    filename?: 'AGENTS.md' | 'AGENT.md';
+    syncClaudeMd?: boolean;
+  }) =>
+    req<{ config: ProjectConfigData }>('/api/projects/agents-md', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  updateProjectSkills: (body: {
+    nodeId: string;
+    cwd: string;
+    enabledSkills: string[];
+    disabledSkills: string[];
+    syncNow?: boolean;
+  }) =>
+    req<{ config: ProjectConfigData }>('/api/projects/skills', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  listDelegations: () => req<{ delegations: DelegationRecord[] }>('/api/delegations?limit=200'),
   stopDelegation: (id: string) =>
     req<{ ok: boolean; delegation: DelegationRecord }>(`/api/delegations/${encodeURIComponent(id)}/stop`, {
       method: 'POST',
@@ -268,10 +329,17 @@ export const api = {
       cwd?: string;
       model?: string;
       newSession?: boolean;
+      notifyPrimary?: boolean;
     },
   ) =>
     req<{ ok: boolean; delegation: DelegationRecord }>(
       `/api/chats/${encodeURIComponent(chatId)}/delegations/message`,
       { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  handoffDelegationToPrimary: (chatId: string, delegationId: string) =>
+    req<{ ok: boolean; queued?: boolean }>(
+      `/api/chats/${encodeURIComponent(chatId)}/delegations/${encodeURIComponent(delegationId)}/handoff`,
+      { method: 'POST', body: JSON.stringify({}) },
     ),
 };
