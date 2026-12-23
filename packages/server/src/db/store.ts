@@ -4,6 +4,8 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
+  AgentConfigProfileView,
+  AgentProfileExtra,
   AgentType,
   ChatAttachment,
   ChatMessageRecord,
@@ -1117,5 +1119,156 @@ export class HubStore {
            updated_at = excluded.updated_at`,
       )
       .run(key, JSON.stringify(models), live ? 1 : 0, Date.now());
+  }
+
+  // ---------- Saved Agent Config Profiles & Favorite Models ----------
+  private maskProfileKey(secret: string): string {
+    const s = String(secret || '').trim();
+    if (!s) return '';
+    if (s.length <= 8) return `${s.slice(0, 2)}••••`;
+    return `${s.slice(0, 6)}••••${s.slice(-4)}`;
+  }
+
+  private rowToProfileView(r: Record<string, unknown>): AgentConfigProfileView {
+    const rawKey = String(r.api_key || '').trim();
+    return {
+      id: String(r.id),
+      name: String(r.name || '未命名配置'),
+      agent: String(r.agent || 'claude'),
+      baseUrl: String(r.base_url || ''),
+      hasApiKey: Boolean(rawKey),
+      apiKeyPreview: this.maskProfileKey(rawKey),
+      model: String(r.model || ''),
+      oneM: Boolean(r.one_m),
+      extra: parseJson<AgentProfileExtra>(r.extra_json, {}),
+      createdAt: Number(r.created_at || 0),
+      updatedAt: Number(r.updated_at || 0),
+    };
+  }
+
+  listAgentProfiles(): AgentConfigProfileView[] {
+    const rows = this.db
+      .prepare('SELECT * FROM agent_profiles ORDER BY updated_at DESC, created_at DESC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.rowToProfileView(r));
+  }
+
+  getAgentProfileWithSecret(id: string): (AgentConfigProfileView & { apiKey: string }) | null {
+    const row = this.db.prepare('SELECT * FROM agent_profiles WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) return null;
+    return {
+      ...this.rowToProfileView(row),
+      apiKey: String(row.api_key || '').trim(),
+    };
+  }
+
+  upsertAgentProfile(input: {
+    id?: string;
+    name: string;
+    agent: string;
+    baseUrl: string;
+    apiKey?: string;
+    clearApiKey?: boolean;
+    model: string;
+    oneM?: boolean;
+    extra?: AgentProfileExtra;
+  }): AgentConfigProfileView {
+    const now = Date.now();
+    const existing = input.id ? this.getAgentProfileWithSecret(input.id) : null;
+    const id = existing ? existing.id : (input.id?.trim() || `ap-${randomBytes(5).toString('hex')}`);
+    const agent = String(input.agent || 'claude').trim().toLowerCase() || 'claude';
+    const rawModel = String(input.model || '').trim();
+    const hasOneMSuffix = agent === 'claude' && /\[1m\]$/i.test(rawModel);
+    const cleanModel = hasOneMSuffix ? rawModel.replace(/\[1m\]$/i, '').trim() : rawModel;
+    const oneM = agent === 'claude' ? Boolean(input.oneM || hasOneMSuffix) : false;
+
+    const nextKey = input.clearApiKey
+      ? ''
+      : input.apiKey && input.apiKey.trim()
+        ? input.apiKey.trim()
+        : existing?.apiKey || '';
+    const nextExtra: AgentProfileExtra = {
+      ...(existing?.extra || {}),
+      ...(input.extra || {}),
+    };
+
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE agent_profiles
+           SET name = ?, agent = ?, base_url = ?, api_key = ?, model = ?, one_m = ?, extra_json = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          input.name.trim() || '未命名配置',
+          agent,
+          input.baseUrl.trim(),
+          nextKey,
+          cleanModel,
+          oneM ? 1 : 0,
+          JSON.stringify(nextExtra),
+          now,
+          id,
+        );
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO agent_profiles (id, name, agent, base_url, api_key, model, one_m, extra_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.name.trim() || '未命名配置',
+          agent,
+          input.baseUrl.trim(),
+          nextKey,
+          cleanModel,
+          oneM ? 1 : 0,
+          JSON.stringify(nextExtra),
+          now,
+          now,
+        );
+    }
+    return this.getAgentProfileWithSecret(id)!;
+  }
+
+  deleteAgentProfile(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM agent_profiles WHERE id = ?').run(id);
+    return Number(res.changes || 0) > 0;
+  }
+
+  listFavoriteModels(): Record<string, string[]> {
+    const rows = this.db
+      .prepare('SELECT agent, model FROM favorite_models ORDER BY created_at ASC')
+      .all() as Array<{ agent?: string; model?: string }>;
+    const out: Record<string, string[]> = {};
+    for (const r of rows) {
+      const ag = String(r.agent || '').trim().toLowerCase();
+      const m = String(r.model || '').trim();
+      if (!ag || !m) continue;
+      if (!out[ag]) out[ag] = [];
+      if (!out[ag].includes(m)) out[ag].push(m);
+    }
+    return out;
+  }
+
+  addFavoriteModel(agent: string, model: string): Record<string, string[]> {
+    const ag = String(agent || '').trim().toLowerCase();
+    const clean = ag === 'claude' ? String(model || '').trim().replace(/\[1m\]$/i, '').trim() : String(model || '').trim();
+    if (!ag || !clean) return this.listFavoriteModels();
+    this.db
+      .prepare('INSERT OR IGNORE INTO favorite_models (agent, model, created_at) VALUES (?, ?, ?)')
+      .run(ag, clean, Date.now());
+    return this.listFavoriteModels();
+  }
+
+  removeFavoriteModel(agent: string, model: string): Record<string, string[]> {
+    const ag = String(agent || '').trim().toLowerCase();
+    const clean = ag === 'claude' ? String(model || '').trim().replace(/\[1m\]$/i, '').trim() : String(model || '').trim();
+    if (!ag || !clean) return this.listFavoriteModels();
+    this.db.prepare('DELETE FROM favorite_models WHERE agent = ? AND model = ?').run(ag, clean);
+    return this.listFavoriteModels();
   }
 }

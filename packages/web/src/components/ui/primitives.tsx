@@ -1,7 +1,21 @@
-import { useEffect, type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useRef, type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type MouseEvent, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { X } from 'lucide-react';
 import { cn } from '../../lib/cn';
+
+export function useBackdropClose(onClose: () => void) {
+  const mouseDownOnBackdropRef = useRef(false);
+  return {
+    onMouseDown: (e: MouseEvent<HTMLElement>) => {
+      mouseDownOnBackdropRef.current = e.target === e.currentTarget;
+    },
+    onClick: (e: MouseEvent<HTMLElement>) => {
+      const shouldClose = mouseDownOnBackdropRef.current && e.target === e.currentTarget;
+      mouseDownOnBackdropRef.current = false;
+      if (shouldClose) onClose();
+    },
+  };
+}
 
 export function useEscapeKey(active: boolean, onEscape: () => void) {
   useEffect(() => {
@@ -111,6 +125,7 @@ export function Modal({
   children: ReactNode;
 }) {
   useEscapeKey(open, onClose);
+  const backdropClose = useBackdropClose(onClose);
   return (
     <AnimatePresence>
       {open && (
@@ -120,7 +135,7 @@ export function Modal({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.12 }}
           className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
-          onClick={onClose}
+          {...backdropClose}
         >
           <motion.div
             role="dialog"

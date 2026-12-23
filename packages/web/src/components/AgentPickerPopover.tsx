@@ -55,7 +55,7 @@ export function AgentPickerPopover({
           <span className="font-medium text-zinc-100">{currentNode?.name || '选择设备'}</span>
           <span className="text-zinc-600">/</span>
           <AgentIcon agent={selectedAgent} className="h-3.5 w-3.5" />
-          <span className="font-mono-code text-sky-300">{AGENT_LABELS[selectedAgent] || selectedAgent}</span>
+          <span className="font-medium text-sky-400">{AGENT_LABELS[selectedAgent] || selectedAgent}</span>
         </div>
         <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
@@ -88,9 +88,11 @@ export function AgentPickerPopover({
                           <Server className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
                           <span className="truncate text-xs font-medium text-zinc-200">{node.name}</span>
                         </div>
-                        <span className="font-mono-code shrink-0 text-[11px] text-zinc-500">
-                          {node.memAvailMb != null ? `${node.memAvailMb}MB` : node.host}
-                        </span>
+                        {node.memAvailMb != null && (
+                          <span className="shrink-0 text-[11px] text-zinc-500 tabular-nums">
+                            {node.memAvailMb >= 1024 ? `${(node.memAvailMb / 1024).toFixed(1)} GB` : `${node.memAvailMb} MB`}
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {agents.map((ag) => {

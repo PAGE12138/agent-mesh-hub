@@ -25,7 +25,7 @@ import { api } from '../api';
 import { useAppStore } from '../store';
 import { AgentIcon } from './AgentIcon';
 import { MarkdownView } from './MarkdownView';
-import { Badge, Button, Input, useEscapeKey } from './ui/primitives';
+import { Badge, Button, Input, useBackdropClose, useEscapeKey } from './ui/primitives';
 import { copyToClipboard } from '../lib/clipboard';
 
 function formatRelativeTime(ts: number): string {
@@ -89,6 +89,7 @@ export function RemoteHistoryModal({
   const wasOpenRef = useRef(false);
   const listReqSeqRef = useRef(0);
   useEscapeKey(open, onClose);
+  const backdropClose = useBackdropClose(onClose);
 
   const currentNode = useMemo(() => nodes.find((n) => n.id === nodeId) || nodes[0] || null, [nodes, nodeId]);
   const availableAgents = useMemo<AgentType[]>(() => {
@@ -278,7 +279,7 @@ export function RemoteHistoryModal({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.12 }}
           className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4"
-          onClick={onClose}
+          {...backdropClose}
         >
           <motion.div
             role="dialog"

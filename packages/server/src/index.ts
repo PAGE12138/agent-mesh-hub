@@ -9,6 +9,7 @@ import { HubStore } from './db/store.js';
 import { SshPoolManager } from './ssh/node-pool.js';
 import { startHealthProbeLoop } from './ssh/health-probe.js';
 import { registerApiRoutes } from './routes/api.js';
+import { TerminalManager } from './terminal/terminal-manager.js';
 import { registerCoordinationMcp } from './mcp/server.js';
 import { runRegistry } from './chat/run-registry.js';
 import { approvalRegistry } from './chat/approval-registry.js';
@@ -24,7 +25,8 @@ async function main() {
   await app.register(cors, { origin: true });
 
   const sseResponses = new Set<ServerResponse>();
-  registerApiRoutes(app, store, pools, sseResponses);
+  const terminals = new TerminalManager(store, pools);
+  registerApiRoutes(app, store, pools, sseResponses, terminals);
   registerCoordinationMcp(app, store, pools);
 
   const webDist = path.resolve(__dirname, '../../web/dist');
@@ -58,6 +60,7 @@ async function main() {
       try { res.end(); res.destroy(); } catch {}
     }
     sseResponses.clear();
+    terminals.closeAll();
     approvalRegistry.denyAll('服务正在重启');
     const aborted = runRegistry.abortAllRuns();
     if (aborted > 0) {
@@ -73,6 +76,7 @@ async function main() {
   process.on('SIGTERM', () => void shutdown());
 
   await app.listen({ host: config.host, port: config.port });
+  terminals.attachWebSocketServer(app.server);
   app.log.info(`AgentMesh Hub listening on http://${config.host}:${config.port} (public: ${config.publicUrl})`);
 }
 

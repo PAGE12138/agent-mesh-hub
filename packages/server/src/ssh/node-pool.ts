@@ -443,6 +443,64 @@ export class SshNodeConnection {
     }
   }
 
+  /**
+   * Open a dedicated interactive SSH PTY shell session for Web Terminal tabs.
+   * Uses a dedicated Client so long-lived shells never compete with control/agent pools.
+   */
+  public async openShell(opts: {
+    cols: number;
+    rows: number;
+    term?: string;
+  }): Promise<{ stream: ClientChannel; close: () => void }> {
+    const client = await this.connectNewClient();
+    const cols = Math.max(20, Math.min(400, Math.floor(opts.cols) || 100));
+    const rows = Math.max(8, Math.min(160, Math.floor(opts.rows) || 28));
+    try {
+      const stream = await new Promise<ClientChannel>((resolve, reject) => {
+        client.shell(
+          {
+            term: opts.term || 'xterm-256color',
+            cols,
+            rows,
+            width: 0,
+            height: 0,
+          },
+          (err, ch) => {
+            if (err || !ch) return reject(err || new Error('Failed to allocate remote PTY shell'));
+            resolve(ch);
+          },
+        );
+      });
+      let closed = false;
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          stream.close();
+          stream.destroy();
+        } catch {}
+        try {
+          client.end();
+        } catch {}
+      };
+      stream.on('close', () => {
+        if (!closed) {
+          closed = true;
+          try {
+            client.end();
+          } catch {}
+        }
+      });
+      client.on('error', () => {});
+      return { stream, close };
+    } catch (err) {
+      try {
+        client.end();
+      } catch {}
+      throw err;
+    }
+  }
+
   public closeAll() {
     this.configGen++;
     this.controlConnecting = null;

@@ -119,8 +119,8 @@ export function MentionCascadeMenu({
         <div className="flex items-center gap-1.5 truncate">
           <span className="font-medium text-zinc-200">@ 跨机派发</span>
           <span className="text-zinc-600">·</span>
-          <span className="truncate font-mono-code text-sky-300">
-            {activeNode ? `@${activeNode.id}/${resolvedAgent}` : '选择目标'}
+          <span className="truncate font-medium text-sky-400">
+            {activeNode ? `${activeNode.name} / ${resolvedAgent}` : '选择目标'}
           </span>
         </div>
       </div>
@@ -158,9 +158,7 @@ export function MentionCascadeMenu({
                       />
                       <span className="truncate font-medium">{n.name}</span>
                     </div>
-                    <div className="font-mono-code mt-0.5 truncate text-[11px] text-zinc-500">
-                      {n.host} {n.memAvailMb != null ? `· ${n.memAvailMb}M` : ''}
-                    </div>
+
                   </div>
                   <ChevronRight className={`h-3.5 w-3.5 shrink-0 ${isAct ? 'text-sky-300' : 'text-zinc-600'}`} />
                 </button>
@@ -193,7 +191,7 @@ export function MentionCascadeMenu({
                     isAct ? 'bg-sky-400/15 text-sky-200' : 'text-zinc-300 hover:bg-white/[0.04]'
                   }`}
                 >
-                  <span className="inline-flex items-center gap-1.5 font-mono-code font-medium">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
                     <AgentIcon agent={ag} className="h-3.5 w-3.5" />
                     {ag}
                   </span>

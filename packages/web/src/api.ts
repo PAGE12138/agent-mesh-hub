@@ -1,6 +1,8 @@
 import type {
   AgentConfigData,
+  AgentConfigProfileView,
   AgentConfigUpdateInput,
+  AgentProfileExtra,
   AgentType,
   AgyQuotaReport,
   ApprovalRecord,
@@ -20,6 +22,7 @@ import type {
   RemoteSessionMessage,
   RemoteSessionSummary,
   SlashCommandOption,
+  TerminalSessionSummary,
   WorkspaceRecord,
 } from '@agenthub/shared';
 
@@ -92,12 +95,69 @@ export const api = {
     ),
   fetchAgentConfigModels: (
     id: string,
-    body: { agent: AgentType; baseUrl?: string; apiKey?: string; provider?: string },
+    body: { agent: AgentType; baseUrl?: string; apiKey?: string; profileId?: string; provider?: string },
   ) =>
     req<{ models: ModelOption[]; sourceUrl: string }>(
       `/api/nodes/${encodeURIComponent(id)}/agent-config/fetch-models`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  snapshotAgentProfile: (id: string, body: { agent: AgentType; name?: string; provider?: string }) =>
+    req<{ profile: AgentConfigProfileView; profiles: AgentConfigProfileView[] }>(
+      `/api/nodes/${encodeURIComponent(id)}/agent-config/snapshot-profile`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  listAgentProfiles: () =>
+    req<{ profiles: AgentConfigProfileView[]; favorites: Record<string, string[]> }>('/api/agent-profiles'),
+  saveAgentProfile: (body: {
+    id?: string;
+    name: string;
+    agent: string;
+    baseUrl: string;
+    apiKey?: string;
+    clearApiKey?: boolean;
+    model: string;
+    oneM?: boolean;
+    sourceNodeId?: string;
+    extra?: AgentProfileExtra;
+  }) =>
+    req<{ profile: AgentConfigProfileView; profiles: AgentConfigProfileView[] }>('/api/agent-profiles', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteAgentProfile: (id: string) =>
+    req<{ ok: boolean; profiles: AgentConfigProfileView[] }>(`/api/agent-profiles/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  applyAgentProfile: (id: string, nodeId: string) =>
+    req<{ config: AgentConfigData; profile: AgentConfigProfileView }>(
+      `/api/agent-profiles/${encodeURIComponent(id)}/apply`,
+      { method: 'POST', body: JSON.stringify({ nodeId }) },
+    ),
+  addFavoriteModel: (agent: string, model: string) =>
+    req<{ favorites: Record<string, string[]> }>('/api/agent-favorites', {
+      method: 'POST',
+      body: JSON.stringify({ agent, model }),
+    }),
+  listTerminals: () => req<{ terminals: TerminalSessionSummary[] }>('/api/terminals'),
+  createTerminal: (body: { nodeId: string; cwd?: string; cols?: number; rows?: number; title?: string }) =>
+    req<{ terminal: TerminalSessionSummary }>('/api/terminals', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reconnectTerminal: (id: string, body?: { cols?: number; rows?: number }) =>
+    req<{ terminal: TerminalSessionSummary }>(`/api/terminals/${encodeURIComponent(id)}/reconnect`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  closeTerminal: (id: string) =>
+    req<{ ok: boolean; id: string }>(`/api/terminals/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+    removeFavoriteModel: (agent: string, model: string) =>
+    req<{ favorites: Record<string, string[]> }>('/api/agent-favorites', {
+      method: 'DELETE',
+      body: JSON.stringify({ agent, model }),
+    }),
   listNodeCommands: (id: string, agent: AgentType, cwd = '~', refresh = false) =>
     req<{ commands: SlashCommandOption[]; cached?: boolean }>(
       `/api/nodes/${encodeURIComponent(id)}/commands?agent=${encodeURIComponent(agent)}&cwd=${encodeURIComponent(cwd)}${

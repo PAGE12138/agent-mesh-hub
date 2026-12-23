@@ -283,8 +283,8 @@ export function FleetPage({
                             </span>
                           )}
                         </div>
-                        <div className="font-mono-code mt-1 truncate text-[11px] text-zinc-500">
-                          {node.username}@{node.host} · @{node.id}
+                        <div className="mt-0.5 truncate text-[12px] text-zinc-500">
+                          {node.host}
                         </div>
                       </div>
                       {node.lowMemoryMode ? (
@@ -307,11 +307,11 @@ export function FleetPage({
                       <div className="meter-track h-1.5 w-full overflow-hidden rounded-full">
                         <div className={`h-full rounded-full transition-all duration-300 ${barColor}`} style={{ width: `${usedPct}%` }} />
                       </div>
-                      <div className="flex items-center justify-between pt-0.5 text-[11px] text-zinc-500">
-                        <span className="font-mono-code tabular-nums">
-                          {node.loadAvg === 'win' ? 'Windows' : `Load ${node.loadAvg || '--'}`}
+                      <div className="flex items-center justify-between pt-0.5 text-[11.5px] text-zinc-500">
+                        <span className="tabular-nums">
+                          {node.loadAvg === 'win' ? 'Windows' : `负载 ${node.loadAvg || '--'}`}
                         </span>
-                        <span>{node.tags.join(' · ') || 'default'}</span>
+                        {node.tags.length > 0 && <span>{node.tags.join(' · ')}</span>}
                       </div>
                     </div>
 

@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import type {
+  AgentConfigData,
+  AgentConfigProfileView,
   AgentType,
   AgyQuotaReport,
   ApprovalRecord,
@@ -66,6 +68,24 @@ const ERROR_COOLDOWN_MS = 30_000;
 const QUEUE_STORAGE_KEY = 'ovis_queued_by_chat';
 const QUEUE_PAUSED_STORAGE_KEY = 'ovis_queue_paused_by_chat';
 const DRAFTS_STORAGE_KEY = 'ovis_drafts_by_chat';
+const AGENT_CONFIG_CACHE_KEY = 'ovis_agent_config_cache';
+
+function readInitialAgentConfigCache(): Record<string, { config: AgentConfigData; updatedAt: number }> {
+  try {
+    const raw = localStorage.getItem(AGENT_CONFIG_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, { config: AgentConfigData; updatedAt: number }>;
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {};
+}
+
+function saveAgentConfigCache(map: Record<string, { config: AgentConfigData; updatedAt: number }>) {
+  try {
+    localStorage.setItem(AGENT_CONFIG_CACHE_KEY, JSON.stringify(map));
+  } catch {}
+}
 
 function readInitialDrafts(): Record<string, ChatDraft> {
   try {
@@ -199,6 +219,13 @@ interface AppState {
   modelsCache: Record<string, CachedModelsEntry>;
   commandsCache: Record<string, CachedCommandsEntry>;
   quotaCache: Record<string, CachedQuotaEntry>;
+  agentConfigCache: Record<string, { config: AgentConfigData; updatedAt: number }>;
+  agentProfilesCache: {
+    profiles: AgentConfigProfileView[];
+    favorites: Record<string, string[]>;
+    loaded: boolean;
+  };
+  agentFetchedModelsCache: Record<string, { models: ModelOption[]; sourceUrl: string }>;
   toast: string | null;
 
   setTab: (tab: NavTab) => void;
@@ -215,6 +242,9 @@ interface AppState {
   loadNodeCommands: (nodeId: string, agent: AgentType, cwd?: string, forceRefresh?: boolean) => Promise<void>;
   clearCommandsCache: () => void;
   loadNodeQuota: (nodeId: string, forceRefresh?: boolean) => Promise<void>;
+  setAgentConfigCache: (nodeId: string, agent: string, config: AgentConfigData) => void;
+  setAgentProfilesCache: (profiles: AgentConfigProfileView[], favorites?: Record<string, string[]>) => void;
+  setAgentFetchedModelsCache: (key: string, models: ModelOption[], sourceUrl: string) => void;
   setActiveChatId: (id: string | null) => Promise<void>;
   setSelectedDelegationId: (id: string | null) => void;
   showToast: (msg: string) => void;
@@ -271,6 +301,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   modelsCache: {},
   commandsCache: {},
   quotaCache: {},
+  agentConfigCache: readInitialAgentConfigCache(),
+  agentProfilesCache: { profiles: [], favorites: {}, loaded: false },
+  agentFetchedModelsCache: {},
   toast: null,
 
   setTab: (tab) =>
@@ -825,6 +858,31 @@ export const useAppStore = create<AppState>((set, get) => ({
       const next = idx === -1 ? [d, ...s.delegations] : s.delegations.map((x, i) => (i === idx ? d : x));
       return { delegations: next.slice(0, 300) };
     }),
+
+  setAgentConfigCache: (nodeId, agent, config) =>
+    set((s) => {
+      const key = `${nodeId}:${agent}`;
+      const next = { ...s.agentConfigCache, [key]: { config, updatedAt: Date.now() } };
+      saveAgentConfigCache(next);
+      return { agentConfigCache: next };
+    }),
+
+  setAgentProfilesCache: (profiles, favorites) =>
+    set((s) => ({
+      agentProfilesCache: {
+        profiles,
+        favorites: favorites ?? s.agentProfilesCache.favorites,
+        loaded: true,
+      },
+    })),
+
+  setAgentFetchedModelsCache: (key, models, sourceUrl) =>
+    set((s) => ({
+      agentFetchedModelsCache: {
+        ...s.agentFetchedModelsCache,
+        [key]: { models, sourceUrl },
+      },
+    })),
 
   upsertApprovalLocal: (a) =>
     set((s) => {

@@ -1,9 +1,12 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Folder,
+  FolderInput,
+  FolderMinus,
   FolderPlus,
   History,
   Loader2,
@@ -21,6 +24,7 @@ import {
 import type { AgentType, ApprovalRecord, ChatMessageRecord, ConversationRecord, DelegationRecord, NodeRecord } from '@agenthub/shared';
 import { api } from './api';
 import { useAppStore, type NavTab } from './store';
+import { AgentIcon } from './components/AgentIcon';
 import { SheepLogo } from './components/SheepLogo';
 import { Button, ToastBanner } from './components/ui/primitives';
 import { ChatPage } from './pages/ChatPage';
@@ -39,13 +43,6 @@ const NAV_ITEMS: { key: NavTab; label: string; icon: typeof MessageSquare }[] = 
   { key: 'chat', label: '对话', icon: MessageSquare },
   { key: 'fleet', label: '配置', icon: SlidersHorizontal },
 ];
-
-function formatSidebarDate(ts: number): string {
-  if (!ts) return '';
-  const d = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
 export function App() {
   const {
@@ -91,7 +88,60 @@ export function App() {
   const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null);
   const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [draggingChatId, setDraggingChatId] = useState<string | null>(null);
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
+  const [moveMenu, setMoveMenu] = useState<{ chatId: string; x: number; y: number } | null>(null);
+  const moveMenuRef = useRef<HTMLDivElement | null>(null);
   const hasConnectedOnceRef = useRef(false);
+
+  useEffect(() => {
+    if (!moveMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (moveMenuRef.current && !moveMenuRef.current.contains(e.target as Node)) {
+        setMoveMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoveMenu(null);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [moveMenu]);
+
+  const openMoveMenuAt = (chatId: string, clientX: number, clientY: number) => {
+    const menuWidth = 208;
+    const estHeight = Math.min(320, (workspaces.length + 2) * 36 + 24);
+    const x = Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8));
+    const y = Math.max(8, Math.min(clientY, window.innerHeight - estHeight - 8));
+    setMoveMenu({ chatId, x, y });
+  };
+
+  const moveChatToWorkspace = async (chatId: string, targetWorkspaceId: string | null) => {
+    const conv = conversations.find((x) => x.id === chatId);
+    if (!conv) return;
+    if ((conv.workspaceId || null) === targetWorkspaceId) {
+      setMoveMenu(null);
+      return;
+    }
+    setMoveMenu(null);
+    try {
+      const { conversation } = await api.updateChat(chatId, { workspaceId: targetWorkspaceId });
+      upsertConversationLocal(conversation);
+      if (targetWorkspaceId) {
+        setCollapsedWs((s) => ({ ...s, [targetWorkspaceId]: false }));
+        const ws = workspaces.find((w) => w.id === targetWorkspaceId);
+        showToast(ws ? `已移入工作区「${ws.name}」` : '已移入工作区');
+      } else {
+        showToast('已移出工作区');
+      }
+    } catch (err) {
+      showToast(`移动失败: ${(err as Error).message}`);
+    }
+  };
 
   const closeMobileMenu = () => setMobileMenuOpen(false);
 
@@ -184,13 +234,36 @@ export function App() {
     const isRenaming = renamingId === c.id;
     const isRunning = Boolean(runningChatIds[c.id]);
     const isUnread = !active && !isRunning && Boolean(unreadChatIds[c.id]);
+    const isDragging = draggingChatId === c.id;
     const pendingApprovals = approvals.filter((a) => a.conversationId === c.id && a.status === 'pending').length;
+    const canAssignWorkspace = workspaces.length > 0 || Boolean(c.workspaceId);
 
     return (
       <div
         key={c.id}
         role="button"
         tabIndex={isRenaming ? -1 : 0}
+        draggable={!isRenaming}
+        title={node ? `${c.title} · ${node.name}` : c.title}
+        onDragStart={(e) => {
+          if (isRenaming) {
+            e.preventDefault();
+            return;
+          }
+          e.dataTransfer.setData('text/ovis-chat-id', c.id);
+          e.dataTransfer.effectAllowed = 'move';
+          setDraggingChatId(c.id);
+          setMoveMenu(null);
+        }}
+        onDragEnd={() => {
+          setDraggingChatId(null);
+          setDragOverTarget(null);
+        }}
+        onContextMenu={(e) => {
+          if (!canAssignWorkspace || isRenaming) return;
+          e.preventDefault();
+          openMoveMenuAt(c.id, e.clientX, e.clientY);
+        }}
         onClick={() => {
           if (isRenaming) return;
           setTab('chat');
@@ -210,35 +283,43 @@ export function App() {
           setRenamingId(c.id);
           setRenameDraft(c.title);
         }}
-        className={`group flex cursor-pointer items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 transition-all duration-150 ${
+        className={`group flex cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 transition-all duration-150 ${
+          isDragging ? 'opacity-45' : ''
+        } ${
           isUnread
             ? 'chat-unread-ring text-zinc-100'
             : active
-              ? 'ovis-active-rail-pill bg-white/[0.085] pl-3 text-zinc-100'
-              : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200'
+              ? 'ovis-active-rail-pill text-zinc-100'
+              : 'text-zinc-300 hover:bg-white/[0.045] hover:text-zinc-100'
         }`}
       >
-        <div className="min-w-0 flex-1">
-          {isRenaming ? (
-            <input
-              autoFocus
-              className="w-full rounded-md border border-sky-400/50 bg-black/60 px-1.5 py-0.5 text-[12px] text-zinc-100 outline-none select-text caret-auto"
-              value={renameDraft}
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => setRenameDraft(e.target.value)}
-              onBlur={() => void commitRename(c.id)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void commitRename(c.id);
-                if (e.key === 'Escape') setRenamingId(null);
-              }}
-            />
-          ) : (
-            <>
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-white/[0.05]">
+            {isRunning ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+            ) : (
+              <AgentIcon agent={c.agent} className="h-3.5 w-3.5" />
+            )}
+          </span>
+          <div className="min-w-0 flex-1">
+            {isRenaming ? (
+              <input
+                autoFocus
+                className="w-full rounded-md border border-sky-400/50 bg-black/60 px-1.5 py-0.5 text-[13px] text-zinc-100 outline-none select-text caret-auto"
+                value={renameDraft}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onBlur={() => void commitRename(c.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void commitRename(c.id);
+                  if (e.key === 'Escape') setRenamingId(null);
+                }}
+              />
+            ) : (
               <div className="flex items-center gap-1.5">
-                {isRunning && (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
-                )}
-                <div className="truncate text-[12.5px] font-medium">{c.title}</div>
+                <span className={`truncate text-[13px] leading-snug ${active ? 'font-semibold' : 'font-medium'}`}>
+                  {c.title}
+                </span>
                 {pendingApprovals > 0 && (
                   <span
                     className="h-2 w-2 shrink-0 rounded-full bg-amber-400 animate-pulse"
@@ -246,19 +327,27 @@ export function App() {
                   />
                 )}
               </div>
-              <div className="font-mono-code mt-0.5 truncate text-[11px] text-zinc-500">
-                {node?.name || c.nodeId} · {c.agent}
-              </div>
-              <div className="font-mono-code mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500 tabular-nums">
-                <span>{formatSidebarDate(c.updatedAt)}</span>
-                {isRunning && <span className="text-sky-400">运行中</span>}
-              </div>
-            </>
-          )}
+            )}
+          </div>
         </div>
 
         {!isRenaming && (
           <div className="ovis-hover-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
+            {canAssignWorkspace && (
+              <button
+                type="button"
+                aria-label="移入工作区"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  openMoveMenuAt(c.id, rect.right + 6, rect.top);
+                }}
+                className="rounded p-1 text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
+                title="移入工作区"
+              >
+                <FolderInput className="h-3 w-3" />
+              </button>
+            )}
             <button
               type="button"
               aria-label="重命名对话"
@@ -512,11 +601,14 @@ export function App() {
           {/* Workspaces Section */}
           <div>
             <div className="mb-1.5 flex items-center justify-between px-2">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">工作区</span>
+              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-zinc-500">
+                <span>工作区</span>
+                {workspaces.length > 0 && <span className="tabular-nums opacity-75">{workspaces.length}</span>}
+              </span>
               <button
                 type="button"
                 onClick={() => setWorkspaceModalOpen(true)}
-                className="text-[11px] text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                className="text-[11.5px] text-zinc-400 hover:text-zinc-100 cursor-pointer"
               >
                 + 添加
               </button>
@@ -529,19 +621,42 @@ export function App() {
                 className="flex w-full items-center gap-2 rounded-xl border border-dashed border-white/[0.1] px-3 py-2.5 text-left text-xs text-zinc-500 transition-colors hover:border-white/[0.2] hover:text-zinc-300 cursor-pointer"
               >
                 <FolderPlus className="h-3.5 w-3.5" />
-                <span>添加任意服务器的项目目录</span>
+                <span>添加工作区</span>
               </button>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 {workspaces.map((ws) => {
                   const wsChats = conversations.filter((c) => c.workspaceId === ws.id);
                   const wsNode = nodes.find((n) => n.id === ws.nodeId);
                   const collapsed = Boolean(collapsedWs[ws.id]);
+                  const isDropOver = dragOverTarget === ws.id;
                   return (
-                    <div key={ws.id} className="space-y-0.5">
+                    <div
+                      key={ws.id}
+                      onDragOver={(e) => {
+                        if (!draggingChatId && !e.dataTransfer.types.includes('text/ovis-chat-id')) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverTarget !== ws.id) setDragOverTarget(ws.id);
+                      }}
+                      onDragLeave={(e) => {
+                        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                        if (dragOverTarget === ws.id) setDragOverTarget(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const cid = e.dataTransfer.getData('text/ovis-chat-id') || draggingChatId;
+                        setDragOverTarget(null);
+                        setDraggingChatId(null);
+                        if (cid) void moveChatToWorkspace(cid, ws.id);
+                      }}
+                      className={`space-y-0.5 rounded-xl transition-all duration-150 ${
+                        isDropOver ? 'ovis-drop-active p-1 -mx-1' : ''
+                      }`}
+                    >
                       <div
-                        className="group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/[0.04]"
-                        title={`${wsNode?.name || ws.nodeId}:${ws.path}`}
+                        className="group flex items-center justify-between gap-1 rounded-xl px-2 py-1.5 text-[12.5px] text-zinc-300 hover:bg-white/[0.045]"
+                        title={`${wsNode?.name || ws.name}: ${ws.path}`}
                       >
                         <button
                           type="button"
@@ -555,9 +670,14 @@ export function App() {
                           )}
                           <Folder className="h-3.5 w-3.5 shrink-0 text-sky-400/80" />
                           <span className="truncate font-medium">{ws.name}</span>
-                          <span className="font-mono-code truncate text-[11px] text-zinc-500">
-                            {wsNode?.id || ws.nodeId}
-                          </span>
+                          {wsChats.length > 0 && !isDropOver && (
+                            <span className="shrink-0 text-[11px] text-zinc-500 tabular-nums">{wsChats.length}</span>
+                          )}
+                          {isDropOver && (
+                            <span className="ml-auto shrink-0 rounded-md bg-sky-400/20 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-400">
+                              松开加入
+                            </span>
+                          )}
                         </button>
                         <div className="flex shrink-0 items-center gap-0.5">
                           <button
@@ -567,7 +687,7 @@ export function App() {
                               void createNewChat({ workspaceId: ws.id });
                               closeMobileMenu();
                             }}
-                            title={`在 ${ws.name} (${ws.path}) 新建对话`}
+                            title={`在 ${ws.name} 新建对话`}
                             className="rounded p-1 text-zinc-400 transition-colors hover:bg-white/[0.1] hover:text-zinc-100 cursor-pointer"
                           >
                             <Plus className="h-3.5 w-3.5" />
@@ -603,7 +723,7 @@ export function App() {
                       </div>
 
                       {!collapsed && (
-                        <div className="ml-3 space-y-0.5 border-l border-white/[0.06] pl-2">
+                        <div className="ml-2.5 space-y-0.5 border-l border-white/[0.06] pl-2">
                           {wsChats.length === 0 ? (
                             <button
                               type="button"
@@ -611,7 +731,7 @@ export function App() {
                                 void createNewChat({ workspaceId: ws.id });
                                 closeMobileMenu();
                               }}
-                              className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[11.5px] text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-200 cursor-pointer"
+                              className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[12px] text-zinc-500 transition-colors hover:bg-white/[0.045] hover:text-zinc-200 cursor-pointer"
                             >
                               <Plus className="h-3 w-3" />
                               <span>新建对话</span>
@@ -628,10 +748,41 @@ export function App() {
             )}
           </div>
 
-          {/* Ungrouped Conversations */}
-          <div>
-            <div className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-              {workspaces.length > 0 ? '未归类对话' : '最近对话'}
+          {/* Ungrouped Conversations (also drop target to detach from workspace) */}
+          <div
+            onDragOver={(e) => {
+              if (!draggingChatId && !e.dataTransfer.types.includes('text/ovis-chat-id')) return;
+              const dragged = conversations.find((x) => x.id === draggingChatId);
+              if (dragged && !dragged.workspaceId) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (dragOverTarget !== '__ungrouped__') setDragOverTarget('__ungrouped__');
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+              if (dragOverTarget === '__ungrouped__') setDragOverTarget(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const cid = e.dataTransfer.getData('text/ovis-chat-id') || draggingChatId;
+              setDragOverTarget(null);
+              setDraggingChatId(null);
+              if (cid) void moveChatToWorkspace(cid, null);
+            }}
+            className={`rounded-xl transition-all duration-150 ${
+              dragOverTarget === '__ungrouped__' ? 'ovis-drop-active p-1.5 -mx-1.5' : ''
+            }`}
+          >
+            <div className="mb-1.5 flex items-center justify-between px-2 text-[11.5px] font-medium text-zinc-500">
+              <span className="inline-flex items-center gap-1.5">
+                <span>对话</span>
+                {ungroupedChats.length > 0 && <span className="tabular-nums opacity-75">{ungroupedChats.length}</span>}
+              </span>
+              {dragOverTarget === '__ungrouped__' && (
+                <span className="rounded-md bg-sky-400/20 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-400">
+                  松开移出
+                </span>
+              )}
             </div>
             {ungroupedChats.length === 0 ? (
               <div className="px-2 py-2 text-xs text-zinc-600">暂无对话</div>
@@ -661,7 +812,7 @@ export function App() {
                 />
                 <span>节点在线</span>
               </span>
-              <span className="font-mono-code tabular-nums text-zinc-400">
+              <span className="tabular-nums text-zinc-400">
                 {nodes.filter((n) => n.status === 'online').length} / {nodes.length}
               </span>
             </button>
@@ -714,6 +865,55 @@ export function App() {
           />
         )}
       </Suspense>
+      {moveMenu && (() => {
+        const targetChat = conversations.find((x) => x.id === moveMenu.chatId);
+        if (!targetChat) return null;
+        return (
+          <div
+            ref={moveMenuRef}
+            style={{ left: moveMenu.x, top: moveMenu.y }}
+            className="ovis-pop-panel fixed z-50 w-52 overflow-hidden rounded-xl p-1.5 select-none"
+          >
+            <div className="px-2 py-1 text-[11px] font-medium text-zinc-500">移入工作区</div>
+            <div className="max-h-56 space-y-0.5 overflow-y-auto">
+              {workspaces.map((ws) => {
+                const isCurrent = targetChat.workspaceId === ws.id;
+                return (
+                  <button
+                    key={ws.id}
+                    type="button"
+                    onClick={() => void moveChatToWorkspace(targetChat.id, ws.id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                      isCurrent
+                        ? 'ovis-active-row font-medium'
+                        : 'text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-sky-400/85" />
+                      <span className="truncate">{ws.name}</span>
+                    </span>
+                    {isCurrent && <Check className="h-3.5 w-3.5 shrink-0 text-sky-400" />}
+                  </button>
+                );
+              })}
+            </div>
+            {targetChat.workspaceId && (
+              <>
+                <div className="my-1 h-px bg-white/[0.07]" />
+                <button
+                  type="button"
+                  onClick={() => void moveChatToWorkspace(targetChat.id, null)}
+                  className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 cursor-pointer"
+                >
+                  <FolderMinus className="h-3.5 w-3.5 shrink-0" />
+                  <span>移出工作区</span>
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })()}
       <ToastBanner message={toast} />
     </div>
   );

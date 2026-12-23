@@ -90,11 +90,13 @@ export function FolderPickerPopover({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        title={`当前工作目录 (${currentNode?.name || nodeId}): ${cwd}`}
-        className="ovis-pill-surface font-mono-code inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] text-zinc-300 cursor-pointer"
+        title={`${currentNode?.name || ''} · ${cwd}`}
+        className="ovis-pill-surface inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs text-zinc-300 cursor-pointer"
       >
         <Folder className="h-3.5 w-3.5 text-sky-400/80" />
-        <span className="max-w-[190px] truncate">{activeWs ? `${activeWs.name} · ${cwd}` : cwd}</span>
+        <span className="max-w-[180px] truncate font-medium">
+          {activeWs ? activeWs.name : cwd === '~' ? '~' : cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || cwd}
+        </span>
         <ChevronDown className={`h-3 w-3 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
 
@@ -132,9 +134,9 @@ export function FolderPickerPopover({
                           <div className="flex items-center gap-1.5 font-medium">
                             <Folder className="h-3 w-3 text-sky-400" />
                             <span className="truncate">{ws.name}</span>
-                            <span className="font-mono-code text-[11px] text-zinc-500">
-                              @ {wsNode?.name || ws.nodeId}
-                            </span>
+                            {wsNode?.name && (
+                              <span className="text-[11px] text-zinc-500">{wsNode.name}</span>
+                            )}
                           </div>
                           <div className="font-mono-code truncate text-[11px] text-zinc-500">{ws.path}</div>
                         </div>

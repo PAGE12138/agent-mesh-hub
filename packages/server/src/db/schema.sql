@@ -128,3 +128,23 @@ CREATE INDEX IF NOT EXISTS idx_delegations_started ON delegations(started_at DES
 CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_conversations_remote_sid ON conversations(node_id, agent, remote_session_id);
 CREATE INDEX IF NOT EXISTS idx_workspaces_node ON workspaces(node_id);
+
+CREATE TABLE IF NOT EXISTS agent_profiles (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  base_url TEXT NOT NULL DEFAULT '',
+  api_key TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  one_m INTEGER NOT NULL DEFAULT 0,
+  extra_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS favorite_models (
+  agent TEXT NOT NULL,
+  model TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (agent, model)
+);

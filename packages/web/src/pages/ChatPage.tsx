@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUp,
@@ -26,8 +26,8 @@ import {
   ShieldCheck,
   Sigma,
   Slash,
-  Sparkles,
   Square,
+  TerminalSquare,
   X,
   XCircle,
   Zap,
@@ -45,11 +45,15 @@ import { FolderPickerPopover } from '../components/FolderPickerPopover';
 import { MarkdownView } from '../components/MarkdownView';
 import { ArtifactPreviewModal, type PreviewArtifact } from '../components/ArtifactPreviewModal';
 import { ProjectConfigModal } from '../components/ProjectConfigModal';
+
+const TerminalPanel = lazy(() =>
+  import('../components/TerminalPanel').then((m) => ({ default: m.TerminalPanel })),
+);
 import { ChatTurnNavigator, type ChatTurnItem } from '../components/ChatTurnNavigator';
 import { MentionCascadeMenu, type MentionSelection } from '../components/MentionCascadeMenu';
 import { SlashCommandMenu } from '../components/SlashCommandMenu';
 import { SheepLogo } from '../components/SheepLogo';
-import { Button, Modal, useEscapeKey } from '../components/ui/primitives';
+import { Button, Modal, useBackdropClose, useEscapeKey } from '../components/ui/primitives';
 import { copyToClipboard } from '../lib/clipboard';
 
 const PASTE_CHIP_MIN_CHARS = 600;
@@ -87,12 +91,6 @@ function composeOutgoingContent(typedText: string, blocks?: PastedTextBlock[]): 
   const cleanTyped = typedText.trim();
   if (cleanTyped) parts.push(cleanTyped);
   return parts.join('\n\n');
-}
-
-function formatMsgTime(ts: number): string {
-  const d = new Date(ts || Date.now());
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function formatCompactTokens(n: number): string {
@@ -342,7 +340,6 @@ const DelegationSummaryCard = memo(function DelegationSummaryCard({
             >
               <AgentIcon agent={p.agent} className="h-3 w-3 shrink-0" />
               <span className="truncate">{p.name}</span>
-              <span className="font-mono-code shrink-0 text-zinc-500">· {p.agent}</span>
             </span>
           ))}
           {extraPeerCount > 0 && (
@@ -411,23 +408,17 @@ const AssistantMessageBlock = memo(function AssistantMessageBlock({
       transition={{ duration: 0.16 }}
       className="group space-y-2.5"
     >
-      <div className="flex items-center gap-2 text-xs">
-        <div className="flex h-6 w-6 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.04]">
-          <Sparkles className="h-3.5 w-3.5 text-zinc-200" />
+      <div className="flex items-center gap-2 text-[13px]">
+        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-white/[0.05]">
+          <AgentIcon agent={msg.agent} className="h-4 w-4" />
         </div>
-        <span className="font-medium text-zinc-200">{node?.name || msg.nodeId}</span>
-        <span className="font-mono-code rounded border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[11px] text-zinc-400">
+        <span className="font-medium text-zinc-100">{node?.name || msg.agent}</span>
+        <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-zinc-400">
           {msg.agent}
-          {msg.model ? ` · ${msg.model}` : ''}
         </span>
         {msg.status === 'streaming' && (
-          <span className="inline-flex items-center gap-1 text-[11px] text-sky-300">
+          <span className="inline-flex items-center gap-1 text-[11.5px] text-sky-400">
             <Loader2 className="h-3 w-3 animate-spin" /> 执行中
-          </span>
-        )}
-        {msg.durationMs != null && msg.status === 'done' && (
-          <span className="font-mono-code text-[11px] text-zinc-500 tabular-nums">
-            {(msg.durationMs / 1000).toFixed(1)}s
           </span>
         )}
       </div>
@@ -481,49 +472,33 @@ const AssistantMessageBlock = memo(function AssistantMessageBlock({
           </div>
         )}
 
-        {/* Assistant Action Toolbar + Timestamp */}
-        <div className="mt-2.5 flex flex-wrap items-center gap-2">
-          {msg.status !== 'streaming' && (
-            <div className="flex flex-wrap items-center gap-1 opacity-75 transition-opacity group-hover:opacity-100">
-              {msg.content && (
-                <ActionIconBtn
-                  icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                  label={copied ? '已复制' : '复制输出'}
-                  onClick={handleCopy}
-                />
-              )}
+        {/* Assistant Action Toolbar */}
+        {msg.status !== 'streaming' && (
+          <div className="mt-2 flex flex-wrap items-center gap-1 opacity-70 transition-opacity group-hover:opacity-100">
+            {msg.content && (
               <ActionIconBtn
-                icon={<RefreshCw className="h-3 w-3" />}
-                label="重新生成"
-                onClick={() => onRegenerate(msg.id)}
+                icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                label={copied ? '已复制' : '复制输出'}
+                onClick={handleCopy}
               />
-              <ActionIconBtn
-                icon={<GitFork className="h-3 w-3" />}
-                label="新建分支"
-                onClick={() => onBranch(msg.id)}
-              />
-              <ActionIconBtn
-                icon={<RotateCcw className="h-3 w-3" />}
-                label="回滚到此"
-                onClick={() => onRollback(msg.id)}
-              />
-            </div>
-          )}
-          <span
-            title={
-              msg.usage && (msg.usage.outputTokens > 0 || msg.usage.inputTokens > 0)
-                ? `输入 ${msg.usage.inputTokens.toLocaleString()} · 输出 ${msg.usage.outputTokens.toLocaleString()}${
-                    msg.usage.cachedTokens ? ` · 缓存 ${msg.usage.cachedTokens.toLocaleString()}` : ''
-                  }${msg.usage.thinkingTokens ? ` · 思考 ${msg.usage.thinkingTokens.toLocaleString()}` : ''}${
-                    msg.usage.tokensPerSec ? ` · ${msg.usage.tokensPerSec.toFixed(1)} tok/s` : ''
-                  }`
-                : undefined
-            }
-            className="font-mono-code text-[11px] text-zinc-500 tabular-nums"
-          >
-            {formatMsgTime(msg.createdAt)}
-          </span>
-        </div>
+            )}
+            <ActionIconBtn
+              icon={<RefreshCw className="h-3 w-3" />}
+              label="重新生成"
+              onClick={() => onRegenerate(msg.id)}
+            />
+            <ActionIconBtn
+              icon={<GitFork className="h-3 w-3" />}
+              label="新建分支"
+              onClick={() => onBranch(msg.id)}
+            />
+            <ActionIconBtn
+              icon={<RotateCcw className="h-3 w-3" />}
+              label="回滚到此"
+              onClick={() => onRollback(msg.id)}
+            />
+          </div>
+        )}
       </div>
     </motion.div>
   );
@@ -608,7 +583,7 @@ const UserMessageBlock = memo(function UserMessageBlock({
 
   return (
     <div className="group flex flex-col items-end gap-1">
-      <div className={`ovis-user-bubble max-w-[88%] rounded-2xl px-4 py-3 text-[14px] leading-relaxed text-zinc-100 ${highlighted ? 'ovis-turn-flash' : ''}`}>
+      <div className={`ovis-user-bubble max-w-[85%] rounded-2xl px-4 py-2.5 text-[14.5px] leading-[1.7] text-zinc-100 ${highlighted ? 'ovis-turn-flash' : ''}`}>
         {msg.attachments && msg.attachments.length > 0 && (
           <div className="mb-2.5 flex flex-wrap gap-2">
             {msg.attachments.map((att) =>
@@ -653,11 +628,8 @@ const UserMessageBlock = memo(function UserMessageBlock({
         )}
       </div>
 
-        {/* User Action Toolbar + Timestamp */}
-      <div className="flex items-center gap-2">
-        <span className="font-mono-code text-[11px] text-zinc-500 tabular-nums">
-          {formatMsgTime(msg.createdAt)}
-        </span>
+      {/* User Action Toolbar */}
+      <div className="flex items-center">
         <div className="ovis-hover-actions flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
           <ActionIconBtn
             icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
@@ -796,7 +768,21 @@ export function ChatPage({
   const [draftPermissionMode, setDraftPermissionMode] = useState<PermissionMode>('auto');
   const [previewArtifact, setPreviewArtifact] = useState<PreviewArtifact | null>(null);
   const [projectConfigOpen, setProjectConfigOpen] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [runningTerminals, setRunningTerminals] = useState(0);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'Backquote') {
+        e.preventDefault();
+        setTerminalOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const [lightboxImage, setLightboxImage] = useState<ChatAttachment | null>(null);
+  const lightboxBackdropClose = useBackdropClose(() => setLightboxImage(null));
   const [editingPasteId, setEditingPasteId] = useState<string | null>(null);
   const [editingPasteDraft, setEditingPasteDraft] = useState('');
   const [confirmAction, setConfirmAction] = useState<{
@@ -1239,7 +1225,7 @@ export function ChatPage({
       ];
       for (const m of messages) {
         const who = m.role === 'user' ? 'User' : `Assistant (${m.agent})`;
-        lines.push(`### ${who} · ${formatMsgTime(m.createdAt)}`, '', m.content, '');
+        lines.push(`### ${who}`, '', m.content, '');
       }
       const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -1915,6 +1901,29 @@ export function ChatPage({
             </button>
           )}
 
+          {nodes.length > 0 && (
+            <button
+              type="button"
+              aria-label="终端"
+              onClick={() => setTerminalOpen((v) => !v)}
+              title="切换远程终端面板 (Ctrl + `)"
+              className={`inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs transition-colors cursor-pointer active:scale-[0.97] ${
+                terminalOpen
+                  ? 'bg-sky-400/15 text-sky-300'
+                  : 'ovis-pill-surface text-zinc-300 hover:text-zinc-100'
+              }`}
+            >
+              <TerminalSquare className={`h-3.5 w-3.5 ${terminalOpen || runningTerminals > 0 ? 'text-sky-400' : 'text-zinc-400'}`} />
+              <span className="hidden sm:inline">终端</span>
+              {runningTerminals > 0 && (
+                <span className="inline-flex items-center gap-1 font-mono-code text-[11px] text-emerald-400 tabular-nums">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  {runningTerminals}
+                </span>
+              )}
+            </button>
+          )}
+
           {onOpenHistory && nodes.length > 0 && (
             <button
               type="button"
@@ -2395,7 +2404,7 @@ export function ChatPage({
               }}
               onKeyDown={handleKeyDown}
               placeholder={isStreaming ? '继续输入，发送后自动排队...' : '输入消息，/ 命令，@ 协同派发，支持拖拽文件...'}
-              className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[16px] md:text-[14px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
+              className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[16px] md:text-[14.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
 
             <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
@@ -2448,7 +2457,7 @@ export function ChatPage({
                     aria-label="发送消息"
                     disabled={!hasOutgoingContent || uploadingFiles}
                     onClick={() => void handleSend()}
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
                   >
                     <ArrowUp className="h-4 w-4" />
                   </button>
@@ -2517,6 +2526,17 @@ export function ChatPage({
           </div>
         </div>
       </div>
+
+      <Suspense fallback={null}>
+        <TerminalPanel
+          open={terminalOpen}
+          nodes={nodes}
+          defaultNodeId={selectedNodeId}
+          defaultCwd={selectedCwd}
+          onClose={() => setTerminalOpen(false)}
+          onCountChange={setRunningTerminals}
+        />
+      </Suspense>
 
       <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />
 
@@ -2655,7 +2675,7 @@ export function ChatPage({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15 }}
-            onClick={() => setLightboxImage(null)}
+            {...lightboxBackdropClose}
             className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-6"
           >
             <div

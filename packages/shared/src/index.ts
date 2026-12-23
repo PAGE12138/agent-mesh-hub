@@ -229,6 +229,8 @@ export interface AgentConfigData {
   hasApiKey: boolean;
   apiKeyPreview: string;
   model: string;
+  oneM?: boolean;
+  rawSlotModel?: string;
   wireApi?: string;
   reasoningEffort?: string;
   provider?: string;
@@ -250,7 +252,9 @@ export interface AgentConfigUpdateInput {
   baseUrl?: string;
   apiKey?: string;
   clearApiKey?: boolean;
+  profileId?: string;
   model?: string;
+  oneM?: boolean;
   wireApi?: string;
   reasoningEffort?: string;
   provider?: string;
@@ -262,6 +266,34 @@ export interface AgentConfigUpdateInput {
     opus?: string;
     haiku?: string;
   };
+}
+
+export interface AgentProfileExtra {
+  provider?: string;
+  wireApi?: string;
+  reasoningEffort?: string;
+  useExperimentalToken?: boolean;
+  clientType?: string;
+  apiKeyEnvKey?: 'ANTHROPIC_AUTH_TOKEN' | 'ANTHROPIC_API_KEY';
+  claudeModels?: {
+    sonnet?: string;
+    opus?: string;
+    haiku?: string;
+  };
+}
+
+export interface AgentConfigProfileView {
+  id: string;
+  name: string;
+  agent: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  apiKeyPreview: string;
+  model: string;
+  oneM: boolean;
+  extra: AgentProfileExtra;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export type HubSkillSource = 'manual' | 'github' | 'node';
@@ -305,3 +337,17 @@ export interface ProjectConfigData {
   effectiveSkills: string[];
 }
 
+export interface TerminalSessionSummary {
+  id: string;
+  nodeId: string;
+  nodeName: string;
+  cwd: string;
+  title: string;
+  cols: number;
+  rows: number;
+  status: 'connecting' | 'running' | 'exited' | 'error';
+  exitCode?: number | null;
+  error?: string | null;
+  createdAt: number;
+  lastActiveAt: number;
+}

@@ -4,11 +4,50 @@ import type { SshNodeConnection } from './node-pool.js';
 import { shellQuote } from './node-pool.js';
 import { encodePowerShell, extractMarkedJson, isWindowsNode, psSingleQuote } from './windows-ps.js';
 
-function maskSecret(secret: string): string {
+export function maskSecret(secret: string): string {
   const s = secret.trim();
   if (!s) return '';
   if (s.length <= 8) return `${s.slice(0, 2)}••••`;
   return `${s.slice(0, 6)}••••${s.slice(-4)}`;
+}
+
+export function stripOneMSuffix(model: string): string {
+  return String(model || '').trim().replace(/\[1m\]$/i, '').trim();
+}
+
+export function hasOneMSuffix(model: string): boolean {
+  return /\[1m\]$/i.test(String(model || '').trim());
+}
+
+export function applyClaudeOneM(model: string, oneM?: boolean): string {
+  const base = stripOneMSuffix(model);
+  if (!base) return '';
+  return oneM ? `${base}[1m]` : base;
+}
+
+export function normalizeAgentBaseUrl(value: string, agent: string): string {
+  const base = String(value || '').trim().replace(/\/+$/, '');
+  if (!base) return '';
+  let url: URL;
+  try {
+    url = new URL(base);
+  } catch {
+    throw new Error('Base URL 必须是完整的 http:// 或 https:// 地址');
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || !/^https?:\/\//i.test(base)) {
+    throw new Error('Base URL 仅支持 HTTP 或 HTTPS');
+  }
+  if (url.username || url.password || url.search || url.hash || /[?#]/.test(base)) {
+    throw new Error('Base URL 不能包含用户名、密码、查询参数或片段');
+  }
+  const pathname = url.pathname.replace(/\/+$/, '');
+  if (agent === 'claude' && pathname.endsWith('/v1')) {
+    return base.replace(/(?:\/v1)+$/, '');
+  }
+  if (agent === 'codex' && !pathname.endsWith('/v1')) {
+    return `${base}/v1`;
+  }
+  return base;
 }
 
 function toSftpPath(filePath: string, isWin: boolean): string {
@@ -108,6 +147,16 @@ async function sftpWriteText(
     }
   } finally {
     release();
+  }
+}
+
+async function sftpBackupFile(conn: SshNodeConnection, remotePath: string, isWin: boolean): Promise<void> {
+  try {
+    const existing = await sftpReadText(conn, remotePath, isWin);
+    if (existing === null) return;
+    await sftpWriteText(conn, `${remotePath}.bak`, existing, isWin, 0o600);
+  } catch {
+    // Best-effort backup; never block saving if .bak creation fails
   }
 }
 
@@ -284,7 +333,7 @@ async function resolvePenguinConfigPath(conn: SshNodeConnection, home: string, i
 
 // ---------- Read Config ----------
 
-async function readInternalSecrets(
+export async function readInternalSecrets(
   conn: SshNodeConnection,
   nodeTags: string[],
   agent: AgentType,
@@ -360,6 +409,28 @@ export async function readRemoteAgentConfig(
     const apiKeyEnvKey: 'ANTHROPIC_AUTH_TOKEN' | 'ANTHROPIC_API_KEY' =
       env.ANTHROPIC_API_KEY && !env.ANTHROPIC_AUTH_TOKEN ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN';
     const rawKey = (env[apiKeyEnvKey] || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY || '').trim();
+
+    const sonnetVal = (env.ANTHROPIC_DEFAULT_SONNET_MODEL_NAME || env.ANTHROPIC_DEFAULT_SONNET_MODEL || '').trim();
+    const opusVal = (env.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME || env.ANTHROPIC_DEFAULT_OPUS_MODEL || '').trim();
+    const haikuVal = (env.ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME || env.ANTHROPIC_DEFAULT_HAIKU_MODEL || '').trim();
+    const rawTopModel = String(s.model || '').trim();
+    const slotAlias = /^(sonnet|opus|haiku)$/i.test(rawTopModel) ? rawTopModel.toLowerCase() : '';
+
+    // Resolve the actual effective model when settings.json uses a slot alias ('sonnet'/'opus'/'haiku')
+    let resolvedRawModel = '';
+    if (slotAlias === 'opus') {
+      resolvedRawModel = opusVal || sonnetVal || (env.ANTHROPIC_MODEL || '').trim();
+    } else if (slotAlias === 'haiku') {
+      resolvedRawModel = haikuVal || sonnetVal || (env.ANTHROPIC_MODEL || '').trim();
+    } else if (slotAlias === 'sonnet' || !rawTopModel) {
+      resolvedRawModel = sonnetVal || (env.ANTHROPIC_MODEL || '').trim() || opusVal;
+    } else {
+      resolvedRawModel = rawTopModel;
+    }
+
+    const oneM = hasOneMSuffix(resolvedRawModel);
+    const cleanModel = stripOneMSuffix(resolvedRawModel);
+
     return {
       nodeId: node.id,
       agent,
@@ -367,12 +438,14 @@ export async function readRemoteAgentConfig(
       baseUrl: (env.ANTHROPIC_BASE_URL || '').trim(),
       hasApiKey: Boolean(rawKey),
       apiKeyPreview: maskSecret(rawKey),
-      model: (s.model || env.ANTHROPIC_MODEL || '').trim(),
+      model: cleanModel,
+      oneM,
+      ...(slotAlias ? { rawSlotModel: slotAlias } : {}),
       apiKeyEnvKey,
       claudeModels: {
-        sonnet: env.ANTHROPIC_DEFAULT_SONNET_MODEL || '',
-        opus: env.ANTHROPIC_DEFAULT_OPUS_MODEL || '',
-        haiku: env.ANTHROPIC_DEFAULT_HAIKU_MODEL || '',
+        sonnet: sonnetVal,
+        opus: opusVal,
+        haiku: haikuVal,
       },
     };
   }
@@ -500,7 +573,7 @@ export async function updateRemoteAgentConfig(
     const env: Record<string, string> = { ...((s.env as Record<string, string>) || {}) };
 
     if (input.baseUrl !== undefined) {
-      const cleanUrl = input.baseUrl.trim().replace(/\/+$/, '');
+      const cleanUrl = normalizeAgentBaseUrl(input.baseUrl, 'claude');
       if (cleanUrl) env.ANTHROPIC_BASE_URL = cleanUrl;
       else delete env.ANTHROPIC_BASE_URL;
     }
@@ -517,10 +590,15 @@ export async function updateRemoteAgentConfig(
     }
 
     if (input.model !== undefined) {
-      const m = input.model.trim();
-      if (m) {
-        s.model = m;
-        env.ANTHROPIC_MODEL = m;
+      const rawM = input.model.trim();
+      const effectiveModel = rawM
+        ? applyClaudeOneM(rawM, input.oneM ?? hasOneMSuffix(rawM))
+        : '';
+      if (effectiveModel) {
+        s.model = effectiveModel;
+        env.ANTHROPIC_MODEL = effectiveModel;
+        env.ANTHROPIC_DEFAULT_SONNET_MODEL = effectiveModel;
+        env.ANTHROPIC_DEFAULT_SONNET_MODEL_NAME = effectiveModel;
       } else {
         delete s.model;
         delete env.ANTHROPIC_MODEL;
@@ -528,21 +606,27 @@ export async function updateRemoteAgentConfig(
     }
 
     if (input.claudeModels) {
-      const pairs: Array<[keyof NonNullable<AgentConfigUpdateInput['claudeModels']>, string]> = [
-        ['sonnet', 'ANTHROPIC_DEFAULT_SONNET_MODEL'],
-        ['opus', 'ANTHROPIC_DEFAULT_OPUS_MODEL'],
-        ['haiku', 'ANTHROPIC_DEFAULT_HAIKU_MODEL'],
+      const pairs: Array<[keyof NonNullable<AgentConfigUpdateInput['claudeModels']>, string, string]> = [
+        ['sonnet', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL_NAME'],
+        ['opus', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL_NAME'],
+        ['haiku', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME'],
       ];
-      for (const [field, envKey] of pairs) {
+      for (const [field, envKey, nameKey] of pairs) {
         const val = input.claudeModels[field];
         if (val === undefined) continue;
         const clean = val.trim();
-        if (clean) env[envKey] = clean;
-        else delete env[envKey];
+        if (clean) {
+          env[envKey] = clean;
+          env[nameKey] = clean;
+        } else if (field !== 'sonnet' || !input.model?.trim()) {
+          delete env[envKey];
+          delete env[nameKey];
+        }
       }
     }
 
     s.env = env;
+    await sftpBackupFile(conn, configPath, isWin);
     await sftpWriteText(conn, configPath, JSON.stringify(s, null, 2) + '\n', isWin, 0o600);
     return readRemoteAgentConfig(node, agent, conn);
   }
@@ -562,8 +646,11 @@ export async function updateRemoteAgentConfig(
       cfg = setTopLevelTomlLine(cfg, 'model_provider', `"${escapeTomlString(provider)}"`);
     }
     if (input.model !== undefined) {
-      const m = input.model.trim();
-      cfg = setTopLevelTomlLine(cfg, 'model', m ? `"${escapeTomlString(m)}"` : null);
+      // Never write Claude's [1m] suffix into Codex; preserve existing model if left empty
+      const m = stripOneMSuffix(input.model);
+      if (m) {
+        cfg = setTopLevelTomlLine(cfg, 'model', `"${escapeTomlString(m)}"`);
+      }
     }
     if (input.reasoningEffort !== undefined) {
       const eff = input.reasoningEffort.trim();
@@ -580,7 +667,7 @@ export async function updateRemoteAgentConfig(
       cfg = setTomlSectionKey(cfg, secName, 'wire_api', `"responses"`);
     }
     if (input.baseUrl !== undefined) {
-      const u = input.baseUrl.trim().replace(/\/+$/, '');
+      const u = normalizeAgentBaseUrl(input.baseUrl, 'codex');
       cfg = setTomlSectionKey(cfg, secName, 'base_url', u ? `"${escapeTomlString(u)}"` : null);
     }
 
@@ -598,18 +685,17 @@ export async function updateRemoteAgentConfig(
     } else if (input.apiKey && input.apiKey.trim()) {
       const key = input.apiKey.trim();
       if (useExp) {
-        // cc-switch mode: write experimental_bearer_token in config.toml so official auth.json login is preserved!
         cfg = setTomlSectionKey(cfg, secName, 'experimental_bearer_token', `"${escapeTomlString(key)}"`);
         cfg = setTomlSectionKey(cfg, secName, 'requires_openai_auth', 'false');
       } else {
         cfg = setTomlSectionKey(cfg, secName, 'experimental_bearer_token', null);
         cfg = setTomlSectionKey(cfg, secName, 'requires_openai_auth', 'true');
-        authObj.auth_mode = authObj.auth_mode || 'apikey';
+        // Explicitly switch to apikey mode so old ChatGPT OAuth tokens never shadow the API key
+        authObj.auth_mode = 'apikey';
         authObj.OPENAI_API_KEY = key;
         authChanged = true;
       }
     } else if (input.useExperimentalToken !== undefined) {
-      // Allow switching storage strategy while keeping an already stored key intact
       const prevExp = (existingSec.experimental_bearer_token || '').trim();
       const prevAuth = typeof authObj.OPENAI_API_KEY === 'string' ? authObj.OPENAI_API_KEY.trim() : '';
       if (useExp && !prevExp && prevAuth) {
@@ -618,14 +704,16 @@ export async function updateRemoteAgentConfig(
       } else if (!useExp && prevExp) {
         cfg = setTomlSectionKey(cfg, secName, 'experimental_bearer_token', null);
         cfg = setTomlSectionKey(cfg, secName, 'requires_openai_auth', 'true');
-        authObj.auth_mode = authObj.auth_mode || 'apikey';
+        authObj.auth_mode = 'apikey';
         authObj.OPENAI_API_KEY = prevExp;
         authChanged = true;
       }
     }
 
+    await sftpBackupFile(conn, cfgPath, isWin);
     await sftpWriteText(conn, cfgPath, cfg.endsWith('\n') ? cfg : `${cfg}\n`, isWin, 0o600);
     if (authChanged) {
+      await sftpBackupFile(conn, authPath, isWin);
       await sftpWriteText(conn, authPath, JSON.stringify(authObj, null, 2) + '\n', isWin, 0o600);
     }
     return readRemoteAgentConfig(node, agent, conn);
@@ -669,7 +757,7 @@ export async function updateRemoteAgentConfig(
 
 export async function fetchRemoteAgentConfigModels(
   node: { id: string; tags: string[] },
-  params: { agent: AgentType; baseUrl?: string; apiKey?: string; provider?: string },
+  params: { agent: AgentType; baseUrl?: string; apiKey?: string; fallbackApiKey?: string; provider?: string },
   conn: SshNodeConnection,
 ): Promise<{ models: ModelOption[]; sourceUrl: string }> {
   const isWin = isWindowsNode(node);
@@ -678,7 +766,7 @@ export async function fetchRemoteAgentConfigModels(
     const envInit =
       'export PATH="$HOME/.local/bin:$HOME/.local/node/bin:$HOME/.npm-global/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"; ';
     const cmd = isWin ? encodePowerShell('agy models') : `${envInit}agy models < /dev/null`;
-    const res = await conn.exec(cmd, { timeoutMs: 12_000 });
+    const res = await conn.exec(cmd, { timeoutMs: 17_000 });
     const parsed: ModelOption[] = [];
     for (const line of res.stdout.split(/\r?\n/)) {
       const trimmed = line.trim();
@@ -693,17 +781,17 @@ export async function fetchRemoteAgentConfigModels(
 
   const stored = await readInternalSecrets(conn, node.tags, params.agent, params.provider);
   const rawBase = (params.baseUrl?.trim() || stored.baseUrl || '').replace(/\/+$/, '');
-  const token = (params.apiKey?.trim() || stored.apiKey || '').trim();
+  const token = (params.apiKey?.trim() || params.fallbackApiKey?.trim() || stored.apiKey || '').trim();
   if (!rawBase) {
     throw new Error('请先填写 Base URL');
   }
-  if (!/^https?:\/\//i.test(rawBase)) {
-    throw new Error('Base URL 必须以 http:// 或 https:// 开头');
-  }
+  normalizeAgentBaseUrl(rawBase, params.agent);
 
-  const candidates = /\/v\d+(?:beta)?$/i.test(rawBase)
-    ? [`${rawBase}/models`]
-    : [`${rawBase}/v1/models`, `${rawBase}/models`];
+  const candidates = rawBase.endsWith('/models')
+    ? [rawBase]
+    : /\/v\d+(?:beta)?$/i.test(rawBase)
+      ? [`${rawBase}/models`, `${rawBase.replace(/\/v\d+(?:beta)?$/i, '')}/models`]
+      : [`${rawBase}/v1/models`, `${rawBase}/models`];
 
   const parsePayload = (rawText: string): ModelOption[] => {
     const obj = JSON.parse(rawText) as
@@ -726,25 +814,31 @@ export async function fetchRemoteAgentConfigModels(
   for (const url of candidates) {
     try {
       if (isWin) {
+        // Send ONLY Authorization: Bearer first; only retry with x-api-key + anthropic-version on 401/403
+        // so Anthropic-cloaking proxies return normal OpenAI-compatible model IDs instead of obfuscated aliases.
         const ps = `
 $u = ${psSingleQuote(url)}
 $tok = ${psSingleQuote(token)}
-$hdrs = @{ Accept = 'application/json' }
-if ($tok) {
-  $hdrs['Authorization'] = "Bearer $tok"
-  $hdrs['x-api-key'] = $tok
-  $hdrs['anthropic-version'] = '2023-06-01'
+function Try-Fetch($hdrs) {
+  try {
+    $resp = Invoke-WebRequest -Uri $u -Headers $hdrs -TimeoutSec 14 -UseBasicParsing
+    return @{ status = [int]$resp.StatusCode; body = $resp.Content }
+  } catch {
+    $code = 0
+    if ($_.Exception.Response) { try { $code = [int]$_.Exception.Response.StatusCode } catch {} }
+    return @{ status = $code; error = $_.Exception.Message }
+  }
 }
-try {
-  $resp = Invoke-WebRequest -Uri $u -Headers $hdrs -TimeoutSec 7 -UseBasicParsing
-  Write-Output ('AGENTHUB_JSON:' + (@{ status = [int]$resp.StatusCode; body = $resp.Content } | ConvertTo-Json -Compress))
-} catch {
-  $code = 0
-  if ($_.Exception.Response) { try { $code = [int]$_.Exception.Response.StatusCode } catch {} }
-  Write-Output ('AGENTHUB_JSON:' + (@{ status = $code; error = $_.Exception.Message } | ConvertTo-Json -Compress))
+$h1 = @{ Accept = 'application/json' }
+if ($tok) { $h1['Authorization'] = "Bearer $tok" }
+$r = Try-Fetch $h1
+if ($tok -and ($r.status -eq 401 -or $r.status -eq 403)) {
+  $h2 = @{ Accept = 'application/json'; 'x-api-key' = $tok; 'anthropic-version' = '2023-06-01' }
+  $r = Try-Fetch $h2
 }
+Write-Output ('AGENTHUB_JSON:' + ($r | ConvertTo-Json -Compress))
 `;
-        const res = await conn.exec(encodePowerShell(ps, false), { timeoutMs: 12_000 });
+        const res = await conn.exec(encodePowerShell(ps, false), { timeoutMs: 17_000 });
         const parsed = extractMarkedJson<{ status: number; body?: string; error?: string }>(res.stdout);
         if (!parsed || parsed.status < 200 || parsed.status >= 300 || !parsed.body) {
           lastErr = parsed?.status === 401 || parsed?.status === 403
@@ -758,23 +852,32 @@ try {
         if (models.length > 0) return { models, sourceUrl: url };
         lastErr = '响应中未包含模型条目';
       } else {
-        const curlCfgLines = ['header = "Accept: application/json"'];
-        if (token) {
-          const safeTok = token.replace(/[\r\n"\\]/g, '');
-          curlCfgLines.push(`header = "Authorization: Bearer ${safeTok}"`);
-          if (params.agent === 'claude' || params.agent === 'penguin') {
-            curlCfgLines.push(`header = "x-api-key: ${safeTok}"`);
-            curlCfgLines.push(`header = "anthropic-version: 2023-06-01"`);
-          }
-        }
         const marker = '___OVIS_HTTP_CODE___:';
-        const res = await conn.exec(
-          `curl -sS --max-time 7 -K - -w '\\n${marker}%{http_code}' ${shellQuote(url)} 2>/dev/null || printf '\\n${marker}0'`,
-          { stdin: curlCfgLines.join('\n') + '\n', timeoutMs: 10_000 },
-        );
-        const idx = res.stdout.lastIndexOf(marker);
-        const body = (idx !== -1 ? res.stdout.slice(0, idx) : res.stdout).trim();
-        const httpCode = Number((idx !== -1 ? res.stdout.slice(idx + marker.length) : '0').trim()) || 0;
+        const safeTok = token.replace(/[\r\n"\\]/g, '');
+        const runCurl = async (headers: string[]) => {
+          const res = await conn.exec(
+            `curl -sS --max-time 14 -K - -w '\\n${marker}%{http_code}' ${shellQuote(url)} 2>/dev/null || printf '\\n${marker}0'`,
+            { stdin: headers.join('\n') + '\n', timeoutMs: 16_000 },
+          );
+          const idx = res.stdout.lastIndexOf(marker);
+          const body = (idx !== -1 ? res.stdout.slice(0, idx) : res.stdout).trim();
+          const httpCode = Number((idx !== -1 ? res.stdout.slice(idx + marker.length) : '0').trim()) || 0;
+          return { body, httpCode };
+        };
+
+        // Always try pure OpenAI-compatible Bearer header first; only fall back to x-api-key + anthropic-version on 401/403
+        const bearerHdrs = ['header = "Accept: application/json"'];
+        if (safeTok) bearerHdrs.push(`header = "Authorization: Bearer ${safeTok}"`);
+        let { body, httpCode } = await runCurl(bearerHdrs);
+        if (safeTok && (httpCode === 401 || httpCode === 403)) {
+          const antHdrs = [
+            'header = "Accept: application/json"',
+            `header = "x-api-key: ${safeTok}"`,
+            'header = "anthropic-version: 2023-06-01"',
+          ];
+          ({ body, httpCode } = await runCurl(antHdrs));
+        }
+
         if (httpCode === 401 || httpCode === 403) {
           lastErr = `鉴权失败 (HTTP ${httpCode})`;
           continue;

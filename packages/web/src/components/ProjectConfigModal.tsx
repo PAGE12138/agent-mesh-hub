@@ -16,7 +16,7 @@ import {
 import type { HubSkillSummary, NodeRecord, ProjectConfigData } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
-import { Button, Input, useEscapeKey } from './ui/primitives';
+import { Button, Input, useBackdropClose, useEscapeKey } from './ui/primitives';
 
 const DEFAULT_AGENTS_MD_TEMPLATE = `# Project Agent Guidelines
 
@@ -66,6 +66,7 @@ export function ProjectConfigModal({
   const [syncingSkills, setSyncingSkills] = useState(false);
 
   useEscapeKey(open, onClose);
+  const backdropClose = useBackdropClose(onClose);
 
   useEffect(() => {
     if (!open || !node) return;
@@ -198,7 +199,7 @@ export function ProjectConfigModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.13, ease: [0.2, 0.9, 0.2, 1] }}
-          onClick={onClose}
+          {...backdropClose}
           className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
         >
           <motion.div

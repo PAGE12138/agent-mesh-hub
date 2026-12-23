@@ -28,17 +28,10 @@ import { copyToClipboard } from '../lib/clipboard';
 import { AgentIcon } from './AgentIcon';
 import { MarkdownView } from './MarkdownView';
 import { ArtifactPreviewModal, type PreviewArtifact } from './ArtifactPreviewModal';
-import { Badge, useEscapeKey } from './ui/primitives';
+import { Badge, useBackdropClose, useEscapeKey } from './ui/primitives';
 
 export function isSshCommandDelegation(d: DelegationRecord): boolean {
   return d.prompt.startsWith('[SSH] ');
-}
-
-function formatClock(ts: number): string {
-  if (!ts) return '';
-  const d = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 function RunningElapsed({
@@ -157,9 +150,7 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
           <span className="font-mono-code max-w-[160px] truncate text-sky-400">
             @{toName}/{d.toAgent}
           </span>
-          <span className="font-mono-code shrink-0 text-zinc-500 tabular-nums">
-            {formatClock(d.startedAt)}
-          </span>
+
         </div>
 
         <div
@@ -407,7 +398,6 @@ const SshCommandRow = memo(function SshCommandRow({
           <span className="font-mono-code tabular-nums">
             <RunningElapsed startedAt={d.startedAt} durationMs={d.durationMs} status={d.status} />
           </span>
-          <span className="font-mono-code hidden sm:inline tabular-nums">{formatClock(d.startedAt)}</span>
           {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
         </div>
       </button>
@@ -484,6 +474,7 @@ export function MeshDrawer() {
   const exchangeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const stickBottomRef = useRef(true);
   const wasOpenRef = useRef(false);
+  const backdropClose = useBackdropClose(() => setMeshDrawerOpen(false));
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeChatId) || null,
@@ -817,7 +808,7 @@ export function MeshDrawer() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.13, ease: [0.2, 0.9, 0.2, 1] }}
-            onClick={() => setMeshDrawerOpen(false)}
+            {...backdropClose}
             className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
           >
             <motion.div
