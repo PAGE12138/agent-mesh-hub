@@ -408,20 +408,25 @@ export function ChatPage({
     }, 1150);
   }, []);
 
-  const handleLoadOlderMessages = useCallback(async () => {
-    if (!activeChatId || !messagePage?.hasMore || messagePage.loading) return;
-    const requestedChatId = activeChatId;
-    const container = scrollContainerRef.current;
-    const previousHeight = container?.scrollHeight || 0;
-    const previousTop = container?.scrollTop || 0;
-    await loadOlderMessages(requestedChatId);
-    if (useAppStore.getState().activeChatId !== requestedChatId) return;
-    requestAnimationFrame(() => {
-      if (useAppStore.getState().activeChatId !== requestedChatId) return;
-      if (!container) return;
-      container.scrollTop = previousTop + (container.scrollHeight - previousHeight);
+  const olderButtonRef = useRef<HTMLButtonElement>(null);
+  const prependAnchor = useRef<{ element: Element; top: number } | null>(null);
+  const handleLoadOlderMessages = useCallback(() => {
+    if (!activeChatId) return;
+    void loadOlderMessages(activeChatId, () => {
+      // Measure just before commit so scrolling and streaming during the fetch are respected.
+      const element = olderButtonRef.current?.parentElement?.nextElementSibling;
+      if (element) prependAnchor.current = { element, top: element.getBoundingClientRect().top };
     });
-  }, [activeChatId, loadOlderMessages, messagePage?.hasMore, messagePage?.loading]);
+  }, [activeChatId, loadOlderMessages]);
+
+  useLayoutEffect(() => {
+    const anchor = prependAnchor.current;
+    prependAnchor.current = null;
+    const container = scrollContainerRef.current;
+    if (anchor && container?.contains(anchor.element) && !stickToBottomRef.current) {
+      container.scrollTop += anchor.element.getBoundingClientRect().top - anchor.top;
+    }
+  }, [activeChatId, messagePage]);
 
   useEffect(
     () => () => {
@@ -1054,6 +1059,7 @@ export function ChatPage({
             }
           : m,
       ),
+      true,
     );
     try {
       await api.abortChat(activeConv.id);
@@ -1061,7 +1067,7 @@ export function ChatPage({
       setMessagesLocal(activeConv.id, fresh);
       showToast('已停止当前 Agent 及远端派发任务');
     } catch (err) {
-      setMessagesLocal(activeConv.id, prevMsgs);
+      setMessagesLocal(activeConv.id, prevMsgs, true);
       showToast(`停止失败: ${(err as Error).message}`);
     }
   };
@@ -1558,8 +1564,9 @@ export function ChatPage({
                 <div className="flex justify-center pb-1">
                   <button
                     type="button"
-                    disabled={messagePage.loading}
-                    onClick={() => void handleLoadOlderMessages()}
+                    ref={olderButtonRef}
+                    disabled={loadingChat || messagePage.loading}
+                    onClick={handleLoadOlderMessages}
                     className="ovis-pill-surface shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-[11px] text-zinc-400 transition-colors hover:text-zinc-100 disabled:opacity-50"
                   >
                     {messagePage.loading ? '加载中...' : '加载更早消息'}

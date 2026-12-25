@@ -210,6 +210,33 @@ function mergeRecent(snapshot: ChatMessageRecord[], before?: ChatMessageRecord[]
   return [...merged.values()].sort((a, b) => a.createdAt - b.createdAt);
 }
 
+// Only trim inactive history. Drafts, queues and running state live independently.
+const MAX_INACTIVE_CHATS = 6;
+function limitHistoryCache(
+  active: string | null,
+  messages: AppState['messagesByChat'],
+  pages: AppState['messagePagesByChat'],
+) {
+  const inactive = Object.keys(messages).filter(id => id !== active);
+  if (inactive.length <= MAX_INACTIVE_CHATS && inactive.every(id => messages[id].length <= CHAT_PAGE_SIZE)) {
+    return { messagesByChat: messages, messagePagesByChat: pages };
+  }
+  const messagesByChat = { ...messages };
+  const messagePagesByChat = { ...pages };
+  inactive.sort((a, b) => (messages[b].at(-1)?.createdAt ?? 0) - (messages[a].at(-1)?.createdAt ?? 0));
+  inactive.forEach((id, index) => {
+    if (index >= MAX_INACTIVE_CHATS) {
+      delete messagesByChat[id];
+      delete messagePagesByChat[id];
+    } else if (messages[id].length > CHAT_PAGE_SIZE) {
+      const tail = messages[id].slice(-CHAT_PAGE_SIZE);
+      messagesByChat[id] = tail;
+      messagePagesByChat[id] = { hasMore: true, nextBefore: tail[0].id, loading: false };
+    }
+  });
+  return { messagesByChat, messagePagesByChat };
+}
+
 interface AppState {
   bootstrapped: boolean;
   loadingChat: boolean;
@@ -264,7 +291,7 @@ interface AppState {
   setAgentProfilesCache: (profiles: AgentConfigProfileView[], favorites?: Record<string, string[]>) => void;
   setAgentFetchedModelsCache: (key: string, models: ModelOption[], sourceUrl: string) => void;
   setActiveChatId: (id: string | null) => Promise<void>;
-  loadOlderMessages: (chatId: string) => Promise<void>;
+  loadOlderMessages: (chatId: string, beforePrepend?: () => void) => Promise<void>;
   setSelectedDelegationId: (id: string | null) => void;
   showToast: (msg: string) => void;
 
@@ -284,7 +311,7 @@ interface AppState {
   removeWorkspaceLocal: (id: string) => void;
   upsertConversationLocal: (conv: ConversationRecord) => void;
   removeConversationLocal: (id: string) => void;
-  setMessagesLocal: (chatId: string, messages: ChatMessageRecord[]) => void;
+  setMessagesLocal: (chatId: string, messages: ChatMessageRecord[], preservePage?: boolean) => void;
   upsertMessageLocal: (msg: ChatMessageRecord) => void;
   upsertMessagesBatchLocal: (msgs: ChatMessageRecord[]) => void;
   enqueueMessage: (chatId: string, item: QueuedMessage) => void;
@@ -503,13 +530,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ loadingChat: !!id, loadFailed: false });
     saveActiveChatId(id);
     set((s) => {
+      const cache = limitHistoryCache(id, s.messagesByChat, s.messagePagesByChat);
       if (id && s.unreadChatIds[id]) {
         const nextUnread = { ...s.unreadChatIds };
         delete nextUnread[id];
         saveUnreadChats(nextUnread);
-        return { activeChatId: id, unreadChatIds: nextUnread };
+        return { ...cache, activeChatId: id, unreadChatIds: nextUnread };
       }
-      return { activeChatId: id };
+      return { ...cache, activeChatId: id };
     });
     if (!id) return;
     try {
@@ -531,43 +559,33 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  loadOlderMessages: async (chatId) => {
-    const page = get().messagePagesByChat[chatId];
-    if (!page || !page.hasMore || page.loading || !page.nextBefore) return;
-    set((s) => ({
-      messagePagesByChat: {
-        ...s.messagePagesByChat,
-        [chatId]: { ...page, loading: true },
-      },
-    }));
+  loadOlderMessages: async (chatId, beforePrepend) => {
+    const state = get();
+    const page = state.messagePagesByChat[chatId];
+    if (state.activeChatId !== chatId || state.loadingChat || !page?.hasMore || page.loading || !page.nextBefore) return;
+    const selection = activeChatReqSeq;
+    const pending = { ...page, loading: true };
+    set({ messagePagesByChat: { ...state.messagePagesByChat, [chatId]: pending } });
     try {
       const result = await api.getChatMessages(chatId, { limit: CHAT_PAGE_SIZE, before: page.nextBefore });
-      set((s) => {
-        const existing = s.messagesByChat[chatId] || [];
-        const byId = new Map(existing.map((m) => [m.id, m]));
-        for (const message of result.messages) {
-          if (!byId.has(message.id)) byId.set(message.id, message);
-        }
-        const merged = [...byId.values()].sort((a, b) => a.createdAt - b.createdAt);
-        return {
-          messagesByChat: { ...s.messagesByChat, [chatId]: merged },
-          messagePagesByChat: {
-            ...s.messagePagesByChat,
-            [chatId]: {
-              hasMore: Boolean(result.hasMore),
-              nextBefore: result.nextBefore || null,
-              loading: false,
-            },
-          },
-        };
+      const current = get();
+      if (selection !== activeChatReqSeq || current.messagePagesByChat[chatId] !== pending) return;
+      // SQLite orders ties by rowid. Keep that order and prefer live versions on overlap.
+      const byId = new Map(result.messages.map(m => [m.id, m]));
+      for (const message of current.messagesByChat[chatId] || []) byId.set(message.id, message);
+      beforePrepend?.();
+      set({
+        messagesByChat: { ...current.messagesByChat, [chatId]: [...byId.values()] },
+        messagePagesByChat: {
+          ...current.messagePagesByChat,
+          [chatId]: { hasMore: Boolean(result.hasMore), nextBefore: result.nextBefore || null, loading: false },
+        },
       });
     } catch {
-      set((s) => ({
-        messagePagesByChat: {
-          ...s.messagePagesByChat,
-          [chatId]: { ...page, loading: false },
-        },
-      }));
+      // Keep the same cursor available for retry.
+    } finally {
+      const pages = get().messagePagesByChat;
+      if (pages[chatId] === pending) set({ messagePagesByChat: { ...pages, [chatId]: page } });
     }
   },
 
@@ -664,7 +682,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         conversations: next,
         activeChatId: conversation.id,
         loadingChat: false, loadFailed: false,
-        messagesByChat: { ...s.messagesByChat, [conversation.id]: [] },
+        ...limitHistoryCache(conversation.id, { ...s.messagesByChat, [conversation.id]: [] }, s.messagePagesByChat),
         tab: 'chat',
       };
     });
@@ -765,11 +783,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setMessagesLocal: (chatId, messages) => {
+  setMessagesLocal: (chatId, messages, preservePage = false) => {
     if (get().activeChatId === chatId) ++activeChatReqSeq;
     set((s) => ({
       ...(s.activeChatId === chatId ? { loadingChat: false, loadFailed: false } : {}),
-      messagesByChat: { ...s.messagesByChat, [chatId]: messages },
+      ...limitHistoryCache(s.activeChatId, { ...s.messagesByChat, [chatId]: messages }, {
+        ...s.messagePagesByChat,
+        [chatId]: preservePage && s.messagePagesByChat[chatId]
+          ? { ...s.messagePagesByChat[chatId], loading: false }
+          : { hasMore: false, nextBefore: null, loading: false },
+      }),
       runningChatIds: { ...s.runningChatIds, [chatId]: messages.some((m) => m.status === 'streaming') },
     }));
   },
@@ -853,7 +876,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       }
 
-      const patch: Partial<AppState> = { messagesByChat: nextMessagesByChat };
+      const patch: Partial<AppState> = limitHistoryCache(s.activeChatId, nextMessagesByChat, s.messagePagesByChat);
       if (convsCloned) patch.conversations = nextConversations;
       if (runningCloned) patch.runningChatIds = nextRunning;
       if (unreadChanged) patch.unreadChatIds = nextUnread;

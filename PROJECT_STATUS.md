@@ -481,3 +481,9 @@ agent-mesh-hub/
 - Added `HANDOFF.md` and updated `PROJECT_STATUS.md`. Mapped the 12 review findings to application changes through `6f6b302` and recorded the remaining checks. Preserved the local `AGENTS.md` edits.
 - Confirmed the application commit on GitHub. Re-ran `node --test packages/server/test/*.test.mjs` with 12/12 passing and verified Git whitespace checks. No rebuild, browser run, or deployment for this documentation update.
 - Resume with browser checks for pagination, then review periodic upload cleanup and finish the outstanding regression checks.
+
+### 2026-12-25 | Codex (GPT-6) | Long chat pagination and browser verification
+- Updated `packages/web/src/store.ts` and `packages/web/src/pages/ChatPage.tsx` to preserve SQLite tie order, reject stale pages after rollback or reconnect and restore the visible anchor before paint. Kept up to six inactive histories with 120 messages each. Drafts and running state remain independent.
+- Added `packages/web/test/chat-pages.test.mjs`. Isolated full build and combined Node tests passed 17/17. Repeated the five web tests with local work in progress present. Git whitespace checks passed.
+- Chromium with 400 equal timestamps, both themes, four ordered pages. First view had 4,978 main DOM elements and 268–296 ms longest tasks across six switches. Switch drift was 0px and prepend drift was 0.25px. Verified loaded turn navigation and branch/rollback API results with in-memory SQLite.
+- Full virtualization and navigation to unloaded turns remain open. Next review periodic upload cleanup. GitHub TLS interrupted remote inspection. No deployment.
