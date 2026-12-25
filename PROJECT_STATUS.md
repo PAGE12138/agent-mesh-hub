@@ -539,3 +539,8 @@ agent-mesh-hub/
 - **Changes**: Added `packages/server/test/terminal-lifecycle.test.mjs` with a simulated SSH shell. It covers reconnecting while the first shell is still connecting, discarding the stale generation, waiting for `cd` acknowledgement, exit state updates and `closeForNode` cleanup.
 - **Verification**: `npm run build -w packages/server` passed. The new terminal test passed. `node --test packages/server/test/*.test.mjs` passed 17/17. `git diff --check` passed.
 - **Notes / Next**: This is isolated simulated SSH coverage. Real-device reconnect, Windows PTY behavior and 10-way cold-start timing remain untested.
+
+### 2026-12-25 | Codex (GPT-6) | Add Codex-style Goal command
+- **Changes**: Added the Ovis `/goal <目标>` command to `packages/server/src/ssh/remote-commands.ts`. `ChatPage` converts it to an explicit `Goal: ...` prompt before dispatch, rejects an empty goal, and leaves other slash commands unchanged.
+- **Verification**: Full `npm run build` passed. Server tests passed 17/17. Web tests passed 5/5. `git diff --check` passed.
+- **Notes / Next**: The goal text is sent to the selected Agent as part of the user prompt. No separate database field was added, so it remains part of the conversation history naturally.

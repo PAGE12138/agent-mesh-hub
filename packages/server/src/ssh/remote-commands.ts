@@ -7,6 +7,7 @@ export const OVIS_BUILTIN_COMMANDS: SlashCommandOption[] = [
   { name: '/rename', label: '重命名当前对话', category: 'ovis', argsHint: '<新标题>', insertOnly: true },
   { name: '/cwd', label: '切换工作目录', category: 'ovis', argsHint: '<目录路径>', insertOnly: true },
   { name: '/model', label: '切换当前模型', category: 'ovis', argsHint: '<模型ID>', insertOnly: true },
+  { name: '/goal', label: '发送本次任务的明确目标', category: 'ovis', argsHint: '<目标>', insertOnly: true },
   { name: '/mode', label: '切换自动执行 / 需要审批', category: 'ovis' },
   { name: '/export', label: '导出当前对话为 Markdown', category: 'ovis' },
   { name: '/history', label: '打开历史对话导入', category: 'ovis' },

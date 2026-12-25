@@ -970,10 +970,19 @@ export function ChatPage({
   const handleSend = async () => {
     if (loadingChat || !bootstrapped || loadFailed) return;
     const typedText = input.trim();
-    const composedText = composeOutgoingContent(typedText, pastedBlocks);
+    const goalMatch = typedText.match(/^\/goal(?:\s+([\s\S]*))?$/i);
+    const goalText = goalMatch?.[1]?.trim();
+    if (goalMatch && !goalText) {
+      showToast('请在 /goal 后填写本次任务目标');
+      return;
+    }
+    const composedText = composeOutgoingContent(
+      goalText ? `Goal: ${goalText}` : typedText,
+      pastedBlocks,
+    );
     if ((!composedText && pendingAttachments.length === 0) || uploadingFiles) return;
     setSlashQuery(null);
-    if (typedText.startsWith('/') && pendingAttachments.length === 0 && pastedBlocks.length === 0) {
+    if (typedText.startsWith('/') && !goalText && pendingAttachments.length === 0 && pastedBlocks.length === 0) {
       const handled = await tryExecuteOvisSlashCommand(typedText);
       if (handled) {
         setInput('');
