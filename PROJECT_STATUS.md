@@ -514,3 +514,8 @@ agent-mesh-hub/
 - **Changes**: No application files changed. Refreshed the repository-local GitHub DNS resolution with `git github-dns`.
 - **Verification**: `git github-dns` succeeded, `git push` completed with `Everything up-to-date`, and local `main` remains aligned with `origin/main` at `e4a082f`.
 - **Notes / Next**: No open items for this push operation. No build, test, deployment or service restart was performed.
+
+### 2026-12-25 | Codex (GPT-6) | Frontend quick-copy conversation feature
+- **Changes**: Added a visible `复制对话` action to `packages/web/src/pages/ChatPage.tsx`. It copies the currently loaded conversation as Markdown through the existing HTTP-safe clipboard helper. The existing `/export` command continues to download a Markdown file unchanged.
+- **Verification**: `npm run build -w packages/web` passed. `git diff --check` passed. Vite retained the existing 515.32 kB terminal chunk warning.
+- **Notes / Next**: The copy action includes messages currently loaded in the client. No backend, deployment or service restart was needed.

@@ -5,6 +5,7 @@ import {
   AtSign,
   BookOpen,
   ChevronDown,
+  Copy,
   FileCode2,
   FileText,
   GitBranch,
@@ -684,6 +685,29 @@ export function ChatPage({
     }
   };
 
+  const copyConversationMarkdown = async () => {
+    if (!activeConv || messages.length === 0) {
+      showToast('当前对话暂无可复制的消息');
+      return;
+    }
+    const lines: string[] = [
+      `# ${activeConv.title}`,
+      '',
+      `- 设备：${nodes.find((n) => n.id === activeConv.nodeId)?.name || activeConv.nodeId}`,
+      `- Agent：${activeConv.agent}${activeConv.model ? ` (${activeConv.model})` : ''}`,
+      `- 目录：${activeConv.cwd}`,
+      '',
+      '---',
+      '',
+    ];
+    for (const message of messages) {
+      const who = message.role === 'user' ? 'User' : `Assistant (${message.agent})`;
+      lines.push(`### ${who}`, '', message.content, '');
+    }
+    const ok = await copyToClipboard(lines.join('\n'));
+    showToast(ok ? '已复制当前对话 Markdown' : '复制失败，请手动选中复制');
+  };
+
   const tryExecuteOvisSlashCommand = async (rawText: string): Promise<boolean> => {
     const match = rawText.trim().match(/^(\/[a-zA-Z0-9._-]+)(?:\s+([\s\S]*))?$/);
     if (!match) return false;
@@ -763,9 +787,9 @@ export function ChatPage({
         '---',
         '',
       ];
-      for (const m of messages) {
-        const who = m.role === 'user' ? 'User' : `Assistant (${m.agent})`;
-        lines.push(`### ${who}`, '', m.content, '');
+      for (const message of messages) {
+        const who = message.role === 'user' ? 'User' : `Assistant (${message.agent})`;
+        lines.push(`### ${who}`, '', message.content, '');
       }
       const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -1448,6 +1472,18 @@ export function ChatPage({
               )}
             </button>
           )}
+
+          <button
+            type="button"
+            aria-label="复制当前对话"
+            onClick={() => void copyConversationMarkdown()}
+            disabled={!activeConv || messages.length === 0}
+            title="复制当前对话为 Markdown"
+            className="ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs text-zinc-300 transition-colors hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Copy className="h-3.5 w-3.5 text-sky-400" />
+            <span className="hidden sm:inline">复制对话</span>
+          </button>
 
           {hasChatDelegation && (
             <button
