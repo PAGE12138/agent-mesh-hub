@@ -6,7 +6,7 @@
 
 ## 2. 已完成改动清单
 
-交接前 `main` 与 GitHub `refs/heads/main` 均为 `6f6b302`。原始报告在开发容器的 `/workspace/Ovis-review-7141eb4.md`，对应修复前的版本。以下路径相对仓库根目录。
+首次交接前 `main` 与 GitHub `refs/heads/main` 均为 `6f6b302`。原始报告在开发容器的 `/workspace/Ovis-review-7141eb4.md`，对应修复前的版本。以下路径相对仓库根目录。
 
 **第 1–7 项，提交 `959ac5e`**
 
@@ -27,7 +27,14 @@
 - `packages/web/src/api.ts` 的 `getChatMessages` 传递分页参数，`packages/web/src/store.ts` 的 `loadOlderMessages` 按页合并，`packages/web/src/pages/ChatPage.tsx` 的 `handleLoadOlderMessages` 补偿滚动高度。首屏取最近 120 条。
 - `packages/server/test/chat-lifecycle.test.mjs` 覆盖历史、分页、调度、幂等、回滚、失败状态、会话归属和回传。`packages/server/test/project-rules.test.mjs` 增加并发保存与写入中断场景。各批结果见 `PROJECT_STATUS.md`。本次仅补写 `HANDOFF.md` 与该日志。
 
+**第 11 项复测与修复，提交 `dbc104e`**
+
+- `packages/web/src/store.ts` 的 `loadOlderMessages` 保留同时间戳的服务端顺序，核对请求序号和分页对象，忽略回滚和重连前的旧响应。`limitHistoryCache` 保留最多 6 个非活动对话，每个最多 120 条。`packages/web/src/pages/ChatPage.tsx` 用提交前后的元素位置补偿滚动。新增 `packages/web/test/chat-pages.test.mjs` 和工作日志。
+
 ## 3. 已运行验证与真实结果
+
+- 最新一轮独立目录 `npm run build` 通过，`node --test packages/{server,web}/test/*.test.mjs` 通过 17/17，合回工作区后前端 5/5，空白检查通过。Chromium 双主题 400 条同时间戳消息，修前翻页乱序且偏移 14,426px，修后四页顺序正确，翻页偏差 0.25px，切换 0px，首屏 DOM 4,978，六轮最长任务 268–296ms。已验证加载后的导航和分支回滚接口。
+- GitHub 查询报 `GnuTLS recv error (-110)`，HTTP/1.1 推送超时退出 124，重新核对远端后继续。以下为历史记录。
 
 - 上轮日志记录 `npm run build` 全量通过。第一批在 Chromium 配合模拟 SSH/SFTP 验证了队列、草稿、重连、重试、规则冲突及移动端双主题。分页后的浏览器性能尚未复测。
 - 本次在 Node 22.24.0 上重跑 `node --test packages/server/test/*.test.mjs`，12/12 通过，0 失败。仅有 `ExperimentalWarning: SQLite is an experimental feature and might change at any time`。本次未重跑构建或浏览器测试。
@@ -35,12 +42,12 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
-1. **先复测第 11 项分页。** 读完本文件、`AGENTS.md`、`PROJECT_STATUS.md`、原报告及相关源码后，在隔离环境用 400 条消息和跨页相同时间戳的样本测试 `loadOlderMessages`。核对三页以上的 ID 顺序、滚动锚点、重连与回滚期间迟到的分页响应、流式更新、导航和切换时 0px 位移。比较修复前的 16,376 个 DOM 元素和 795–857 ms 最长主线程任务。尚未实现长列表虚拟滚动和非活动对话缓存上限。
+1. **先核对 GitHub 同步状态**，用 `git ls-remote origin refs/heads/main` 对比本地，必要时正常快进推送。第 11 项分页复测已完成，完整虚拟滚动和未加载消息导航仍待评估。
 2. **补齐第 12 项。** `packages/server/src/index.ts` 的 `cleanupOrphanUploads` 启动及定时清理仍逐文件调用 `countAttachmentRefs`。验证分支共享、未发送草稿、长期排队和清理期间新增引用，再优化批处理。测量长输出的数据库写入和 SSE 传输开销。
 3. **逐条对照报告收尾。** 补测 SSH 冷启动并发、终端重连与目录确认、跨标签页队列及取消排队。逐项记录实测与剩余风险。后续改动在 Hub 构建并跑回归，更新工作日志后按批提交、推送并核对远端。
 
 ## 5. 关键约束与已排雷结论
 
-- 本地 `AGENTS.md` 有用户已有的未提交交接规则，保留原样，单独暂存本次涉及的文件。每次会话主动跟踪轮次和输入量，达到 78–80 轮或估计接近 180K–200K 输入 tokens，任一先到就更新本文件并停止。开发日志不能替代五节交接。
+- 本地 `AGENTS.md` 和部署、Git 工作树相关文件有已有改动，包括 `store.ts`、`ChatPage.tsx`，保留原样，单独暂存本次涉及的文件。每次会话主动跟踪轮次和输入量，达到 78–80 轮或估计接近 180K–200K 输入 tokens，任一先到就更新本文件并停止。开发日志不能替代五节交接。
 - 只在 Hub 构建，低内存节点不安装守护进程。测试用内存 SQLite 和模拟连接，保护 `data/agenthub.db`。不擅自部署、重启或中断活动任务。GitHub 推送使用官方远端。
 - SSH 探测保持单行 POSIX，避免 GPU 队列包装器阻塞。模型读取走缓存。不得用截断的远端预览替换本地历史。分页仅限制初次加载，加载全部旧页后仍会挂载更多消息。保留双主题、独立草稿和同步滚动定位。
