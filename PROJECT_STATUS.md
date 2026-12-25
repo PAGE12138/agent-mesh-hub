@@ -555,3 +555,7 @@ agent-mesh-hub/
 - Used the isolated Hub build and ran 41/41 tests. Chromium reproduced stale withdrawal, stop and append failures before the fix. All six scenarios passed both with Web Locks and with them disabled. Without locks two HTTP requests may arrive for the same ID, resulting in one message and one run. Simultaneous localStorage writes are not transactional.
 - Dual-theme Chromium with 400 equal-timestamp messages measured 0px switch drift, 0.25px prepend drift, 259–293ms longest tasks on switch, 4,980 initial DOM elements and 16,181 after all pages. Loaded navigation, branch and rollback passed. Virtualization and unloaded navigation remain open. No deployment or restart.
 - Verified the previous five commits through `024fabe` on GitHub via the Git Data API after Git HTTPS push timed out. Left separate in-progress configuration and runtime files out of both batches.
+
+### 2026-12-25 | Codex (GPT-6) | Publish parallel node isolation work
+- Included the 11 pending files listed in HANDOFF.md covering shared node settings, SQLite persistence, runner and MCP isolation, HTTP and terminal subnet filtering and Fleet controls. Updated the handoff for the next session.
+- All three packages passed TypeScript checks with --noEmit. Existing build artifacts passed 41/41 tests and isolated SQLite flag and IPv4 subnet checks. Git whitespace checks passed. No new build, live isolation test, restart or deployment. Next up is long conversation navigation.

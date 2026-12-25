@@ -45,7 +45,13 @@
 
 - 第 8–10 项修复已推送并核对到 `024fabe`。本批修改 `packages/web/src/store.ts` 的 queueStorage、syncQueues、watchQueues，`packages/web/src/App.tsx` 的队列监听及 SSE 首帧处理，`packages/web/src/pages/ChatPage.tsx` 的队首复核、Web Locks、停止和目标格式，并新增 `packages/web/test/chat-queues.test.mjs`。
 
+**并行开发的设备隔离功能**
+
+- packages/server/src/{config.ts,index.ts,db/schema.sql,db/store.ts,chat/agent-runner.ts,mcp/server.ts,routes/api.ts,terminal/terminal-manager.ts}、packages/shared/src/index.ts、packages/web/src/{api.ts,pages/FleetPage.tsx} 增加 isolated 开关、MCP 限制及 HUB_BLOCKED_CLIENT_SUBNETS 网段过滤。
+
 ## 3. 已运行验证与真实结果
+
+- 隔离功能提交前三个包 tsc --noEmit 通过，已有构建产物回归 41/41，内存 SQLite 隔离开关及 IPv4 网段匹配测试通过。本次未重新构建或部署。
 
 - Hub 隔离构建产物通过 `node --test packages/{server,web}/test/*.test.mjs` 41/41。Chromium 双标签页复现撤回后仍发送、停止后重启、追加丢失，修复后有无 Web Locks 各 6/6。无锁时可有两个同编号请求，服务端只创建一条用户消息、执行一次。localStorage 完全同时写入仍无事务保证。
 - 双主题 400 条同时间戳消息切换 0px、翻页偏差 0.25px，最长任务 259–293ms。加载 120、240、360、400 条时主区 DOM 为 4980、9783、14583、16181。已加载导航、分支、回滚通过。Git HTTPS 曾超时退出 124，改用官方 GitHub Git Data API 比对树和提交 SHA，再非强制更新分支成功。
@@ -63,7 +69,7 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
-1. **继续第 11 项。** 先检查 git status 和最新提交。工作区有另一路设备配置、终端和运行器修改，应保留并独立验证。阅读 packages/web/src/pages/ChatPage.tsx 的 turnItems、handleJumpToTurn、handleLoadOlderMessages 和 packages/web/src/components/ChatTurnNavigator.tsx。
+1. **继续第 11 项。** 先检查 git status 和最新提交。并行开发的设备隔离、终端和运行器修改已纳入 main，无需重复合并。阅读 packages/web/src/pages/ChatPage.tsx 的 turnItems、handleJumpToTurn、handleLoadOlderMessages 和 packages/web/src/components/ChatTurnNavigator.tsx。
 2. 先设计未加载轮次的轻量索引及按目标加载，减少对已挂载 messageRefs 的依赖，再按动态高度虚拟化列表。用相同 400 条样本复测双主题、流式追加、导航、分支、回滚与滚动锚点。
 3. 在 Hub 隔离构建并跑回归，更新日志后按批提交、推送并核对远端。未部署或重启。
 

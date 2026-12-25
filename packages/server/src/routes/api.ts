@@ -66,6 +66,7 @@ const patchNodeSchema = z.object({
   agents: z.array(z.enum(['agy', 'claude', 'codex', 'penguin'])).max(10).optional(),
   maxConcurrency: z.number().int().min(1).max(32).optional(),
   lowMemoryMode: z.boolean().optional(),
+  isolated: z.boolean().optional(),
 });
 
 

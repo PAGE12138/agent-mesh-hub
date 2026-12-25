@@ -5,7 +5,7 @@ import fastifyStatic from '@fastify/static';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { config } from './config.js';
+import { config, isBlockedClientIp } from './config.js';
 import { HubStore } from './db/store.js';
 import { SshPoolManager } from './ssh/node-pool.js';
 import { startHealthProbeLoop } from './ssh/health-probe.js';
@@ -22,6 +22,13 @@ async function main() {
   const app = Fastify({ logger: { level: 'info' } });
   const store = new HubStore(config.dbPath);
   const pools = new SshPoolManager();
+
+  app.addHook('onRequest', async (request, reply) => {
+    const remoteIp = request.socket?.remoteAddress || request.ip;
+    if (isBlockedClientIp(remoteIp)) {
+      return reply.code(403).send({ error: 'Access denied from isolated container network' });
+    }
+  });
 
   await app.register(cors, { origin: true });
 

@@ -9,6 +9,7 @@ import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { shellQuote } from '../ssh/node-pool.js';
 import { isWindowsNode } from '../ssh/windows-ps.js';
+import { isBlockedClientIp } from '../config.js';
 
 const MAX_TERMINAL_SESSIONS = 24;
 const MAX_SCROLLBACK_CHARS = 96_000;
@@ -437,6 +438,11 @@ export class TerminalManager {
     this.wss = wss;
 
     server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+      if (isBlockedClientIp(request.socket?.remoteAddress)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       const urlPath = (request.url || '').split('?')[0] || '';
       const match = urlPath.match(/^\/ws\/terminals\/([a-zA-Z0-9_-]+)$/);
       if (!match) return;

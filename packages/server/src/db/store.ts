@@ -46,6 +46,7 @@ function rowToNode(row: Record<string, unknown>): NodeRecord {
     maxConcurrency: Number(row.max_concurrency),
     minFreeMemMb: Number(row.min_free_mem_mb),
     lowMemoryMode: Boolean(row.low_memory_mode),
+    isolated: Boolean(row.isolated),
     worktreeRoot: String(row.worktree_root || '~/agenthub'),
     status: String(row.status) as NodeStatus,
     memTotalMb: row.mem_total_mb == null ? null : Number(row.mem_total_mb),
@@ -161,6 +162,7 @@ export class HubStore {
       'ALTER TABLE chat_messages ADD COLUMN usage_json TEXT',
       'ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0',
       "ALTER TABLE conversations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''",
+      'ALTER TABLE nodes ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0',
     ]) {
       try {
         this.db.exec(ddl);
@@ -236,6 +238,7 @@ export class HubStore {
     maxConcurrency?: number;
     minFreeMemMb?: number;
     lowMemoryMode?: boolean;
+    isolated?: boolean;
     worktreeRoot?: string;
   }): NodeRecord {
     const now = Date.now();
@@ -246,7 +249,7 @@ export class HubStore {
           `UPDATE nodes SET
             name = ?, host = ?, port = ?, username = ?, private_key_path = ?,
             tags_json = ?, agents_json = ?, max_concurrency = ?, min_free_mem_mb = ?,
-            low_memory_mode = ?, worktree_root = ?
+            low_memory_mode = ?, isolated = ?, worktree_root = ?
            WHERE id = ?`,
         )
         .run(
@@ -260,6 +263,7 @@ export class HubStore {
           input.maxConcurrency ?? existing.maxConcurrency,
           input.minFreeMemMb ?? existing.minFreeMemMb,
           (input.lowMemoryMode ?? existing.lowMemoryMode) ? 1 : 0,
+          (input.isolated ?? existing.isolated) ? 1 : 0,
           input.worktreeRoot ?? existing.worktreeRoot,
           input.id,
         );
@@ -268,8 +272,8 @@ export class HubStore {
         .prepare(
           `INSERT INTO nodes (
             id, name, host, port, username, private_key_path, tags_json, agents_json,
-            max_concurrency, min_free_mem_mb, low_memory_mode, worktree_root, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            max_concurrency, min_free_mem_mb, low_memory_mode, isolated, worktree_root, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           input.id,
@@ -283,6 +287,7 @@ export class HubStore {
           input.maxConcurrency ?? 1,
           input.minFreeMemMb ?? 180,
           input.lowMemoryMode ? 1 : 0,
+          input.isolated ? 1 : 0,
           input.worktreeRoot ?? '~/agenthub',
           now,
         );
@@ -292,13 +297,13 @@ export class HubStore {
 
   patchNode(
     id: string,
-    patch: Partial<{ name: string; tags: string[]; agents: string[]; maxConcurrency: number; lowMemoryMode: boolean }>,
+    patch: Partial<{ name: string; tags: string[]; agents: string[]; maxConcurrency: number; lowMemoryMode: boolean; isolated: boolean }>,
   ): NodeRecord | null {
     const existing = this.getNode(id);
     if (!existing) return null;
     this.db
       .prepare(
-        `UPDATE nodes SET name = ?, tags_json = ?, agents_json = ?, max_concurrency = ?, low_memory_mode = ? WHERE id = ?`,
+        `UPDATE nodes SET name = ?, tags_json = ?, agents_json = ?, max_concurrency = ?, low_memory_mode = ?, isolated = ? WHERE id = ?`,
       )
       .run(
         patch.name ?? existing.name,
@@ -306,6 +311,7 @@ export class HubStore {
         JSON.stringify(patch.agents ?? existing.agents),
         patch.maxConcurrency ?? existing.maxConcurrency,
         (patch.lowMemoryMode ?? existing.lowMemoryMode) ? 1 : 0,
+        (patch.isolated ?? existing.isolated) ? 1 : 0,
         id,
       );
     return this.getNode(id);

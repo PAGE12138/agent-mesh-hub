@@ -73,7 +73,7 @@ export const api = {
   },
 
   listNodes: () => req<{ nodes: NodeRecord[] }>('/api/nodes'),
-  patchNode: (id: string, body: { name?: string; tags?: string[]; agents?: string[]; maxConcurrency?: number; lowMemoryMode?: boolean }) =>
+  patchNode: (id: string, body: { name?: string; tags?: string[]; agents?: string[]; maxConcurrency?: number; lowMemoryMode?: boolean; isolated?: boolean }) =>
     req<{ node: NodeRecord }>(`/api/nodes/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),

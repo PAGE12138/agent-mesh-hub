@@ -22,6 +22,7 @@ export interface NodeRecord {
   maxConcurrency: number;
   minFreeMemMb: number;
   lowMemoryMode: boolean;
+  isolated?: boolean;
   worktreeRoot: string;
   status: NodeStatus;
   memTotalMb: number | null;

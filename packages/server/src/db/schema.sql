@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS nodes (
   max_concurrency INTEGER NOT NULL DEFAULT 1,
   min_free_mem_mb INTEGER NOT NULL DEFAULT 180,
   low_memory_mode INTEGER NOT NULL DEFAULT 0,
+  isolated INTEGER NOT NULL DEFAULT 0,
   worktree_root TEXT NOT NULL DEFAULT '~/agenthub',
   status TEXT NOT NULL DEFAULT 'offline',
   mem_total_mb INTEGER,

@@ -370,6 +370,33 @@ function buildSystemPrompt(opts: {
   enabledSkills?: SyncedRemoteSkillInfo[];
   invokedSkillIds?: string[];
 }): string {
+  if (opts.node.isolated) {
+    return [
+      `# Ovis Isolated Sandbox Context`,
+      `You are running as "${opts.agent}" inside an ISOLATED sandbox node "${opts.node.name}".`,
+      'Cross-device MCP tools and host machine access are strictly disabled. Work strictly within your local container filesystem and project directory.',
+      opts.enabledSkills && opts.enabledSkills.length > 0
+        ? [
+            '',
+            '## Central Skills (Synced Locally)',
+            ...(opts.invokedSkillIds && opts.invokedSkillIds.length > 0
+              ? [
+                  `IMPORTANT: The user explicitly invoked skill(s) via slash command: ${opts.invokedSkillIds.map((id) => `\`/${id}\``).join(', ')}. Read the corresponding \`SKILL.md\` file(s) below first and follow their instructions.`,
+                ]
+              : [
+                  'The following skills are enabled for this project and synced locally. Read the corresponding `SKILL.md` when relevant:',
+                ]),
+            ...opts.enabledSkills.map((sk) => {
+              const explicit = opts.invokedSkillIds?.includes(sk.id) ? ' [EXPLICITLY INVOKED - READ FIRST]' : '';
+              return `- \`/${sk.id}\`${sk.name && sk.name !== sk.id ? ` (${sk.name})` : ''}${explicit}${sk.description ? `: ${sk.description}` : ''} => Read \`${sk.remoteSkillMdPath}\``;
+            }),
+          ].join('\n')
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
   const fleetLines = opts.allNodes.map(
     (n) =>
       `- node_id="${n.id}" | name="${n.name}" | host=${n.host} | status=${n.status} | mem=${n.memAvailMb ?? '?'}MB/${n.memTotalMb ?? '?'}MB | agents=[${n.agents.join(',')}] | tags=[${n.tags.join(',')}]`,
@@ -478,17 +505,20 @@ async function executeHeadless(opts: HeadlessOptions): Promise<HeadlessRunResult
         : '';
   const conn = opts.pools.get(opts.node);
 
-  const runToken = opts.store.issueRunToken({
-    conversationId: opts.conversationId,
-    messageId: opts.messageId,
-    nodeId: opts.node.id,
-    agent: opts.agent,
-    depth,
-  });
+  const isIsolated = Boolean(opts.node.isolated);
+  const runToken = isIsolated
+    ? ''
+    : opts.store.issueRunToken({
+        conversationId: opts.conversationId,
+        messageId: opts.messageId,
+        nodeId: opts.node.id,
+        agent: opts.agent,
+        depth,
+      });
 
   const mcpUrl = `${config.publicUrl}/mcp`;
   const mcpServerName = opts.agent === 'agy' ? `agenthub-${runId}` : 'agenthub';
-  const allNodes = opts.store.listNodes();
+  const allNodes = isIsolated ? [] : opts.store.listNodes();
   const permissionMode: PermissionMode = opts.permissionMode === 'ask' ? 'ask' : 'auto';
   let syncedSkills: SyncedRemoteSkillInfo[] = [];
   const invokedSkillIds = extractInvokedCentralSkillIds(opts.store, opts.prompt);
@@ -917,7 +947,7 @@ $b = $raw | ConvertFrom-Json
 [System.IO.File]::WriteAllText((Join-Path $dir 'combined.md'), [string]$b.combined, $utf8)
 [System.IO.File]::WriteAllText((Join-Path $dir 'mcp.json'), [string]$b.mcp, $utf8)
 Write-Output ('AGENTHUB_DIR:' + $dir)
-${opts.agent === 'agy' ? `try { & agy mcp add --type http --header ${psSingleQuote(`Authorization: Bearer ${runToken}`)} ${psSingleQuote(mcpServerName)} ${psSingleQuote(mcpUrl)} *> $null } catch {}` : ''}
+${opts.agent === 'agy' && !isIsolated ? `try { & agy mcp add --type http --header ${psSingleQuote(`Authorization: Bearer ${runToken}`)} ${psSingleQuote(mcpServerName)} ${psSingleQuote(mcpUrl)} *> $null } catch {}` : ''}
 `;
       const prepRes = await conn.exec(encodePowerShell(prepPs), { stdin: bundleJson, timeoutMs: 18_000 });
       if (prepRes.code !== 0) {
@@ -960,10 +990,10 @@ exit $LASTEXITCODE
           `'--output-format'`, `'stream-json'`,
           `'--verbose'`,
           `'--include-partial-messages'`,
-          ...(permissionMode === 'ask'
+          ...(permissionMode === 'ask' && !isIsolated
             ? [`'--permission-prompt-tool'`, `'mcp__agenthub__permission_prompt'`]
             : [`'--dangerously-skip-permissions'`]),
-          `'--mcp-config'`, `(Join-Path $dir 'mcp.json')`,
+          ...(!isIsolated ? [`'--mcp-config'`, `(Join-Path $dir 'mcp.json')`] : []),
           `'--append-system-prompt-file'`, `(Join-Path $dir 'sys.md')`,
         ];
         if (model) argParts.push(`'--model'`, psSingleQuote(model));
@@ -991,16 +1021,16 @@ exit $LASTEXITCODE
           ...(model ? [`'-m'`, psSingleQuote(model)] : []),
           ...(codexEffort ? [`'-c'`, psSingleQuote(`model_reasoning_effort=\"${codexEffort}\"`)] : []),
           ...winImgArgs,
-          `'-c'`, mcpUrlCfg,
-          `'-c'`, mcpHdrCfg,
-          `'-c'`, mcpTimeoutCfg,
+          ...(!isIsolated
+            ? [`'-c'`, mcpUrlCfg, `'-c'`, mcpHdrCfg, `'-c'`, mcpTimeoutCfg]
+            : []),
         ];
         const subCmd = opts.remoteSessionId
           ? `exec resume ${baseArgs.join(' ')} ${psSingleQuote(opts.remoteSessionId)} '-'`
           : `exec ${baseArgs.join(' ')} '-'`;
         cmd = encodePowerShell(`
 ${winCwdInit}
-$env:AGENTHUB_AUTH = ${psSingleQuote(`Bearer ${runToken}`)}
+${!isIsolated ? `$env:AGENTHUB_AUTH = ${psSingleQuote(`Bearer ${runToken}`)}` : ''}
 $promptText = [System.IO.File]::ReadAllText((Join-Path $dir 'combined.md'), [System.Text.Encoding]::UTF8)
 $promptText | & codex ${subCmd}
 exit $LASTEXITCODE
@@ -1041,9 +1071,10 @@ exit $LASTEXITCODE
         : `${sysPrompt}\n\n---\n\nUser Request:\n${effectiveUserPrompt}`;
 
       // Write prompt immediately with per-run MCP name so concurrent agy runs never overwrite each other
-      const prepCmd =
-        `mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/agy-prompt.md`)} && ` +
-        `(${envInit}(command -v timeout >/dev/null 2>&1 && timeout 12 agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} ${shellQuote(mcpServerName)} ${shellQuote(mcpUrl)} || agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} ${shellQuote(mcpServerName)} ${shellQuote(mcpUrl)}) >/dev/null 2>&1 || true)`;
+      const prepCmd = isIsolated
+        ? `mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/agy-prompt.md`)}`
+        : `mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/agy-prompt.md`)} && ` +
+          `(${envInit}(command -v timeout >/dev/null 2>&1 && timeout 12 agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} ${shellQuote(mcpServerName)} ${shellQuote(mcpUrl)} || agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} ${shellQuote(mcpServerName)} ${shellQuote(mcpUrl)}) >/dev/null 2>&1 || true)`;
       await conn.exec(prepCmd, { stdin: combinedPrompt, timeoutMs: 25_000 });
 
       const flags = ['--output-format=stream-json', '--dangerously-skip-permissions'];
@@ -1081,10 +1112,10 @@ exit $LASTEXITCODE
         '--output-format stream-json',
         '--verbose',
         '--include-partial-messages',
-        permissionMode === 'ask'
+        permissionMode === 'ask' && !isIsolated
           ? '--permission-prompt-tool mcp__agenthub__permission_prompt'
           : '--dangerously-skip-permissions',
-        `--mcp-config ${shellQuote(`${tmpDir}/mcp.json`)}`,
+        ...(!isIsolated ? [`--mcp-config ${shellQuote(`${tmpDir}/mcp.json`)}`] : []),
         `--append-system-prompt-file ${shellQuote(`${tmpDir}/sys.md`)}`,
       ];
       if (model) flags.push(`--model ${shellQuote(model)}`);
@@ -1118,23 +1149,28 @@ exit $LASTEXITCODE
         modelFlag,
         effortFlag,
         imgFlags,
-        `-c ${mcpUrlCfg}`,
-        `-c ${mcpHdrCfg}`,
-        `-c ${mcpTimeoutCfg}`,
+        ...(!isIsolated ? [`-c ${mcpUrlCfg}`, `-c ${mcpHdrCfg}`, `-c ${mcpTimeoutCfg}`] : []),
       ]
         .filter(Boolean)
         .join(' ');
 
       const tokFile = shellQuote(`${tmpDir}/token`);
       const promptFile = shellQuote(`${tmpDir}/codex-prompt.md`);
-      await conn.exec(
-        `mkdir -p ${shellQuote(tmpDir)} && umask 077 && { IFS= read -r t; printf '%s' "$t" > ${tokFile}; cat > ${promptFile}; }`,
-        {
-          stdin: `Bearer ${runToken}\n${combinedPrompt}`,
+      if (isIsolated) {
+        await conn.exec(`mkdir -p ${shellQuote(tmpDir)} && umask 077 && cat > ${promptFile}`, {
+          stdin: combinedPrompt,
           timeoutMs: 8000,
-        },
-      );
-      const authExport = `AGENTHUB_AUTH="$(cat ${tokFile})"; export AGENTHUB_AUTH; `;
+        });
+      } else {
+        await conn.exec(
+          `mkdir -p ${shellQuote(tmpDir)} && umask 077 && { IFS= read -r t; printf '%s' "$t" > ${tokFile}; cat > ${promptFile}; }`,
+          {
+            stdin: `Bearer ${runToken}\n${combinedPrompt}`,
+            timeoutMs: 8000,
+          },
+        );
+      }
+      const authExport = isIsolated ? '' : `AGENTHUB_AUTH="$(cat ${tokFile})"; export AGENTHUB_AUTH; `;
       if (opts.remoteSessionId) {
         cmd = `${pidWrap}${envInit}${cdSafe} && ${authExport}exec env ${memPrefix}codex exec resume ${codexArgs} ${shellQuote(opts.remoteSessionId)} - < ${promptFile}`;
       } else {
@@ -2219,9 +2255,9 @@ exit $LASTEXITCODE
   } finally {
     if (graceTimer) clearTimeout(graceTimer);
     if (opts.signal) opts.signal.removeEventListener('abort', onParentAbort);
-    opts.store.revokeRunToken(runToken);
+    if (runToken) opts.store.revokeRunToken(runToken);
     if (winNode) {
-      if (opts.agent === 'agy') {
+      if (opts.agent === 'agy' && !isIsolated) {
         void conn.exec(encodePowerShell(`try { & agy mcp remove ${psSingleQuote(mcpServerName)} *> $null } catch {}`), { timeoutMs: 5000 }).catch(() => {});
       }
       void conn
@@ -2231,7 +2267,7 @@ exit $LASTEXITCODE
         )
         .catch(() => {});
     } else {
-      if (opts.agent === 'agy') {
+      if (opts.agent === 'agy' && !isIsolated) {
         // Remove only THIS run's ephemeral MCP entry so concurrent agy runs keep working
         void conn
           .exec(`export PATH="$HOME/.local/bin:$PATH"; agy mcp remove ${shellQuote(mcpServerName)} >/dev/null 2>&1 || true`, {

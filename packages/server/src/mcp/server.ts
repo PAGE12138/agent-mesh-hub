@@ -49,6 +49,10 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
     if (!ctx) {
       return reply.code(401).send({ error: 'Invalid or expired run Bearer token' });
     }
+    const sourceNode = store.getNode(ctx.nodeId);
+    if (sourceNode?.isolated) {
+      return reply.code(403).send({ error: 'Isolated node is forbidden from accessing cross-device MCP tools' });
+    }
 
     const mcp = new McpServer({ name: 'agenthub', version: '0.3.0' });
 

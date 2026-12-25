@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, Cpu, PanelLeftOpen, Pencil, PlugZap, Radar, RefreshCw, Rocket, Server, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
+import { Check, Cpu, Lock, PanelLeftOpen, Pencil, PlugZap, Radar, RefreshCw, Rocket, Server, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
 import type { AgentType, NodeRecord } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
@@ -80,6 +80,20 @@ export function FleetPage({
       showToast(`已更新 ${node.name} 可用 Agent`);
     } catch (err) {
       showToast(`更新失败: ${(err as Error).message}`);
+    }
+  };
+
+  const handleToggleIsolated = async (node: NodeRecord) => {
+    const next = !node.isolated;
+    setBusyId(node.id);
+    try {
+      const { node: updated } = await api.patchNode(node.id, { isolated: next });
+      upsertNodeLocal(updated);
+      showToast(next ? `已开启 ${node.name} 隔离模式（禁止跨设备 MCP 访问）` : `已关闭 ${node.name} 隔离模式`);
+    } catch (err) {
+      showToast(`切换失败: ${(err as Error).message}`);
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -304,13 +318,23 @@ export function FleetPage({
                           {node.host}
                         </div>
                       </div>
-                      {node.lowMemoryMode ? (
-                        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-amber-400">
-                          <ShieldAlert className="h-3.5 w-3.5" /> 低内存
-                        </span>
-                      ) : (
-                        <span className="shrink-0 text-[11px] text-zinc-500">在线</span>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {node.isolated && (
+                          <span
+                            title="隔离模式：已禁用跨设备 MCP 与宿主机访问"
+                            className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[11px] font-medium text-emerald-400"
+                          >
+                            <Lock className="h-3 w-3" /> 隔离
+                          </span>
+                        )}
+                        {node.lowMemoryMode ? (
+                          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-amber-400">
+                            <ShieldAlert className="h-3.5 w-3.5" /> 低内存
+                          </span>
+                        ) : !node.isolated ? (
+                          <span className="shrink-0 text-[11px] text-zinc-500">在线</span>
+                        ) : null}
+                      </div>
                     </div>
 
                     <div className="ovis-tonal-well space-y-2 rounded-xl p-3">
@@ -411,6 +435,16 @@ export function FleetPage({
                         title="刷新内存与在线状态"
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busyId === node.id}
+                        onClick={() => void handleToggleIsolated(node)}
+                        title={node.isolated ? '隔离模式已开启：禁止该节点通过 MCP 访问宿主机或其他设备（点击关闭）' : '开启隔离模式：禁止该节点通过 MCP 访问宿主机或其他设备'}
+                        className={node.isolated ? 'text-emerald-400 hover:text-emerald-300' : ''}
+                      >
+                        <Lock className="h-3.5 w-3.5" /> {node.isolated ? '已隔离' : '隔离'}
                       </Button>
                     </div>
                     <Button
