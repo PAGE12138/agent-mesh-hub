@@ -524,3 +524,13 @@ agent-mesh-hub/
 - **Changes**: Removed visible text labels beside the Worktree, project rules, terminal, copy and collaboration icons in `packages/web/src/pages/ChatPage.tsx`. Tightened header spacing, kept accessible labels and tooltips, and moved terminal and collaboration counts into compact badges.
 - **Verification**: `npm run build -w packages/web` passed. `git diff --check` passed. The existing 515.32 kB terminal chunk warning remains.
 - **Notes / Next**: Device and working-directory selectors retain their current context text because it identifies the active target. No backend or deployment changes were made.
+
+### 2026-12-25 | Codex (GPT-6) | Fully iconized chat context selectors
+- **Changes**: Compressed `AgentPickerPopover` to server and Agent icons and `FolderPickerPopover` to a folder icon. Current device, Agent and directory details remain available through native hover titles and accessible labels.
+- **Verification**: `npm run build -w packages/web` passed. `git diff --check` passed. The existing 515.32 kB terminal chunk warning remains.
+- **Notes / Next**: GitHub DNS refresh was unavailable during this follow-up. The previous compact-header commit is local and ready to push with the next successful network attempt.
+
+### 2026-12-25 | Codex (GPT-6) | Refine composer and compact control labels
+- **Changes**: Restored the prior sidebar, Fleet and Skill page labels from the over-aggressive pass. Kept the compact chat header. Removed redundant visible labels beside composer command, collaboration and attachment icons, compacted permission, stop and queue actions, and made compact model and reasoning controls icon-only. Connection and node-status actions now use icons with titles.
+- **Verification**: `npm run build -w packages/web` passed after fixing one duplicate JSX label introduced during the pass. `git diff --check` passed. The existing 515.32 kB terminal chunk warning remains.
+- **Notes / Next**: Popover option names and data-identifying content remain visible so selections stay understandable. No backend changes were made.

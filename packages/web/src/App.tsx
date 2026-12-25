@@ -934,6 +934,8 @@ export function App() {
           {nodes.length > 0 && (
             <button
               type="button"
+              aria-label="节点在线状态"
+              title="查看节点在线状态"
               onClick={() => {
                 setConfigSubTab('nodes');
                 setTab('fleet');
@@ -947,15 +949,14 @@ export function App() {
                     nodes.some((n) => n.status === 'online') ? 'bg-emerald-400' : 'bg-zinc-500'
                   }`}
                 />
-                <span>节点在线</span>
               </span>
               <span className="tabular-nums text-zinc-400">
                 {nodes.filter((n) => n.status === 'online').length} / {nodes.length}
               </span>
             </button>
           )}
-          <Button variant="secondary" size="sm" className="w-full" onClick={() => setConnectOpen(true)}>
-            <PlugZap className="h-3.5 w-3.5 text-sky-400" /> 连接新设备
+          <Button variant="secondary" size="sm" className="w-full" onClick={() => setConnectOpen(true)} aria-label="连接新设备" title="连接新设备">
+            <PlugZap className="h-3.5 w-3.5 text-sky-400" />
           </Button>
         </div>
           </>

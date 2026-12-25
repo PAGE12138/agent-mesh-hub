@@ -89,7 +89,7 @@ export function ModelPickerPopover({
         }
       >
         <SlidersHorizontal className="h-3 w-3 shrink-0 text-zinc-400" />
-        <span className={compact ? 'max-w-[148px] truncate' : 'max-w-[160px] truncate'}>{currentLabel}</span>
+        {!compact && <span className="max-w-[160px] truncate">{currentLabel}</span>}
         <ChevronDown className={`h-3 w-3 shrink-0 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
 

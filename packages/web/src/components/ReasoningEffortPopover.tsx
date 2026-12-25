@@ -82,7 +82,7 @@ export function ReasoningEffortPopover({
         }`}
       >
         <Brain className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-sky-400' : 'text-zinc-400'}`} />
-        <span>{isActive ? `思考 · ${current.shortLabel}` : '思考'}</span>
+        {!compact && <span>{isActive ? `思考 · ${current.shortLabel}` : '思考'}</span>}
         <ChevronDown className={`h-3 w-3 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
 

@@ -166,8 +166,8 @@ export function FleetPage({
         </div>
 
         {configSubTab === 'nodes' && (
-          <Button size="sm" variant="primary" onClick={onOpenConnect}>
-            <PlugZap className="h-3.5 w-3.5" /> 连接新设备
+          <Button size="sm" variant="primary" onClick={onOpenConnect} aria-label="连接新设备" title="连接新设备">
+            <PlugZap className="h-3.5 w-3.5" />
           </Button>
         )}
       </div>
@@ -213,8 +213,8 @@ export function FleetPage({
           title="尚未连接任何设备"
           description="点击下方按钮，输入 user@IP 即可一键接入你的 EasyTier 服务器与边缘工作台。"
           action={
-            <Button variant="primary" onClick={onOpenConnect}>
-              <PlugZap className="h-3.5 w-3.5" /> 连接第一台设备
+            <Button variant="primary" onClick={onOpenConnect} aria-label="连接第一台设备" title="连接第一台设备">
+              <PlugZap className="h-3.5 w-3.5" />
             </Button>
           }
         />

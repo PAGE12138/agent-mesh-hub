@@ -1978,7 +1978,6 @@ export function ChatPage({
                   className="ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer"
                 >
                   <Slash className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">命令</span>
                 </button>
                 <button
                   type="button"
@@ -1987,7 +1986,6 @@ export function ChatPage({
                   className="ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer"
                 >
                   <AtSign className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">协同</span>
                 </button>
                 <button
                   type="button"
@@ -1997,7 +1995,6 @@ export function ChatPage({
                   className="ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-40 cursor-pointer"
                 >
                   <Paperclip className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">附件</span>
                 </button>
               </div>
 
@@ -2049,7 +2046,6 @@ export function ChatPage({
                   ) : (
                     <Shield className="h-3.5 w-3.5" />
                   )}
-                  <span className="hidden md:inline">{selectedPermissionMode === 'ask' ? '需审批' : '自动'}</span>
                   {pendingChatApprovals.length > 0 && (
                     <span className="font-mono-code rounded-full bg-amber-400/20 px-1.5 text-[11px] font-semibold text-amber-300 tabular-nums animate-pulse">
                       {pendingChatApprovals.length}
@@ -2062,7 +2058,7 @@ export function ChatPage({
                 {isStreaming ? (
                   <div className="flex items-center gap-1.5">
                     <Button size="sm" variant="danger" className="h-8" onClick={() => void handleAbort()}>
-                      <Square className="h-3 w-3" /> 停止
+                      <Square className="h-3 w-3" />
                     </Button>
                     <button
                       type="button"
@@ -2071,7 +2067,7 @@ export function ChatPage({
                       title="追加到队列，当前回复完成后自动发送"
                       className="inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-zinc-100 px-2.5 text-xs font-medium text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
                     >
-                      <ArrowUp className="h-3.5 w-3.5" /> 追加
+                      <ArrowUp className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 ) : (
