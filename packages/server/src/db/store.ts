@@ -3,11 +3,13 @@ import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { chatTurnLabel } from '@agenthub/shared';
 import type {
   AgentConfigProfileView,
   AgentProfileExtra,
   AgentType,
   ChatAttachment,
+  ChatHistoryPage,
   ChatMessageRecord,
   ChatStep,
   ConversationRecord,
@@ -581,6 +583,31 @@ export class HubStore {
       hasMore,
       nextBefore: hasMore ? page[0]?.id || null : null,
     };
+  }
+
+  // Only the initial, newest page needs this directory. Count assistant rows
+  // for cursor boundaries without reading their content, tools or usage.
+  listEarlierPages(conversationId: string, size: number, before: string): ChatHistoryPage[] {
+    const rows = this.db.prepare(
+      `SELECT id, CASE WHEN role = 'user' THEN substr(content, 1, 256) END AS preview,
+              CASE WHEN role = 'user' AND trim(substr(content, 1, 256)) = '' THEN attachments_json END AS attachments
+       FROM chat_messages WHERE conversation_id = ?
+       ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?`,
+    ).iterate(conversationId, size);
+    const pages: ChatHistoryPage[] = [];
+    let count = 0;
+    for (const row of rows) {
+      const id = String(row.id);
+      if (count++ % size === 0) pages.push({ before, firstId: id, turns: [] });
+      const page = pages[pages.length - 1];
+      page.firstId = id;
+      before = id;
+      if (row.preview == null) continue;
+      const file = parseJson<ChatAttachment[]>(row.attachments, [])?.[0];
+      page.turns.push({ id, label: chatTurnLabel(String(row.preview), file) });
+    }
+    for (const page of pages) page.turns.reverse();
+    return pages.reverse();
   }
 
   getMessage(id: string): ChatMessageRecord | null {

@@ -52,7 +52,7 @@ const ProjectConfigModal = lazy(() =>
 const WorktreeModal = lazy(() =>
   import('../components/WorktreeModal').then((m) => ({ default: m.WorktreeModal })),
 );
-import { ChatTurnNavigator, type ChatTurnItem } from '../components/ChatTurnNavigator';
+import { ChatTimeline, type TimelineHandle } from '../components/ChatTimeline';
 import { MentionCascadeMenu, type MentionSelection } from '../components/MentionCascadeMenu';
 import { SlashCommandMenu } from '../components/SlashCommandMenu';
 import { SheepLogo } from '../components/SheepLogo';
@@ -296,15 +296,10 @@ export function ChatPage({
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
-  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
-  const highlightTimerRef = useRef<number | null>(null);
-  const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const timelineRef = useRef<TimelineHandle>(null);
   const dragDepthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const slashToggleBtnRef = useRef<HTMLButtonElement | null>(null);
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const stickToBottomRef = useRef(true);
-  const lastSnappedChatRef = useRef<string | null>(null);
   const [dispatchingQueues, setDispatchingQueues] = useState(() => new Set<string>());
 
   useEscapeKey(Boolean(lightboxImage), () => setLightboxImage(null));
@@ -321,7 +316,6 @@ export function ChatPage({
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   const cmdCacheKey = `${selectedNodeId}:${selectedAgent}:${selectedCwd || '~'}`;
   const cmdCacheEntry = commandsCache[cmdCacheKey];
@@ -372,92 +366,13 @@ export function ChatPage({
     return map;
   }, [chatApprovals]);
 
-  const prevTurnsRef = useRef<{ sig: string; items: ChatTurnItem[] }>({ sig: '', items: [] });
-  const turnItems = useMemo<ChatTurnItem[]>(() => {
-    let sig = '';
-    for (let i = 0; i < messages.length; i++) {
-      const m = messages[i];
-      if (m.role === 'user') {
-        sig += `${m.id}:${m.content.length}:${m.attachments?.length || 0}|`;
-      }
-    }
-    if (sig === prevTurnsRef.current.sig) return prevTurnsRef.current.items;
-    const items: ChatTurnItem[] = [];
-    for (let i = 0; i < messages.length; i++) {
-      const m = messages[i];
-      if (m.role !== 'user') continue;
-      const cleaned = m.content.replace(/\s+/g, ' ').trim();
-      let label = cleaned.slice(0, 72);
-      if (!label && m.attachments && m.attachments.length > 0) {
-        const first = m.attachments[0];
-        label = isImageAttachment(first) ? '[图片]' : `[附件] ${first.name}`;
-      }
-      items.push({ id: m.id, label: label || '未命名提问', createdAt: m.createdAt });
-    }
-    prevTurnsRef.current = { sig, items };
-    return items;
-  }, [messages]);
-
-  const handleJumpToTurn = useCallback((id: string, isLast: boolean) => {
-    const container = scrollContainerRef.current;
-    const el = messageRefs.current.get(id);
-    if (!container || !el) return;
-    stickToBottomRef.current = isLast;
-    const cRect = container.getBoundingClientRect();
-    const eRect = el.getBoundingClientRect();
-    const targetTop = Math.max(0, container.scrollTop + (eRect.top - cRect.top) - 24);
-    container.scrollTo({ top: targetTop, behavior: 'smooth' });
-    setHighlightedMsgId(id);
-    if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
-    highlightTimerRef.current = window.setTimeout(() => {
-      setHighlightedMsgId((cur) => (cur === id ? null : cur));
-    }, 1150);
-  }, []);
-
-  const olderButtonRef = useRef<HTMLButtonElement>(null);
-  const prependAnchor = useRef<{ element: Element; top: number } | null>(null);
-  const handleLoadOlderMessages = useCallback(() => {
-    if (!activeChatId) return;
-    void loadOlderMessages(activeChatId, () => {
-      // Measure just before commit so scrolling and streaming during the fetch are respected.
-      const element = olderButtonRef.current?.parentElement?.nextElementSibling;
-      if (element) prependAnchor.current = { element, top: element.getBoundingClientRect().top };
-    });
-  }, [activeChatId, loadOlderMessages]);
-
-  useLayoutEffect(() => {
-    const anchor = prependAnchor.current;
-    prependAnchor.current = null;
-    const container = scrollContainerRef.current;
-    if (anchor && container?.contains(anchor.element) && !stickToBottomRef.current) {
-      container.scrollTop += anchor.element.getBoundingClientRect().top - anchor.top;
-    }
-  }, [activeChatId, messagePage]);
-
-  useEffect(
-    () => () => {
-      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
-    },
-    [],
-  );
-
   // Reset transient overlays & resize textarea whenever switching conversations
   useLayoutEffect(() => {
-    stickToBottomRef.current = true;
-    lastSnappedChatRef.current = null;
     setShowScrollDown(false);
-    setHighlightedMsgId(null);
     setMentionQuery(null);
     setSlashQuery(null);
     setEditingPasteId(null);
     setConfirmAction(null);
-    const el = scrollContainerRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-      if (messages.length > 0) {
-        lastSnappedChatRef.current = activeChatId;
-      }
-    }
     const ta = textareaRef.current;
     if (ta) {
       ta.style.height = 'auto';
@@ -465,31 +380,6 @@ export function ChatPage({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeChatId]);
-
-  // Initial snap on conversation switch stays synchronous in useLayoutEffect for 0px jump
-  useLayoutEffect(() => {
-    if (!stickToBottomRef.current || messages.length === 0 || !activeChatId) return;
-    if (lastSnappedChatRef.current === activeChatId) return;
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    lastSnappedChatRef.current = activeChatId;
-    el.scrollTop = el.scrollHeight;
-  }, [activeChatId, messages.length]);
-
-  // Streaming auto-scroll coalesced via rAF to prevent forced layout thrashing during rapid tool bursts
-  const lastMsg = messages[messages.length - 1];
-  const lastMsgContentLen = lastMsg?.content?.length || 0;
-  const lastMsgStepsLen = lastMsg?.steps?.length || 0;
-  useEffect(() => {
-    if (!stickToBottomRef.current || messages.length === 0) return;
-    const raf = requestAnimationFrame(() => {
-      const el = scrollContainerRef.current;
-      if (el && stickToBottomRef.current) {
-        el.scrollTop = el.scrollHeight;
-      }
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [activeChatId, messages.length, lastMsgContentLen, lastMsgStepsLen, chatApprovals.length, isStreaming]);
 
   const handleSelectAgent = async (nodeId: string, agent: AgentType) => {
     const switchingNode = nodeId !== selectedNodeId;
@@ -947,7 +837,7 @@ export function ChatPage({
       upsertMessageLocal(res.userMessage);
       upsertMessageLocal(res.assistantMessage);
       removeQueuedMessage(activeChatId, head.id);
-      if (useAppStore.getState().activeChatId === activeChatId) stickToBottomRef.current = true;
+      if (useAppStore.getState().activeChatId === activeChatId) timelineRef.current?.scrollToBottom();
     };
     // Web Locks are optional on LAN HTTP. The server deduplicates by requestId
     // even if multiple clients race before seeing the same storage event.
@@ -1057,7 +947,7 @@ export function ChatPage({
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     setMentionQuery(null);
     setQueuePaused(chatId, false);
-    stickToBottomRef.current = true;
+    timelineRef.current?.scrollToBottom();
 
     // If Agent is currently running, append to per-conversation queue for automatic FIFO execution
     if (isStreaming) {
@@ -1530,165 +1420,131 @@ export function ChatPage({
 
       {/* Centered Editorial Chat Stream + Right-Edge Turn Navigator */}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <ChatTurnNavigator
-          key={activeChatId || 'empty'}
-          turns={turnItems}
-          scrollContainerRef={scrollContainerRef}
-          messageRefs={messageRefs}
-          onJump={handleJumpToTurn}
-        />
-      <div
-        ref={scrollContainerRef}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-          stickToBottomRef.current = dist < 120;
-          setShowScrollDown((prev) => {
-            const next = dist > 220;
-            return prev === next ? prev : next;
-          });
-        }}
-        className="flex-1 overflow-y-auto px-3.5 pt-6 pb-8 sm:px-6 sm:pt-8 sm:pb-10"
-      >
-        <div className="mx-auto max-w-[780px]">
-          {loadFailed && (
-            <button type="button" className="ovis-pill-surface mx-auto my-4 block shrink-0 whitespace-nowrap rounded-xl px-3 py-2 text-xs"
-              onClick={() => void (bootstrapped && activeChatId ? setActiveChatId(activeChatId) : refreshAll())}>
-              加载失败，点击重试
-            </button>
-          )}
-          {loadFailed && !messages.length ? null : isLoadingInitialView ? (
-            <div className="flex items-center justify-center py-24 text-xs text-zinc-500">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin text-zinc-400" />
-              <span>加载对话...</span>
-            </div>
-          ) : messages.length === 0 ? (
-            <motion.div
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-              className="flex flex-col items-center pt-14 pb-8 text-center"
-            >
-              <div className="ovis-welcome-crest mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border border-white/[0.1] bg-white/[0.04]">
-                <SheepLogo className="h-9 w-9 text-zinc-100" />
-              </div>
-              <h1 className="text-[28px] font-semibold tracking-[-0.035em] text-zinc-100">
-                Ovis
-              </h1>
-              {nodes.length > 0 && (
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
-                  {nodes.map((n) => (
-                    <span
-                      key={n.id}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-zinc-400"
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          n.status === 'online'
-                            ? 'bg-emerald-400'
-                            : n.status === 'degraded'
-                              ? 'bg-amber-400'
-                              : 'bg-zinc-500'
-                        }`}
-                      />
-                      <span className="max-w-[130px] truncate">{n.name}</span>
-                    </span>
-                  ))}
+        {loadFailed && (
+          <button type="button" className="ovis-pill-surface mx-auto my-4 block shrink-0 whitespace-nowrap rounded-xl px-3 py-2 text-xs"
+            onClick={() => void (bootstrapped && activeChatId ? setActiveChatId(activeChatId) : refreshAll())}>
+            加载失败，点击重试
+          </button>
+        )}
+        {messages.length > 0 && activeChatId ? (
+          <ChatTimeline
+            key={activeChatId}
+            ref={timelineRef}
+            chatId={activeChatId}
+            messages={messages}
+            page={messagePage}
+            loading={loadingChat}
+            loadPage={loadOlderMessages}
+            onScrollAway={setShowScrollDown}
+            renderMessage={(msg, highlighted, onEdit) => msg.role === 'user' ? (
+              <UserMessageBlock
+                msg={msg}
+                isStreaming={isStreaming}
+                highlighted={highlighted}
+                onEditingChange={onEdit}
+                onCopy={handleCopyUserMsg}
+                onEditRerun={handleEditRerunStable}
+                onBranch={handleBranchStable}
+                onRollback={handleRollbackConfirm}
+                onPreviewImage={handlePreviewImageStable}
+              />
+            ) : (
+              <AssistantMessageBlock
+                msg={msg}
+                nodes={nodes}
+                relatedDelegations={delegationsByMsgId.get(msg.id) || EMPTY_DELEGATIONS}
+                relatedApprovals={approvalsByMsgId.get(msg.id) || EMPTY_APPROVALS}
+                onOpenDelegation={handleOpenDelegationStable}
+                onCopy={handleCopyAssistantMsg}
+                onRegenerate={handleRegenerateConfirm}
+                onBranch={handleBranchStable}
+                onRollback={handleRollbackConfirm}
+                onAbort={handleAbortStable}
+                onRetryStalled={handleRetryStalledStable}
+                onOpenArtifact={handleOpenArtifactStable}
+                onPreviewImage={handlePreviewImageStable}
+              />
+            )}
+          />
+        ) : (
+          <div className="flex-1 overflow-y-auto px-3.5 pt-6 pb-8 sm:px-6 sm:pt-8 sm:pb-10">
+            <div className="mx-auto max-w-[780px]">
+              {loadFailed ? null : isLoadingInitialView ? (
+                <div className="flex items-center justify-center py-24 text-xs text-zinc-500">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-zinc-400" />
+                  <span>加载对话...</span>
                 </div>
-              )}
-
-              <div className="mt-10 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-3">
-                {starterCards.map((card, i) => {
-                  const Icon = card.icon;
-                  return (
-                    <motion.button
-                      key={card.title}
-                      type="button"
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.24, delay: i * 0.05 }}
-                      onClick={() => {
-                        setInput(card.prompt);
-                        textareaRef.current?.focus();
-                      }}
-                      className="ovis-surface-card ovis-surface-card-interactive group flex flex-col gap-3 rounded-2xl p-4 text-left cursor-pointer"
-                    >
-                      <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.035] text-sky-400 transition-transform duration-150 group-hover:scale-105">
-                        <Icon className="h-4 w-4" />
-                      </div>
-                      <div>
-                        <div className="text-[13px] font-semibold tracking-tight text-zinc-100">
-                          {card.title}
-                        </div>
-                        <p className="mt-1 text-[11.5px] leading-relaxed text-zinc-500">
-                          {card.desc}
-                        </p>
-                      </div>
-                    </motion.button>
-                  );
-                })}
-              </div>
-            </motion.div>
-          ) : (
-            <div className="space-y-8 pb-6">
-              {messagePage?.hasMore && (
-                <div className="flex justify-center pb-1">
-                  <button
-                    type="button"
-                    ref={olderButtonRef}
-                    disabled={loadingChat || messagePage.loading}
-                    onClick={handleLoadOlderMessages}
-                    className="ovis-pill-surface shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-[11px] text-zinc-400 transition-colors hover:text-zinc-100 disabled:opacity-50"
-                  >
-                    {messagePage.loading ? '加载中...' : '加载更早消息'}
-                  </button>
-                </div>
-              )}
-              {messages.map((msg) =>
-                msg.role === 'user' ? (
-                  <div
-                    key={msg.id}
-                    ref={(node) => {
-                      if (node) messageRefs.current.set(msg.id, node);
-                      else messageRefs.current.delete(msg.id);
-                    }}
-                  >
-                    <UserMessageBlock
-                      msg={msg}
-                      isStreaming={isStreaming}
-                      highlighted={highlightedMsgId === msg.id}
-                      onCopy={handleCopyUserMsg}
-                      onEditRerun={handleEditRerunStable}
-                      onBranch={handleBranchStable}
-                      onRollback={handleRollbackConfirm}
-                      onPreviewImage={handlePreviewImageStable}
-                    />
+              ) : (
+                <motion.div
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+                  className="flex flex-col items-center pt-14 pb-8 text-center"
+                >
+                  <div className="ovis-welcome-crest mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border border-white/[0.1] bg-white/[0.04]">
+                    <SheepLogo className="h-9 w-9 text-zinc-100" />
                   </div>
-                ) : (
-                  <AssistantMessageBlock
-                    key={msg.id}
-                    msg={msg}
-                    nodes={nodes}
-                    relatedDelegations={delegationsByMsgId.get(msg.id) || EMPTY_DELEGATIONS}
-                    relatedApprovals={approvalsByMsgId.get(msg.id) || EMPTY_APPROVALS}
-                    onOpenDelegation={handleOpenDelegationStable}
-                    onCopy={handleCopyAssistantMsg}
-                    onRegenerate={handleRegenerateConfirm}
-                    onBranch={handleBranchStable}
-                    onRollback={handleRollbackConfirm}
-                    onAbort={handleAbortStable}
-                    onRetryStalled={handleRetryStalledStable}
-                    onOpenArtifact={handleOpenArtifactStable}
-                    onPreviewImage={handlePreviewImageStable}
-                  />
-                ),
-              )}
-              <div ref={scrollEndRef} />
-            </div>
-          )}
-        </div>
-      </div>
+                  <h1 className="text-[28px] font-semibold tracking-[-0.035em] text-zinc-100">
+                    Ovis
+                  </h1>
+                  {nodes.length > 0 && (
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
+                      {nodes.map((n) => (
+                        <span
+                          key={n.id}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-zinc-400"
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              n.status === 'online'
+                                ? 'bg-emerald-400'
+                                : n.status === 'degraded'
+                                  ? 'bg-amber-400'
+                                  : 'bg-zinc-500'
+                            }`}
+                          />
+                          <span className="max-w-[130px] truncate">{n.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
+                  <div className="mt-10 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-3">
+                    {starterCards.map((card, i) => {
+                      const Icon = card.icon;
+                      return (
+                        <motion.button
+                          key={card.title}
+                          type="button"
+                          initial={{ opacity: 0, y: 10 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.24, delay: i * 0.05 }}
+                          onClick={() => {
+                            setInput(card.prompt);
+                            textareaRef.current?.focus();
+                          }}
+                          className="ovis-surface-card ovis-surface-card-interactive group flex flex-col gap-3 rounded-2xl p-4 text-left cursor-pointer"
+                        >
+                          <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.035] text-sky-400 transition-transform duration-150 group-hover:scale-105">
+                            <Icon className="h-4 w-4" />
+                          </div>
+                          <div>
+                            <div className="text-[13px] font-semibold tracking-tight text-zinc-100">
+                              {card.title}
+                            </div>
+                            <p className="mt-1 text-[11.5px] leading-relaxed text-zinc-500">
+                              {card.desc}
+                            </p>
+                          </div>
+                        </motion.button>
+                      );
+                    })}
+                  </div>
+                </motion.div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Bottom Floating Glass Composer */}
@@ -1702,11 +1558,7 @@ export function ChatPage({
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 6, scale: 0.92 }}
               transition={{ duration: 0.14 }}
-              onClick={() => {
-                stickToBottomRef.current = true;
-                setShowScrollDown(false);
-                scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-              }}
+              onClick={() => timelineRef.current?.scrollToBottom()}
               aria-label="回到底部"
               title="回到底部"
               className="ovis-surface-card absolute -top-12 left-1/2 z-30 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full text-zinc-300 transition-colors hover:text-zinc-100 cursor-pointer"

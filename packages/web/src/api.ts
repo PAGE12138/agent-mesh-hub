@@ -7,6 +7,7 @@ import type {
   AgyQuotaReport,
   ApprovalRecord,
   ChatAttachment,
+  ChatHistoryPage,
   ChatMessageRecord,
   ConversationRecord,
   DelegationRecord,
@@ -251,16 +252,18 @@ export const api = {
       body: JSON.stringify(body),
     }),
   deleteChat: (id: string) => req<{ ok: boolean }>(`/api/chats/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  getChatMessages: (id: string, page?: { limit?: number; before?: string }) => {
+  getChatMessages: (id: string, page?: { limit?: number; before?: string; index?: boolean }) => {
     const query = new URLSearchParams();
     if (page?.limit) query.set('limit', String(page.limit));
     if (page?.before) query.set('before', page.before);
+    if (page?.index) query.set('index', '1');
     const suffix = query.toString() ? `?${query.toString()}` : '';
     return req<{
       conversation: ConversationRecord;
       messages: ChatMessageRecord[];
       hasMore?: boolean;
       nextBefore?: string | null;
+      earlierPages?: ChatHistoryPage[];
     }>(`/api/chats/${encodeURIComponent(id)}/messages${suffix}`);
   },
   sendMessage: (

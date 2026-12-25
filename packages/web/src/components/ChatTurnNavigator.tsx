@@ -1,72 +1,25 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 
 export interface ChatTurnItem {
   id: string;
   label: string;
-  createdAt: number;
+  before?: string;
 }
 
 export function ChatTurnNavigator({
   turns,
-  scrollContainerRef,
-  messageRefs,
+  activeId,
   onJump,
 }: {
   turns: ChatTurnItem[];
-  scrollContainerRef: RefObject<HTMLDivElement | null>;
-  messageRefs: MutableRefObject<Map<string, HTMLDivElement>>;
-  onJump: (id: string, isLast: boolean) => void;
+  activeId: string;
+  onJump: (turn: ChatTurnItem) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [activeId, setActiveId] = useState<string>(turns[turns.length - 1]?.id || '');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const activeRowRef = useRef<HTMLButtonElement | null>(null);
-  const wrapperRef = useRef<HTMLDivElement | null>(null);
-
-  const updateActiveTurn = useCallback(() => {
-    const container = scrollContainerRef.current;
-    if (!container || turns.length === 0) return;
-    const distFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    if (distFromBottom < 80) {
-      setActiveId(turns[turns.length - 1].id);
-      return;
-    }
-    const cRect = container.getBoundingClientRect();
-    const probeY = cRect.top + Math.min(180, cRect.height * 0.28);
-    let candidate = turns[0].id;
-    for (const t of turns) {
-      const el = messageRefs.current.get(t.id);
-      if (!el) continue;
-      const r = el.getBoundingClientRect();
-      if (r.top <= probeY) {
-        candidate = t.id;
-      } else {
-        break;
-      }
-    }
-    setActiveId(candidate);
-  }, [scrollContainerRef, messageRefs, turns]);
-
-  useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container || turns.length < 2) return;
-    let raf = 0;
-    const onScroll = () => {
-      if (raf) return;
-      raf = requestAnimationFrame(() => {
-        raf = 0;
-        updateActiveTurn();
-      });
-    };
-    updateActiveTurn();
-    container.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      container.removeEventListener('scroll', onScroll);
-      if (raf) cancelAnimationFrame(raf);
-    };
-  }, [scrollContainerRef, turns, updateActiveTurn]);
 
   useEffect(() => {
     if (open) {
@@ -122,10 +75,8 @@ export function ChatTurnNavigator({
 
   return (
     <div
-      ref={wrapperRef}
       onMouseEnter={() => {
         cancelClose();
-        updateActiveTurn();
         setOpen(true);
       }}
       onMouseLeave={scheduleClose}
@@ -146,23 +97,23 @@ export function ChatTurnNavigator({
             onMouseLeave={scheduleClose}
           >
             <div className="space-y-0.5">
-              {turns.map((turn, idx) => {
+              {turns.map((turn) => {
                 const isActive = turn.id === activeId;
                 const isHovered = turn.id === hoveredId;
-                const isLast = idx === turns.length - 1;
+
                 return (
                   <button
                     key={turn.id}
                     ref={isActive ? activeRowRef : null}
+                    aria-current={isActive ? 'step' : undefined}
                     type="button"
                     onMouseEnter={() => setHoveredId(turn.id)}
                     onMouseLeave={() => setHoveredId((cur) => (cur === turn.id ? null : cur))}
                     onClick={() => {
-                      setActiveId(turn.id);
-                      onJump(turn.id, isLast);
+                      onJump(turn);
                       setOpen(false);
                     }}
-                    className={`flex w-full items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition-colors duration-100 cursor-pointer ${
+                    className={`flex w-full shrink-0 whitespace-nowrap items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition-colors duration-100 cursor-pointer ${
                       isHovered
                         ? 'ovis-turn-row-hover text-zinc-100'
                         : isActive
@@ -197,23 +148,20 @@ export function ChatTurnNavigator({
       <div className="flex flex-col items-end gap-2.5 px-1 py-2">
         {railTurns.map((turn) => {
           const isActive = turn.id === activeId;
-          const isLast = turn.id === turns[turns.length - 1]?.id;
+
           return (
             <button
               key={turn.id}
               type="button"
               aria-label={`跳转到：${turn.label}`}
+              aria-current={isActive ? 'step' : undefined}
               title={turn.label}
               onFocus={() => {
-                updateActiveTurn();
                 setOpen(true);
                 setHoveredId(turn.id);
               }}
-              onClick={() => {
-                setActiveId(turn.id);
-                onJump(turn.id, isLast);
-              }}
-              className="group flex h-2.5 w-6 items-center justify-end cursor-pointer"
+              onClick={() => onJump(turn)}
+              className="group flex shrink-0 whitespace-nowrap h-2.5 w-6 items-center justify-end cursor-pointer"
             >
               <span
                 className={`block rounded-full transition-all duration-150 ${

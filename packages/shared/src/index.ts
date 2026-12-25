@@ -116,6 +116,21 @@ export interface MessageUsage {
   estimated?: boolean;
 }
 
+/** One earlier message page, in the same order as the history cursor. */
+export interface ChatHistoryPage {
+  firstId: string;
+  before: string;
+  turns: { id: string; label: string }[];
+}
+
+export function chatTurnLabel(content: string, file?: ChatAttachment): string {
+  const text = content.slice(0, 256).replace(/\s+/g, ' ').trim();
+  const image = file?.kind === 'image' || (!file?.kind &&
+    (file?.mimeType?.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(file?.name || file?.url || '')));
+  const label = text || (image ? '[图片]' : file?.name ? `[附件] ${file.name}` : '未命名提问');
+  return Array.from(label).slice(0, 72).join('');
+}
+
 export interface ChatMessageRecord {
   id: string;
   conversationId: string;

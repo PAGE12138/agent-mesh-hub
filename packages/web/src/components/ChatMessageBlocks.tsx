@@ -376,6 +376,7 @@ export const UserMessageBlock = memo(function UserMessageBlock({
   msg,
   isStreaming,
   highlighted,
+  onEditingChange,
   onCopy,
   onEditRerun,
   onBranch,
@@ -385,13 +386,18 @@ export const UserMessageBlock = memo(function UserMessageBlock({
   msg: ChatMessageRecord;
   isStreaming: boolean;
   highlighted?: boolean;
+  onEditingChange: (id: string, editing: boolean) => void;
   onCopy: (content: string) => void;
   onEditRerun: (msgId: string, nextText: string) => Promise<void>;
   onBranch: (msgId: string) => void;
   onRollback: (msgId: string) => void;
   onPreviewImage?: (att: ChatAttachment) => void;
 }) {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditingState] = useState(false);
+  const setEditing = (value: boolean) => {
+    setEditingState(value);
+    onEditingChange(msg.id, value);
+  };
   const [draft, setDraft] = useState(msg.content);
   const [copied, setCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);

@@ -90,3 +90,71 @@ test('switching bounds idle history without evicting drafts or running state', a
   assert.equal(state().draftsByChat.a.text, 'draft');
   assert.equal(state().runningChatIds.a, true);
 });
+
+async function indexedChat() {
+  const earlierPages = ['a', 'b', 'c'].map((firstId, i) => ({
+    before: 'bcd'[i], firstId, turns: [{ id: firstId, label: firstId }],
+  }));
+  api.getChatMessages = async (_, opts) => {
+    assert.equal(opts.index, true);
+    return { ...snapshot(['d', 'e']), earlierPages };
+  };
+  await state().setActiveChatId(chat.id);
+}
+
+test('jump fetches one indexed page, then fills gaps without losing the live tail', async () => {
+  await indexedChat();
+  const requests = [];
+  api.getChatMessages = async (_, { before }) => {
+    requests.push(before);
+    return snapshot([{ b: 'a', c: 'b', d: 'c' }[before]], before !== 'b');
+  };
+  const loading = state().loadOlderMessages('a', 'b');
+  state().upsertMessageLocal({ ...message('live'), status: 'streaming' });
+  assert.equal(await loading, true);
+  assert.deepEqual(requests, ['b']);
+  assert.deepEqual(state().messagesByChat.a.map(m => m.id), ['a', 'd', 'e', 'live']);
+  assert.equal(state().messagePagesByChat.a.hasMore, true);
+  assert.equal(await state().loadOlderMessages('a', 'b'), false);
+  await state().loadOlderMessages('a');
+  await state().loadOlderMessages('a');
+  assert.deepEqual(requests, ['b', 'd', 'c']);
+  assert.deepEqual(state().messagesByChat.a.map(m => m.id), ['a', 'b', 'c', 'd', 'e', 'live']);
+  assert.equal(state().messagePagesByChat.a.hasMore, false);
+});
+
+test('only the latest indexed request commits, including after rollback or selection changes', async () => {
+  await indexedChat();
+  const pending = Promise.withResolvers();
+  api.getChatMessages = () => pending.promise;
+  const old = state().loadOlderMessages('a', 'b');
+  api.getChatMessages = async () => snapshot(['b']);
+  assert.equal(await state().loadOlderMessages('a', 'c'), true);
+  pending.resolve(snapshot(['a'], false));
+  assert.equal(await old, false);
+  assert.deepEqual(state().messagesByChat.a.map(m => m.id), ['b', 'd', 'e']);
+  const late = state().loadOlderMessages('a', 'd');
+  state().setMessagesLocal('a', [message('a')]);
+  assert.equal(await late, false);
+  assert.equal(state().messagePagesByChat.a.earlierPages, undefined);
+  await indexedChat();
+  api.getChatMessages = async () => snapshot(['a']);
+  const switched = state().loadOlderMessages('a', 'b');
+  await state().setActiveChatId('other');
+  assert.equal(await switched, false);
+  assert.equal(state().messagePagesByChat.a.earlierPages, undefined);
+});
+
+test('a stale indexed cursor leaves its gap available for retry', async () => {
+  await indexedChat();
+  const messages = state().messagesByChat.a;
+  const directory = state().messagePagesByChat.a.earlierPages;
+  api.getChatMessages = async () => snapshot(['wrong-page']);
+  assert.equal(await state().loadOlderMessages('a', 'b'), false);
+  assert.equal(state().messagesByChat.a, messages);
+  assert.equal(state().messagePagesByChat.a.earlierPages, directory);
+  assert.equal(state().messagePagesByChat.a.loading, false);
+  api.getChatMessages = async () => snapshot(['a'], false);
+  assert.equal(await state().loadOlderMessages('a', 'b'), true);
+  assert.deepEqual(state().messagesByChat.a.map(m => m.id), ['a', 'd', 'e']);
+});

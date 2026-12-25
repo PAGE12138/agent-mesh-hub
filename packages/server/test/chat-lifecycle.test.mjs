@@ -230,3 +230,30 @@ for (const stop of [true, false]) {
     assert.equal(runs, stop ? 1 : 2);
   });
 }
+
+test('opt-in navigation indexes only older turns and points directly to bounded pages', async t => {
+  const { db, chat, message, app } = fixture(t);
+  const all = Array.from({ length: 400 }, (_, i) =>
+    message(i % 2 ? 'assistant' : 'user', i === 2 ? '' : 'row\n   ' + i + ' ' + 'x'.repeat(1000), {
+      attachments: [{ kind: 'file', name: 'report.txt', url: 'excluded-url' }],
+      steps: [{ detail: 'excluded-step' }],
+    }));
+  db.db.prepare('UPDATE chat_messages SET created_at=1 WHERE conversation_id=?').run(chat.id);
+  const get = async query => (await app.inject('/api/chats/' + chat.id + '/messages?limit=120' + query)).json();
+  assert.equal((await get('')).earlierPages, undefined);
+  const { earlierPages, messages } = await get('&index=1');
+  assert.equal(messages.length, 120);
+  assert.deepEqual(earlierPages.map(p => p.before), [40, 160, 280].map(i => all[i].id));
+  assert.deepEqual(earlierPages.flatMap(p => p.turns.map(t => t.id)), all.slice(0, 280).filter(m => m.role === 'user').map(m => m.id));
+  assert.doesNotMatch(JSON.stringify(earlierPages), /excluded|row 1 /);
+  assert.equal(earlierPages[0].turns[1].label, '[附件] report.txt');
+  assert.equal(earlierPages[0].turns[0].label.length, 72);
+  assert.match(earlierPages[0].turns[0].label, /^row 0 x/);
+  for (const p of earlierPages) {
+    const result = await get('&index=1&before=' + p.before);
+    assert.equal(result.earlierPages, undefined);
+    assert.ok(result.messages.length <= 120);
+    assert.equal(result.messages[0].id, p.firstId);
+    assert.deepEqual(result.messages.map(m => m.id), all.slice(all.findIndex(m => m.id === p.firstId), all.findIndex(m => m.id === p.before)).map(m => m.id));
+  }
+});
