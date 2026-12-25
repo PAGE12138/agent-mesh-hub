@@ -106,38 +106,55 @@ function saveDrafts(map: Record<string, ChatDraft>) {
   } catch {}
 }
 
-function readInitialQueuedByChat(): Record<string, QueuedMessage[]> {
-  try {
-    const raw = localStorage.getItem(QUEUE_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Record<string, QueuedMessage[]>;
-      if (parsed && typeof parsed === 'object') return parsed;
-    }
-  } catch {}
-  return {};
+// Storage events can arrive after a click, a fetch response or the final SSE
+// frame. Read the latest snapshot before each edit and before dispatch.
+function queueStorage<T>(key: string) {
+  let current: Record<string, T> = {};
+  let previous: string | null = null;
+  return {
+    read() {
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw !== previous) {
+          const parsed = raw ? JSON.parse(raw) : {};
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) current = parsed;
+          previous = raw;
+        }
+      } catch {}
+      return current;
+    },
+    save(next: Record<string, T>) {
+      // Keep this tab's in-memory edits if storage is blocked or full.
+      current = next;
+      try {
+        const raw = JSON.stringify(next);
+        localStorage.setItem(key, raw);
+        previous = raw;
+      } catch {}
+    },
+  };
 }
 
-function saveQueuedByChat(map: Record<string, QueuedMessage[]>) {
-  try {
-    localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(map));
-  } catch {}
+const queues = queueStorage<QueuedMessage[]>(QUEUE_STORAGE_KEY);
+const pauses = queueStorage<boolean>(QUEUE_PAUSED_STORAGE_KEY);
+
+export function syncQueues() {
+  const queuedByChat = queues.read();
+  const queuePausedByChat = pauses.read();
+  const state = useAppStore.getState();
+  if (queuedByChat !== state.queuedByChat || queuePausedByChat !== state.queuePausedByChat) {
+    useAppStore.setState({ queuedByChat, queuePausedByChat });
+  }
+  return useAppStore.getState();
 }
 
-function readInitialQueuePaused(): Record<string, boolean> {
-  try {
-    const raw = localStorage.getItem(QUEUE_PAUSED_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Record<string, boolean>;
-      if (parsed && typeof parsed === 'object') return parsed;
-    }
-  } catch {}
-  return {};
-}
-
-function saveQueuePaused(map: Record<string, boolean>) {
-  try {
-    localStorage.setItem(QUEUE_PAUSED_STORAGE_KEY, JSON.stringify(map));
-  } catch {}
+export function watchQueues() {
+  const onStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === QUEUE_STORAGE_KEY || event.key === QUEUE_PAUSED_STORAGE_KEY) syncQueues();
+  };
+  window.addEventListener('storage', onStorage);
+  syncQueues();
+  return () => window.removeEventListener('storage', onStorage);
 }
 
 let activeChatReqSeq = 0;
@@ -340,8 +357,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeChatId: readInitialActiveChatId(),
   messagesByChat: {},
   messagePagesByChat: {},
-  queuedByChat: readInitialQueuedByChat(),
-  queuePausedByChat: readInitialQueuePaused(),
+  queuedByChat: queues.read(),
+  queuePausedByChat: pauses.read(),
   draftsByChat: readInitialDrafts(),
   runningChatIds: {},
   unreadChatIds: readInitialUnreadChats(),
@@ -756,11 +773,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       const next = s.conversations.filter((c) => c.id !== id);
       const { [id]: _m, ...restMsgs } = s.messagesByChat;
       const { [id]: _page, ...restPages } = s.messagePagesByChat;
-      const { [id]: _q, ...restQueued } = s.queuedByChat;
-      const { [id]: _p, ...restPaused } = s.queuePausedByChat;
+      const { [id]: _q, ...restQueued } = queues.read();
+      const { [id]: _p, ...restPaused } = pauses.read();
       const { [id]: _d, ...restDrafts } = s.draftsByChat;
-      saveQueuedByChat(restQueued);
-      saveQueuePaused(restPaused);
+      queues.save(restQueued);
+      pauses.save(restPaused);
       saveDrafts(restDrafts);
       const nextRunning = { ...s.runningChatIds };
       delete nextRunning[id];
@@ -888,44 +905,41 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   enqueueMessage: (chatId, item) =>
-    set((s) => {
+    set(() => {
+      const latest = queues.read();
       const next = {
-        ...s.queuedByChat,
-        [chatId]: [...(s.queuedByChat[chatId] || []), item],
+        ...latest,
+        [chatId]: [...(latest[chatId] || []), item],
       };
-      saveQueuedByChat(next);
+      queues.save(next);
       return { queuedByChat: next };
     }),
 
   shiftQueuedMessage: (chatId) => {
-    const cur = get().queuedByChat[chatId] || [];
-    if (cur.length === 0) return null;
-    const [head, ...rest] = cur;
-    set((s) => {
-      const next = { ...s.queuedByChat, [chatId]: rest };
-      if (rest.length === 0) delete next[chatId];
-      saveQueuedByChat(next);
-      return { queuedByChat: next };
-    });
-    return head;
+    const head = queues.read()[chatId]?.[0];
+    if (head) get().removeQueuedMessage(chatId, head.id);
+    return head ?? null;
   },
 
   removeQueuedMessage: (chatId, itemId) =>
-    set((s) => {
-      const rest = (s.queuedByChat[chatId] || []).filter((x) => x.id !== itemId);
-      const next = { ...s.queuedByChat };
+    set(() => {
+      const latest = queues.read();
+      const items = latest[chatId] || [];
+      const rest = items.filter((x) => x.id !== itemId);
+      if (rest.length === items.length) return { queuedByChat: latest };
+      const next = { ...latest };
       if (rest.length === 0) delete next[chatId];
       else next[chatId] = rest;
-      saveQueuedByChat(next);
+      queues.save(next);
       return { queuedByChat: next };
     }),
 
   setQueuePaused: (chatId, paused) =>
-    set((s) => {
-      const next = { ...s.queuePausedByChat };
+    set(() => {
+      const next = { ...pauses.read() };
       if (paused) next[chatId] = true;
       else delete next[chatId];
-      saveQueuePaused(next);
+      pauses.save(next);
       return { queuePausedByChat: next };
     }),
 

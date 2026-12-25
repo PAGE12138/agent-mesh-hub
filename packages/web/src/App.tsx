@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import type { AgentType, ApprovalRecord, ChatMessageRecord, ConversationRecord, DelegationRecord, NodeRecord } from '@agenthub/shared';
 import { api } from './api';
-import { useAppStore, type NavTab } from './store';
+import { useAppStore, watchQueues, type NavTab } from './store';
 import { AgentIcon } from './components/AgentIcon';
 import { SheepLogo } from './components/SheepLogo';
 import { Button, ToastBanner } from './components/ui/primitives';
@@ -83,6 +83,8 @@ export function App() {
     setSseConnected,
     showToast,
   } = useAppStore();
+
+  useEffect(watchQueues, []);
 
   useEffect(() => {
     let last = '';
@@ -237,7 +239,9 @@ export function App() {
         if (msg.type === 'message.updated') {
           const payload = decode(msg.payload as Parameters<typeof decode>[0]);
           if (!payload) return;
-          if (payload.status === 'streaming') {
+          // Mark a new run busy before another tab removes its queue head.
+          // Only subsequent chunks of the same run need batching.
+          if (payload.status === 'streaming' && useAppStore.getState().runningChatIds[payload.conversationId]) {
             pendingStreamingMsgs.set(payload.id, payload);
             if (flushTimer === null) {
               flushTimer = window.setTimeout(flushStreamingMsgs, 64);

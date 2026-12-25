@@ -41,7 +41,14 @@
 - `packages/server/src/ssh/node-pool.ts` 的 `connectNewClient`、`drainQueue`、`runExecOnClient`、`execStream`、`openSftp` 和 `releaseStreamSlot` 处理握手中断、迟到的通道、同步抛错及重试回收。旧连接的错误不会关闭新控制连接。`packages/server/src/terminal/terminal-manager.ts` 的 `attachRemoteShell` 和 `cd` 在退出时立即取消目录确认。
 - 补充 `packages/server/test/{ssh-pool,terminal-lifecycle,chat-lifecycle}.test.mjs`，覆盖冷启动、重连、退出、主对话与协同任务取消排队、跨设备隔离、模型缓存和探测。保留了交接后已有的聊天界面、终端测试及 `/goal` 提交。
 
+**第 2 项跨标签页队列补修**
+
+- 第 8–10 项修复已推送并核对到 `024fabe`。本批修改 `packages/web/src/store.ts` 的 queueStorage、syncQueues、watchQueues，`packages/web/src/App.tsx` 的队列监听及 SSE 首帧处理，`packages/web/src/pages/ChatPage.tsx` 的队首复核、Web Locks、停止和目标格式，并新增 `packages/web/test/chat-queues.test.mjs`。
+
 ## 3. 已运行验证与真实结果
+
+- Hub 隔离构建产物通过 `node --test packages/{server,web}/test/*.test.mjs` 41/41。Chromium 双标签页复现撤回后仍发送、停止后重启、追加丢失，修复后有无 Web Locks 各 6/6。无锁时可有两个同编号请求，服务端只创建一条用户消息、执行一次。localStorage 完全同时写入仍无事务保证。
+- 双主题 400 条同时间戳消息切换 0px、翻页偏差 0.25px，最长任务 259–293ms。加载 120、240、360、400 条时主区 DOM 为 4980、9783、14583、16181。已加载导航、分支、回滚通过。Git HTTPS 曾超时退出 124，改用官方 GitHub Git Data API 比对树和提交 SHA，再非强制更新分支成功。
 
 - 第 8–10 项在 Hub 的开发工作区通过全量构建与前后端回归 38/38。模拟 10 个并发冷启动 SFTP 通道只建 2 条连接，每条 5 个通道。已复现并修复握手中断悬挂、迟到回调、同步异常回收及终端退出后目录误确认。未在真实设备上启动终端或 Agent。以下为历史记录。
 
@@ -56,9 +63,9 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
-1. **用 Chromium 双标签页补测队列。** 复测两个页面共享队列、撤回、停止和重连时是否重复发送或丢失其他消息。
-2. 第 11 项完整虚拟滚动和未加载消息导航仍待评估。第 12 项已完成本轮优化。
-3. 逐项记录实测与剩余风险。后续改动在 Hub 构建并跑回归，更新工作日志后按批提交、推送并核对远端。
+1. **继续第 11 项。** 先检查 git status 和最新提交。工作区有另一路设备配置、终端和运行器修改，应保留并独立验证。阅读 packages/web/src/pages/ChatPage.tsx 的 turnItems、handleJumpToTurn、handleLoadOlderMessages 和 packages/web/src/components/ChatTurnNavigator.tsx。
+2. 先设计未加载轮次的轻量索引及按目标加载，减少对已挂载 messageRefs 的依赖，再按动态高度虚拟化列表。用相同 400 条样本复测双主题、流式追加、导航、分支、回滚与滚动锚点。
+3. 在 Hub 隔离构建并跑回归，更新日志后按批提交、推送并核对远端。未部署或重启。
 
 ## 5. 关键约束与已排雷结论
 

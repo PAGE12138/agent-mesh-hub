@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, PastedTextBlock, PermissionMode, SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
-import { EMPTY_DRAFT, useAppStore } from '../store';
+import { EMPTY_DRAFT, syncQueues, useAppStore } from '../store';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
 import { ModelPickerPopover } from '../components/ModelPickerPopover';
 import { ReasoningEffortPopover } from '../components/ReasoningEffortPopover';
@@ -73,7 +73,7 @@ function composeOutgoingContent(typedText: string, blocks?: PastedTextBlock[]): 
       if (b.text) parts.push(b.text);
     }
   }
-  const cleanTyped = typedText.trim();
+  const cleanTyped = typedText.trim().replace(/^\/goal\s+/i, 'Goal: ');
   if (cleanTyped) parts.push(cleanTyped);
   return parts.join('\n\n');
 }
@@ -305,7 +305,7 @@ export function ChatPage({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
   const lastSnappedChatRef = useRef<string | null>(null);
-  const dispatchingQueueRef = useRef(new Set<string>());
+  const [dispatchingQueues, setDispatchingQueues] = useState(() => new Set<string>());
 
   useEscapeKey(Boolean(lightboxImage), () => setLightboxImage(null));
 
@@ -922,17 +922,19 @@ export function ChatPage({
   };
 
   // Auto-dispatch next queued follow-up message as soon as the active turn finishes
+  const queueHeadId = chatQueue[0]?.id;
   useEffect(() => {
-    if (!activeChatId || !canDispatch || isStreaming || queuePaused || chatQueue.length === 0 || dispatchingQueueRef.current.has(activeChatId)) {
+    if (!activeChatId || !canDispatch || isStreaming || queuePaused || !queueHeadId || dispatchingQueues.has(activeChatId)) {
       return;
     }
-    const head = chatQueue[0];
-    if (!head) return;
-    dispatchingQueueRef.current.add(activeChatId);
-    const composed = composeOutgoingContent(head.content, head.pastedBlocks);
-    void api
-      .sendMessage(activeChatId, {
-        content: composed,
+    setDispatchingQueues(prev => new Set(prev).add(activeChatId));
+    const dispatch = async () => {
+      const state = syncQueues();
+      const head = state.queuedByChat[activeChatId]?.[0];
+      if (head?.id !== queueHeadId || state.queuePausedByChat[activeChatId] || state.activeChatId !== activeChatId ||
+          state.runningChatIds[activeChatId] || !state.sseConnected || state.loadingChat || state.loadFailed) return;
+      const res = await api.sendMessage(activeChatId, {
+        content: composeOutgoingContent(head.content, head.pastedBlocks),
         requestId: head.id,
         reasoningEffort: head.reasoningEffort,
         attachments: head.attachments,
@@ -941,25 +943,40 @@ export function ChatPage({
         agent: head.agent,
         model: head.model,
         cwd: head.cwd,
-      })
-      .then((res) => {
-        removeQueuedMessage(activeChatId, head.id);
-        upsertMessageLocal(res.userMessage);
-        upsertMessageLocal(res.assistantMessage);
-        stickToBottomRef.current = true;
-      })
-      .catch((err) => {
-        setQueuePaused(activeChatId, true);
-        showToast(`排队消息发送失败，已暂停队列: ${(err as Error).message}`);
-      })
-      .finally(() => {
-        dispatchingQueueRef.current.delete(activeChatId);
       });
+      upsertMessageLocal(res.userMessage);
+      upsertMessageLocal(res.assistantMessage);
+      removeQueuedMessage(activeChatId, head.id);
+      if (useAppStore.getState().activeChatId === activeChatId) stickToBottomRef.current = true;
+    };
+    // Web Locks are optional on LAN HTTP. The server deduplicates by requestId
+    // even if multiple clients race before seeing the same storage event.
+    const send = navigator.locks
+      ? navigator.locks.request('ovis:queue:' + activeChatId, dispatch)
+      : dispatch();
+    void send.catch(async err => {
+      const state = syncQueues();
+      if (state.queuedByChat[activeChatId]?.[0]?.id !== queueHeadId) return;
+      if (err.status === 409) {
+        if (state.activeChatId === activeChatId && !state.runningChatIds[activeChatId]) await refreshAll();
+        return;
+      }
+      setQueuePaused(activeChatId, true);
+      showToast(`排队消息发送失败，已暂停队列: ${(err as Error).message}`);
+    }).finally(() => {
+      setDispatchingQueues(prev => {
+        const next = new Set(prev);
+        next.delete(activeChatId);
+        return next;
+      });
+    });
   }, [
     activeChatId,
     isStreaming,
     queuePaused,
-    chatQueue,
+    queueHeadId,
+    dispatchingQueues,
+    refreshAll,
     canDispatch,
     removeQueuedMessage,
     upsertMessageLocal,
@@ -976,10 +993,7 @@ export function ChatPage({
       showToast('请在 /goal 后填写本次任务目标');
       return;
     }
-    const composedText = composeOutgoingContent(
-      goalText ? `Goal: ${goalText}` : typedText,
-      pastedBlocks,
-    );
+    const composedText = composeOutgoingContent(typedText, pastedBlocks);
     if ((!composedText && pendingAttachments.length === 0) || uploadingFiles) return;
     setSlashQuery(null);
     if (typedText.startsWith('/') && !goalText && pendingAttachments.length === 0 && pastedBlocks.length === 0) {
@@ -1082,7 +1096,7 @@ export function ChatPage({
 
   const handleAbort = async () => {
     if (!activeConv) return;
-    if (chatQueue.length > 0) setQueuePaused(activeConv.id, true);
+    if (syncQueues().queuedByChat[activeConv.id]?.length) setQueuePaused(activeConv.id, true);
     const prevMsgs = messagesByChat[activeConv.id] || [];
     // Optimistically stop spinner immediately before server roundtrip returns
     setMessagesLocal(
