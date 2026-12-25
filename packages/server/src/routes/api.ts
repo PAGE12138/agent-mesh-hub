@@ -78,8 +78,19 @@ export function registerApiRoutes(
   sseResponses?: Set<ServerResponse>,
   terminals?: TerminalManager,
 ) {
+  const MAX_SLASH_CACHE_ENTRIES = 200;
+  const MAX_QUOTA_CACHE_ENTRIES = 100;
   const slashCommandsCache = new Map<string, { commands: SlashCommandOption[]; updatedAt: number }>();
   const agyQuotaCache = new Map<string, AgyQuotaReport>();
+  const setBoundedCache = <V>(map: Map<string, V>, key: string, value: V, maxEntries: number) => {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > maxEntries) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  };
 
   app.addContentTypeParser(
     'application/octet-stream',
@@ -451,10 +462,8 @@ export function registerApiRoutes(
   app.delete('/api/nodes/:id', async (request) => {
     const { id } = request.params as { id: string };
     approvalRegistry.denyAllForNode(id, '节点已删除');
-    for (const conv of store.listConversations()) {
-      if (conv.nodeId === id) {
-        stopConversationRuns(conv.id, '节点已删除');
-      }
+    for (const convId of store.listConversationIdsByNode(id)) {
+      stopConversationRuns(convId, '节点已删除');
     }
     for (const peerId of store.runningDelegationsOnNode(id)) runRegistry.abortDelegation(peerId);
     for (const k of slashCommandsCache.keys()) {
@@ -744,17 +753,6 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     return { renewed: existing.length };
   });
 
-  const collectUploadUrls = (msgs: Array<{ attachments?: ChatAttachment[] }>) => {
-    const urls = new Set<string>();
-    for (const m of msgs) {
-      for (const att of m.attachments || []) {
-        if (att && typeof att.url === 'string' && att.url.startsWith('/api/uploads/')) {
-          urls.add(att.url);
-        }
-      }
-    }
-    return urls;
-  };
   const cleanupDetachedUploadUrls = (candidateUrls: Iterable<string>) => {
     const candidates = Array.from(candidateUrls);
     const referenced = store.referencedAttachmentUrls(candidates);
@@ -983,7 +981,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       }));
 
       const report: AgyQuotaReport = { nodeId: node.id, groups, updatedAt: Date.now() };
-      agyQuotaCache.set(id, report);
+      setBoundedCache(agyQuotaCache, id, report, MAX_QUOTA_CACHE_ENTRIES);
       return { quota: report, cached: false };
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
@@ -1033,7 +1031,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     }
     const commands = await discoverRemoteSlashCommands(node, agent, pools.get(node), cwd);
     const updatedAt = Date.now();
-    slashCommandsCache.set(cacheKey, { commands, updatedAt });
+    setBoundedCache(slashCommandsCache, cacheKey, { commands, updatedAt }, MAX_SLASH_CACHE_ENTRIES);
     return { commands: mergeCentralSkills(commands), cached: false, updatedAt };
   });
 
@@ -1210,7 +1208,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
   app.delete('/api/chats/:id', async (request) => {
     const { id } = request.params as { id: string };
-    const candidateUrls = collectUploadUrls(store.listMessages(id));
+    const candidateUrls = store.listConversationUploadUrls(id);
     stopConversationRuns(id, '对话已删除');
     store.deleteConversation(id);
     cleanupDetachedUploadUrls(candidateUrls);
@@ -1285,9 +1283,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const expandedPrompt = expandSlashCommandPrompt(activeConv.agent, promptText, cachedCmds);
 
     const buildReplayedPrompt = (): string => {
-      const prior = store
-        .listMessages(activeConv.id)
-        .filter((m) => m.id !== userMessageId && m.status !== 'streaming' && m.content.trim());
+      const prior = store.listRecentMessagesForReplay(activeConv.id, userMessageId, 60);
       if (prior.length === 0) return expandedPrompt;
 
       // After a SUCCEEDED /compact, seed the fresh remote session strictly from the compaction summary onward
@@ -1362,6 +1358,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     void (async () => {
       try {
         let compactHandled = false;
+        let liveMsg = assistantMsg;
+        let lastUsageJson = '';
         const invokeRun = (promptToUse: string, remoteSid: string | null) =>
           runHeadlessAgent({
             store,
@@ -1393,16 +1391,27 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
                 const compactedConv = store.updateConversation(activeConv.id, { remoteSessionId: null });
                 if (compactedConv) hubEvents.broadcast('conversation.updated', compactedConv);
               },
-              onUpdate: ({ content, steps, usage, done, durationMs }) => {
+              onUpdate: ({ content, steps, stepsChanged, usage, done, durationMs }) => {
                 if (abortCtrl.signal.aborted) return;
-                const updated = store.updateMessage(assistantMsg.id, {
-                  content,
-                  steps,
-                  ...(usage !== undefined ? { usage } : {}),
-                  status: done ? 'done' : 'streaming',
-                  ...(durationMs !== undefined ? { durationMs } : {}),
-                });
-                if (updated) hubEvents.broadcast('message.updated', updated);
+                const nextStatus = done ? 'done' : 'streaming';
+                const patch: Parameters<HubStore['updateMessage']>[1] = {};
+                if (content !== liveMsg.content) patch.content = content;
+                if (stepsChanged !== false) patch.steps = steps;
+                if (usage !== undefined) {
+                  const uJson = usage ? JSON.stringify(usage) : '';
+                  if (uJson !== lastUsageJson) {
+                    lastUsageJson = uJson;
+                    patch.usage = usage;
+                  }
+                }
+                if (nextStatus !== liveMsg.status) patch.status = nextStatus;
+                if (durationMs !== undefined && durationMs !== liveMsg.durationMs) patch.durationMs = durationMs;
+                if (Object.keys(patch).length === 0) return;
+                const updated = store.updateMessageLive(liveMsg, patch, { persistThrottleMs: 1500 });
+                if (updated) {
+                  liveMsg = updated;
+                  hubEvents.broadcast('message.updated', updated);
+                }
               },
             },
           });
@@ -1526,7 +1535,7 @@ Start-Sleep -Milliseconds 600
       return reply.code(404).send({ error: '回滚目标已失效' });
     }
     stopConversationRuns(id, '已回滚对话');
-    const priorUrls = collectUploadUrls(store.listMessages(id));
+    const priorUrls = store.listConversationUploadUrls(id);
     const messages = store.rollbackToMessage(id, b.messageId, b.keepTarget !== false);
     cleanupDetachedUploadUrls(priorUrls);
     const updatedConv = store.getConversation(id)!;
@@ -1563,7 +1572,7 @@ Start-Sleep -Milliseconds 600
     }
 
     stopConversationRuns(id, '已编辑并重新运行');
-    const priorUrls = collectUploadUrls(store.listMessages(id));
+    const priorUrls = store.listConversationUploadUrls(id);
     const preservedAttachments = target.attachments || [];
     store.rollbackToMessage(id, msgId, false);
     const mentions = parseMentions(promptText);
@@ -1593,18 +1602,15 @@ Start-Sleep -Milliseconds 600
     if (!store.getNode(conv.nodeId)) {
       return reply.code(404).send({ error: `目标设备 ${conv.nodeId} 不存在` });
     }
-    const all = store.listMessages(id);
-    const idx = all.findIndex((m) => m.id === msgId);
-    if (idx === -1) return reply.code(404).send({ error: 'Message not found' });
-
-    // Find the nearest preceding user message
-    let userIdx = idx;
-    while (userIdx >= 0 && all[userIdx].role !== 'user') userIdx--;
-    if (userIdx < 0) return reply.code(400).send({ error: '未找到对应的用户提问' });
-    const userMsg = all[userIdx];
+    const targetMsg = store.getMessage(msgId);
+    if (!targetMsg || targetMsg.conversationId !== id) {
+      return reply.code(404).send({ error: 'Message not found' });
+    }
+    const userMsg = store.findPrecedingUserMessage(id, msgId);
+    if (!userMsg) return reply.code(400).send({ error: '未找到对应的用户提问' });
 
     stopConversationRuns(id, '已重新生成');
-    const priorUrls = collectUploadUrls(all);
+    const priorUrls = store.listConversationUploadUrls(id);
     store.rollbackToMessage(id, userMsg.id, true);
     cleanupDetachedUploadUrls(priorUrls);
     const freshConv = store.getConversation(id)!;
@@ -1854,23 +1860,12 @@ Start-Sleep -Milliseconds 600
     const notifyPrimary = b.notifyPrimary !== false;
 
     // Anchor to the latest assistant message (or latest message) in this conversation so main chat card stays synced
-    const msgs = store.listMessages(id);
-    let parentMsgId = '';
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      if (msgs[i].role === 'assistant') {
-        parentMsgId = msgs[i].id;
-        break;
-      }
-    }
-    if (!parentMsgId && msgs.length > 0) parentMsgId = msgs[msgs.length - 1].id;
+    const parentMsgId = store.getLatestMessageId(id, 'assistant') || '';
 
     // Inherit last known cwd for this peer in the same conversation if not explicitly specified
     let inheritedCwd = (b.cwd || '').trim();
     if (!inheritedCwd) {
-      const prior = store
-        .listDelegationsByConversation(id)
-        .filter((d) => d.toNodeId === targetNode.id && d.toAgent === targetAgent && !d.prompt.startsWith('[SSH] '));
-      inheritedCwd = prior[prior.length - 1]?.cwd || '~';
+      inheritedCwd = store.getLastPeerCwd(id, targetNode.id, targetAgent) || '~';
     }
 
     const { delegation, completion } = startPeerDelegation({

@@ -28,6 +28,7 @@ export async function probeNode(
   node: NodeRecord,
   pools: SshPoolManager,
   store: HubStore,
+  opts?: { persistThrottleMs?: number },
 ): Promise<NodeRecord | null> {
   const conn = pools.get(node);
   try {
@@ -51,22 +52,30 @@ export async function probeNode(
 
     if (!parsed) throw new Error('Probe output did not contain valid JSON');
 
-    const updated = store.updateNodeProbe(node.id, {
-      status: 'online',
-      memTotalMb: Number(parsed.memTotalMb || 0),
-      memAvailMb: Number(parsed.memAvailMb || 0),
-      loadAvg: parsed.load || '0 0 0',
-      hasTmux: Boolean(parsed.hasTmux),
-      lastError: null,
-    });
+    const updated = store.updateNodeProbe(
+      node.id,
+      {
+        status: 'online',
+        memTotalMb: Number(parsed.memTotalMb || 0),
+        memAvailMb: Number(parsed.memAvailMb || 0),
+        loadAvg: parsed.load || '0 0 0',
+        hasTmux: Boolean(parsed.hasTmux),
+        lastError: null,
+      },
+      opts,
+    );
     if (updated) hubEvents.broadcast('node.updated', updated);
     return updated;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    const updated = store.updateNodeProbe(node.id, {
-      status: 'offline',
-      lastError: message,
-    });
+    const updated = store.updateNodeProbe(
+      node.id,
+      {
+        status: 'offline',
+        lastError: message,
+      },
+      opts,
+    );
     if (updated) hubEvents.broadcast('node.updated', updated);
     return updated;
   }
@@ -79,7 +88,7 @@ export function startHealthProbeLoop(pools: SshPoolManager, store: HubStore, int
     running = true;
     try {
       const nodes = store.listNodes();
-      await Promise.allSettled(nodes.map((n) => probeNode(n, pools, store)));
+      await Promise.allSettled(nodes.map((n) => probeNode(n, pools, store, { persistThrottleMs: 120_000 })));
     } finally {
       running = false;
     }

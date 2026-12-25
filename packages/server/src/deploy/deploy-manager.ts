@@ -280,9 +280,7 @@ export class DeployManager {
 
   private getActiveRunsCount(): { streamingMessages: number; runningDelegations: number } {
     const streamingMessages = this.store.listRunningConversationIds().length;
-    const runningDelegations = this.store
-      .listDelegations(100)
-      .filter((d) => d.status === 'running').length;
+    const runningDelegations = this.store.countRunningDelegations();
     return { streamingMessages, runningDelegations };
   }
 

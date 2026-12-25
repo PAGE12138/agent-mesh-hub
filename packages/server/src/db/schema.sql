@@ -1,6 +1,11 @@
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -8000;
+PRAGMA journal_size_limit = 8388608;
+PRAGMA wal_autocheckpoint = 1000;
 
 CREATE TABLE IF NOT EXISTS nodes (
   id TEXT PRIMARY KEY,
@@ -75,6 +80,7 @@ CREATE TABLE IF NOT EXISTS message_requests (
   request_id TEXT NOT NULL,
   user_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
   assistant_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (conversation_id, request_id)
 );
 
@@ -132,14 +138,6 @@ CREATE TABLE IF NOT EXISTS model_cache (
   updated_at INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_messages_conv_time ON chat_messages(conversation_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_messages_status ON chat_messages(status);
-CREATE INDEX IF NOT EXISTS idx_delegations_conv_status ON delegations(conversation_id, status);
-CREATE INDEX IF NOT EXISTS idx_delegations_started ON delegations(started_at DESC);
-CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_conversations_remote_sid ON conversations(node_id, agent, remote_session_id);
-CREATE INDEX IF NOT EXISTS idx_workspaces_node ON workspaces(node_id);
-
 CREATE TABLE IF NOT EXISTS agent_profiles (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -165,3 +163,16 @@ CREATE TABLE IF NOT EXISTS upload_leases (
   url TEXT PRIMARY KEY,
   expires_at INTEGER NOT NULL
 );
+
+-- Core indexes (migrated-column indexes are ensured after ALTER TABLE in HubStore)
+CREATE INDEX IF NOT EXISTS idx_messages_conv_time ON chat_messages(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_streaming_conv ON chat_messages(conversation_id) WHERE status = 'streaming';
+CREATE INDEX IF NOT EXISTS idx_delegations_conv_started ON delegations(conversation_id, started_at ASC);
+CREATE INDEX IF NOT EXISTS idx_delegations_running_conv ON delegations(conversation_id, to_node_id, from_node_id) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS idx_delegations_started ON delegations(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_delegations_parent_msg ON delegations(parent_message_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_node ON conversations(node_id);
+CREATE INDEX IF NOT EXISTS idx_message_requests_user ON message_requests(user_id);
+CREATE INDEX IF NOT EXISTS idx_message_requests_assistant ON message_requests(assistant_id);
+CREATE INDEX IF NOT EXISTS idx_upload_leases_expires ON upload_leases(expires_at);
+CREATE INDEX IF NOT EXISTS idx_workspaces_node ON workspaces(node_id);

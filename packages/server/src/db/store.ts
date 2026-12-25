@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,8 @@ import type {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+type PreparedStmt = ReturnType<DatabaseSync['prepare']>;
+
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
   try {
@@ -35,7 +37,44 @@ function parseJson<T>(raw: unknown, fallback: T): T {
   }
 }
 
-function rowToNode(row: Record<string, unknown>): NodeRecord {
+interface LiveNodeTelemetry {
+  status: NodeStatus;
+  memTotalMb: number | null;
+  memAvailMb: number | null;
+  loadAvg: string | null;
+  hasTmux: boolean;
+  lastError: string | null;
+  lastSeenAt: number | null;
+  persistedAt: number;
+  persistedMemAvailMb: number | null;
+  dirty: boolean;
+}
+
+export interface DbStats {
+  pageSize: number;
+  pageCount: number;
+  freelistCount: number;
+  dbBytes: number;
+  walBytes: number;
+}
+
+export interface DbMaintenanceReport extends DbStats {
+  idle: boolean;
+  expiredLeases: number;
+  prunedRequests: number;
+  walCheckpointed: boolean;
+  vacuumed: boolean;
+}
+
+export interface ReplayMessageLite {
+  id: string;
+  role: 'user' | 'assistant';
+  agent: AgentType;
+  status: 'streaming' | 'done' | 'error';
+  content: string;
+}
+
+function rowToNode(row: Record<string, unknown>, live?: LiveNodeTelemetry): NodeRecord {
   return {
     id: String(row.id),
     name: String(row.name),
@@ -50,13 +89,13 @@ function rowToNode(row: Record<string, unknown>): NodeRecord {
     lowMemoryMode: Boolean(row.low_memory_mode),
     isolated: Boolean(row.isolated),
     worktreeRoot: String(row.worktree_root || '~/agenthub'),
-    status: String(row.status) as NodeStatus,
-    memTotalMb: row.mem_total_mb == null ? null : Number(row.mem_total_mb),
-    memAvailMb: row.mem_avail_mb == null ? null : Number(row.mem_avail_mb),
-    loadAvg: row.load_avg == null ? null : String(row.load_avg),
-    hasTmux: Boolean(row.has_tmux),
-    lastError: row.last_error == null ? null : String(row.last_error),
-    lastSeenAt: row.last_seen_at == null ? null : Number(row.last_seen_at),
+    status: live ? live.status : (String(row.status) as NodeStatus),
+    memTotalMb: live ? live.memTotalMb : row.mem_total_mb == null ? null : Number(row.mem_total_mb),
+    memAvailMb: live ? live.memAvailMb : row.mem_avail_mb == null ? null : Number(row.mem_avail_mb),
+    loadAvg: live ? live.loadAvg : row.load_avg == null ? null : String(row.load_avg),
+    hasTmux: live ? live.hasTmux : Boolean(row.has_tmux),
+    lastError: live ? live.lastError : row.last_error == null ? null : String(row.last_error),
+    lastSeenAt: live ? live.lastSeenAt : row.last_seen_at == null ? null : Number(row.last_seen_at),
     createdAt: Number(row.created_at),
   };
 }
@@ -148,9 +187,23 @@ export interface RunTokenContext {
 
 export class HubStore {
   private readonly db: DatabaseSync;
+  private readonly dbPath: string;
+  private readonly isMemoryDb: boolean;
+  private readonly stmts = new Map<string, PreparedStmt>();
   private readonly runTokens = new Map<string, RunTokenContext>();
+  private readonly liveNodeTelemetry = new Map<string, LiveNodeTelemetry>();
+  private readonly liveStreamingMessages = new Map<
+    string,
+    { record: ChatMessageRecord; persistedAt: number; dirty: boolean }
+  >();
+  private readonly liveRunningDelegations = new Map<
+    string,
+    { record: DelegationRecord; persistedAt: number; dirty: boolean }
+  >();
 
   constructor(dbPath: string) {
+    this.dbPath = dbPath;
+    this.isMemoryDb = !dbPath || dbPath === ':memory:' || dbPath.startsWith('file::memory:');
     this.db = new DatabaseSync(dbPath);
     const schema = readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
     this.db.exec(schema);
@@ -165,6 +218,7 @@ export class HubStore {
       'ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0',
       "ALTER TABLE conversations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''",
       'ALTER TABLE nodes ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE message_requests ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0',
     ]) {
       try {
         this.db.exec(ddl);
@@ -173,15 +227,27 @@ export class HubStore {
         if (!/duplicate column/i.test(msg)) throw err;
       }
     }
-    // Drop obsolete v0.1 tables strictly when completely empty (never touch user data)
-    for (const legacyTable of ['projects', 'tickets', 'channels', 'memories']) {
+    // Backfill legacy message_requests rows so maintenance can prune them after the retention window
+    this.db.prepare('UPDATE message_requests SET created_at = ? WHERE created_at = 0').run(Date.now());
+    this.ensureIndexes();
+
+    // Drop obsolete v0.1 tables strictly when completely empty (child tables before parent FK targets)
+    for (const legacyTable of [
+      'merge_queue',
+      'channel_messages',
+      'agent_directives',
+      'tickets',
+      'projects',
+      'channels',
+      'memories',
+    ]) {
       try {
         const row = this.db.prepare(`SELECT COUNT(*) AS cnt FROM ${legacyTable}`).get() as { cnt?: number } | undefined;
         if (row && Number(row.cnt) === 0) {
           this.db.exec(`DROP TABLE IF EXISTS ${legacyTable}`);
         }
       } catch {
-        // Table already absent
+        // Table already absent or blocked by non-empty FK child
       }
     }
     // Recover any orphaned streaming/running rows left over from a server restart
@@ -191,14 +257,238 @@ export class HubStore {
     this.db.exec(
       "UPDATE delegations SET status = 'error', error = COALESCE(error, '服务已重启，任务已中断'), finished_at = COALESCE(finished_at, started_at) WHERE status = 'running'",
     );
+    this.optimizePlanner(true);
+  }
+
+  private ensureIndexes() {
+    // Create indexes that depend on migrated columns, then drop superseded legacy indexes
+    for (const ddl of [
+      'CREATE INDEX IF NOT EXISTS idx_conversations_pinned_updated ON conversations(pinned DESC, updated_at DESC)',
+      'CREATE INDEX IF NOT EXISTS idx_conversations_remote_sid_updated ON conversations(node_id, agent, remote_session_id, updated_at DESC) WHERE remote_session_id IS NOT NULL',
+      'CREATE INDEX IF NOT EXISTS idx_conversations_workspace ON conversations(workspace_id) WHERE workspace_id IS NOT NULL',
+      "CREATE INDEX IF NOT EXISTS idx_messages_has_attachments ON chat_messages(conversation_id) WHERE attachments_json <> '[]' AND attachments_json <> ''",
+      'CREATE INDEX IF NOT EXISTS idx_message_requests_created ON message_requests(created_at)',
+      'DROP INDEX IF EXISTS idx_messages_status',
+      'DROP INDEX IF EXISTS idx_delegations_conv_status',
+      'DROP INDEX IF EXISTS idx_conversations_updated',
+      'DROP INDEX IF EXISTS idx_conversations_remote_sid',
+    ]) {
+      this.db.exec(ddl);
+    }
+  }
+
+  private stmt(sql: string): PreparedStmt {
+    let cached = this.stmts.get(sql);
+    if (!cached) {
+      cached = this.db.prepare(sql);
+      if (this.stmts.size > 256) this.stmts.clear();
+      this.stmts.set(sql, cached);
+    }
+    return cached;
+  }
+
+  private optimizePlanner(initial = false) {
+    try {
+      this.db.exec(initial ? 'PRAGMA optimize(0x10002)' : 'PRAGMA optimize');
+    } catch {
+      try {
+        this.db.exec('PRAGMA optimize');
+      } catch {}
+    }
+  }
+
+  private flushLiveNodeTelemetry() {
+    const dirtyEntries: Array<[string, LiveNodeTelemetry]> = [];
+    for (const [id, entry] of this.liveNodeTelemetry) {
+      if (entry.dirty) dirtyEntries.push([id, entry]);
+    }
+    if (dirtyEntries.length === 0) return;
+    const upd = this.stmt(
+      `UPDATE nodes SET
+        status = ?,
+        mem_total_mb = COALESCE(?, mem_total_mb),
+        mem_avail_mb = COALESCE(?, mem_avail_mb),
+        load_avg = COALESCE(?, load_avg),
+        has_tmux = ?,
+        last_error = ?,
+        last_seen_at = COALESCE(?, last_seen_at)
+       WHERE id = ?`,
+    );
+    const now = Date.now();
+    this.runInTx(() => {
+      for (const [id, entry] of dirtyEntries) {
+        upd.run(
+          entry.status,
+          entry.memTotalMb,
+          entry.memAvailMb,
+          entry.loadAvg,
+          entry.hasTmux ? 1 : 0,
+          entry.lastError,
+          entry.lastSeenAt,
+          id,
+        );
+        entry.dirty = false;
+        entry.persistedAt = now;
+        entry.persistedMemAvailMb = entry.memAvailMb;
+      }
+    });
+  }
+
+  private flushLiveStreamingState(conversationId?: string) {
+    for (const [id, entry] of this.liveStreamingMessages) {
+      if (conversationId && entry.record.conversationId !== conversationId) continue;
+      if (!entry.dirty) continue;
+      this.execMessagePatch(id, {
+        content: entry.record.content,
+        steps: entry.record.steps,
+        usage: entry.record.usage,
+        status: entry.record.status,
+        error: entry.record.error,
+        durationMs: entry.record.durationMs,
+      });
+      entry.dirty = false;
+      entry.persistedAt = Date.now();
+    }
+    for (const [id, entry] of this.liveRunningDelegations) {
+      if (conversationId && entry.record.conversationId !== conversationId) continue;
+      if (!entry.dirty) continue;
+      this.execDelegationPatch(id, {
+        status: entry.record.status,
+        steps: entry.record.steps,
+        resultText: entry.record.resultText,
+        error: entry.record.error,
+        finishedAt: entry.record.finishedAt,
+        durationMs: entry.record.durationMs,
+      });
+      entry.dirty = false;
+      entry.persistedAt = Date.now();
+    }
+  }
+
+  private clearLiveStreamingForConversation(conversationId: string) {
+    for (const [id, entry] of this.liveStreamingMessages) {
+      if (entry.record.conversationId === conversationId) this.liveStreamingMessages.delete(id);
+    }
+    for (const [id, entry] of this.liveRunningDelegations) {
+      if (entry.record.conversationId === conversationId) this.liveRunningDelegations.delete(id);
+    }
+  }
+
+  private hydrateMsgRow(row: Record<string, unknown>): ChatMessageRecord {
+    const live = this.liveStreamingMessages.get(String(row.id));
+    return live ? live.record : rowToMsg(row);
+  }
+
+  private hydrateDelegationRow(row: Record<string, unknown>): DelegationRecord {
+    const live = this.liveRunningDelegations.get(String(row.id));
+    return live ? live.record : rowToDelegation(row);
   }
 
   exportSnapshotTo(destPath: string) {
+    this.flushLiveNodeTelemetry();
+    this.flushLiveStreamingState();
     const escaped = destPath.replace(/'/g, "''");
     this.db.exec(`VACUUM INTO '${escaped}'`);
   }
 
+  getDbStats(): DbStats {
+    const pageSize = Number(
+      (this.db.prepare('PRAGMA page_size').get() as { page_size?: number } | undefined)?.page_size || 4096,
+    );
+    const pageCount = Number(
+      (this.db.prepare('PRAGMA page_count').get() as { page_count?: number } | undefined)?.page_count || 0,
+    );
+    const freelistCount = Number(
+      (this.db.prepare('PRAGMA freelist_count').get() as { freelist_count?: number } | undefined)?.freelist_count || 0,
+    );
+    let dbBytes = pageSize * pageCount;
+    let walBytes = 0;
+    if (!this.isMemoryDb) {
+      try {
+        dbBytes = statSync(this.dbPath).size;
+      } catch {}
+      try {
+        walBytes = statSync(`${this.dbPath}-wal`).size;
+      } catch {
+        walBytes = 0;
+      }
+    }
+    return { pageSize, pageCount, freelistCount, dbBytes, walBytes };
+  }
+
+  hasAnyActiveRuns(): boolean {
+    const streaming = this.stmt("SELECT 1 FROM chat_messages WHERE status = 'streaming' LIMIT 1").get();
+    if (streaming) return true;
+    const running = this.stmt("SELECT 1 FROM delegations WHERE status = 'running' LIMIT 1").get();
+    return Boolean(running);
+  }
+
+  pruneMessageRequests(cutoffMs: number): number {
+    const res = this.stmt('DELETE FROM message_requests WHERE created_at > 0 AND created_at <= ?').run(cutoffMs);
+    return Number(res.changes || 0);
+  }
+
+  runMaintenance(opts?: {
+    now?: number;
+    pruneRequestMaxAgeMs?: number;
+    vacuumMinFreePages?: number;
+    forceVacuum?: boolean;
+  }): DbMaintenanceReport {
+    const now = opts?.now ?? Date.now();
+    const requestMaxAgeMs = opts?.pruneRequestMaxAgeMs ?? 7 * 86_400_000;
+    const minFreePages = opts?.vacuumMinFreePages ?? 256;
+
+    this.flushLiveNodeTelemetry();
+    const expiredLeases = this.expireUploadLeases(now);
+    const prunedRequests = this.pruneMessageRequests(now - requestMaxAgeMs);
+    this.optimizePlanner(false);
+
+    const idle = !this.hasAnyActiveRuns();
+    let walCheckpointed = false;
+    let vacuumed = false;
+
+    if (!this.isMemoryDb) {
+      try {
+        this.db.exec(idle ? 'PRAGMA wal_checkpoint(TRUNCATE)' : 'PRAGMA wal_checkpoint(PASSIVE)');
+        walCheckpointed = true;
+      } catch {}
+
+      if (idle) {
+        const before = this.getDbStats();
+        const freeRatio = before.pageCount > 0 ? before.freelistCount / before.pageCount : 0;
+        if (opts?.forceVacuum || (before.freelistCount >= minFreePages && freeRatio >= 0.2)) {
+          try {
+            this.db.exec('VACUUM');
+            this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+            vacuumed = true;
+          } catch {}
+        }
+      }
+    }
+
+    const stats = this.getDbStats();
+    return {
+      ...stats,
+      idle,
+      expiredLeases,
+      prunedRequests,
+      walCheckpointed,
+      vacuumed,
+    };
+  }
+
   close() {
+    try {
+      this.flushLiveNodeTelemetry();
+      this.flushLiveStreamingState();
+    } catch {}
+    this.stmts.clear();
+    this.optimizePlanner(false);
+    if (!this.isMemoryDb) {
+      try {
+        this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      } catch {}
+    }
     this.db.close();
   }
 
@@ -219,13 +509,13 @@ export class HubStore {
 
   // ---------- Nodes ----------
   listNodes(): NodeRecord[] {
-    const rows = this.db.prepare('SELECT * FROM nodes ORDER BY created_at ASC').all() as Record<string, unknown>[];
-    return rows.map(rowToNode);
+    const rows = this.stmt('SELECT * FROM nodes ORDER BY created_at ASC').all() as Record<string, unknown>[];
+    return rows.map((r) => rowToNode(r, this.liveNodeTelemetry.get(String(r.id))));
   }
 
   getNode(id: string): NodeRecord | null {
-    const row = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-    return row ? rowToNode(row) : null;
+    const row = this.stmt('SELECT * FROM nodes WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? rowToNode(row, this.liveNodeTelemetry.get(id)) : null;
   }
 
   upsertNode(input: {
@@ -246,53 +536,49 @@ export class HubStore {
     const now = Date.now();
     const existing = this.getNode(input.id);
     if (existing) {
-      this.db
-        .prepare(
-          `UPDATE nodes SET
-            name = ?, host = ?, port = ?, username = ?, private_key_path = ?,
-            tags_json = ?, agents_json = ?, max_concurrency = ?, min_free_mem_mb = ?,
-            low_memory_mode = ?, isolated = ?, worktree_root = ?
-           WHERE id = ?`,
-        )
-        .run(
-          input.name,
-          input.host,
-          input.port ?? existing.port,
-          input.username,
-          input.privateKeyPath ?? existing.privateKeyPath,
-          JSON.stringify(input.tags ?? existing.tags),
-          JSON.stringify(input.agents ?? existing.agents),
-          input.maxConcurrency ?? existing.maxConcurrency,
-          input.minFreeMemMb ?? existing.minFreeMemMb,
-          (input.lowMemoryMode ?? existing.lowMemoryMode) ? 1 : 0,
-          (input.isolated ?? existing.isolated) ? 1 : 0,
-          input.worktreeRoot ?? existing.worktreeRoot,
-          input.id,
-        );
+      this.stmt(
+        `UPDATE nodes SET
+          name = ?, host = ?, port = ?, username = ?, private_key_path = ?,
+          tags_json = ?, agents_json = ?, max_concurrency = ?, min_free_mem_mb = ?,
+          low_memory_mode = ?, isolated = ?, worktree_root = ?
+         WHERE id = ?`,
+      ).run(
+        input.name,
+        input.host,
+        input.port ?? existing.port,
+        input.username,
+        input.privateKeyPath ?? existing.privateKeyPath,
+        JSON.stringify(input.tags ?? existing.tags),
+        JSON.stringify(input.agents ?? existing.agents),
+        input.maxConcurrency ?? existing.maxConcurrency,
+        input.minFreeMemMb ?? existing.minFreeMemMb,
+        (input.lowMemoryMode ?? existing.lowMemoryMode) ? 1 : 0,
+        (input.isolated ?? existing.isolated) ? 1 : 0,
+        input.worktreeRoot ?? existing.worktreeRoot,
+        input.id,
+      );
     } else {
-      this.db
-        .prepare(
-          `INSERT INTO nodes (
-            id, name, host, port, username, private_key_path, tags_json, agents_json,
-            max_concurrency, min_free_mem_mb, low_memory_mode, isolated, worktree_root, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          input.id,
-          input.name,
-          input.host,
-          input.port ?? 22,
-          input.username,
-          input.privateKeyPath ?? '',
-          JSON.stringify(input.tags ?? []),
-          JSON.stringify(input.agents ?? ['agy']),
-          input.maxConcurrency ?? 1,
-          input.minFreeMemMb ?? 180,
-          input.lowMemoryMode ? 1 : 0,
-          input.isolated ? 1 : 0,
-          input.worktreeRoot ?? '~/agenthub',
-          now,
-        );
+      this.stmt(
+        `INSERT INTO nodes (
+          id, name, host, port, username, private_key_path, tags_json, agents_json,
+          max_concurrency, min_free_mem_mb, low_memory_mode, isolated, worktree_root, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        input.id,
+        input.name,
+        input.host,
+        input.port ?? 22,
+        input.username,
+        input.privateKeyPath ?? '',
+        JSON.stringify(input.tags ?? []),
+        JSON.stringify(input.agents ?? ['agy']),
+        input.maxConcurrency ?? 1,
+        input.minFreeMemMb ?? 180,
+        input.lowMemoryMode ? 1 : 0,
+        input.isolated ? 1 : 0,
+        input.worktreeRoot ?? '~/agenthub',
+        now,
+      );
     }
     return this.getNode(input.id)!;
   }
@@ -303,24 +589,23 @@ export class HubStore {
   ): NodeRecord | null {
     const existing = this.getNode(id);
     if (!existing) return null;
-    this.db
-      .prepare(
-        `UPDATE nodes SET name = ?, tags_json = ?, agents_json = ?, max_concurrency = ?, low_memory_mode = ?, isolated = ? WHERE id = ?`,
-      )
-      .run(
-        patch.name ?? existing.name,
-        JSON.stringify(patch.tags ?? existing.tags),
-        JSON.stringify(patch.agents ?? existing.agents),
-        patch.maxConcurrency ?? existing.maxConcurrency,
-        (patch.lowMemoryMode ?? existing.lowMemoryMode) ? 1 : 0,
-        (patch.isolated ?? existing.isolated) ? 1 : 0,
-        id,
-      );
+    this.stmt(
+      `UPDATE nodes SET name = ?, tags_json = ?, agents_json = ?, max_concurrency = ?, low_memory_mode = ?, isolated = ? WHERE id = ?`,
+    ).run(
+      patch.name ?? existing.name,
+      JSON.stringify(patch.tags ?? existing.tags),
+      JSON.stringify(patch.agents ?? existing.agents),
+      patch.maxConcurrency ?? existing.maxConcurrency,
+      (patch.lowMemoryMode ?? existing.lowMemoryMode) ? 1 : 0,
+      (patch.isolated ?? existing.isolated) ? 1 : 0,
+      id,
+    );
     return this.getNode(id);
   }
 
   deleteNode(id: string) {
-    this.db.prepare('DELETE FROM nodes WHERE id = ?').run(id);
+    this.liveNodeTelemetry.delete(id);
+    this.stmt('DELETE FROM nodes WHERE id = ?').run(id);
   }
 
   updateNodeProbe(
@@ -333,10 +618,39 @@ export class HubStore {
       hasTmux?: boolean;
       lastError?: string | null;
     },
+    opts?: { persistThrottleMs?: number },
   ): NodeRecord | null {
+    const existing = this.getNode(id);
+    if (!existing) return null;
     const now = Date.now();
-    this.db
-      .prepare(
+    const prevLive = this.liveNodeTelemetry.get(id);
+
+    const nextMemTotal = probe.memTotalMb ?? existing.memTotalMb;
+    const nextMemAvail = probe.memAvailMb ?? existing.memAvailMb;
+    const nextLoad = probe.loadAvg ?? existing.loadAvg;
+    const nextHasTmux = probe.hasTmux === undefined ? existing.hasTmux : probe.hasTmux;
+    const nextLastError = probe.lastError ?? null;
+    const nextLastSeenAt = probe.status === 'online' ? now : existing.lastSeenAt;
+
+    const throttleMs = opts?.persistThrottleMs ?? 0;
+    const lastPersistedAt = prevLive?.persistedAt ?? 0;
+    const lastPersistedAvail = prevLive?.persistedMemAvailMb ?? existing.memAvailMb;
+    const memDelta =
+      nextMemAvail != null && lastPersistedAvail != null ? Math.abs(nextMemAvail - lastPersistedAvail) : Infinity;
+    const memThreshold = existing.lowMemoryMode ? 32 : 64;
+
+    const mustPersist =
+      throttleMs <= 0 ||
+      !prevLive ||
+      existing.status !== probe.status ||
+      existing.lastError !== nextLastError ||
+      existing.hasTmux !== nextHasTmux ||
+      existing.memTotalMb !== nextMemTotal ||
+      memDelta >= memThreshold ||
+      now - lastPersistedAt >= throttleMs;
+
+    if (mustPersist) {
+      this.stmt(
         `UPDATE nodes SET
           status = ?,
           mem_total_mb = COALESCE(?, mem_total_mb),
@@ -346,76 +660,111 @@ export class HubStore {
           last_error = ?,
           last_seen_at = CASE WHEN ? = 'online' THEN ? ELSE last_seen_at END
          WHERE id = ?`,
-      )
-      .run(
+      ).run(
         probe.status,
         probe.memTotalMb ?? null,
         probe.memAvailMb ?? null,
         probe.loadAvg ?? null,
         probe.hasTmux === undefined ? null : probe.hasTmux ? 1 : 0,
-        probe.lastError ?? null,
+        nextLastError,
         probe.status,
         now,
         id,
       );
-    return this.getNode(id);
+    }
+
+    const live: LiveNodeTelemetry = {
+      status: probe.status,
+      memTotalMb: nextMemTotal,
+      memAvailMb: nextMemAvail,
+      loadAvg: nextLoad,
+      hasTmux: nextHasTmux,
+      lastError: nextLastError,
+      lastSeenAt: nextLastSeenAt,
+      persistedAt: mustPersist ? now : lastPersistedAt,
+      persistedMemAvailMb: mustPersist ? nextMemAvail : lastPersistedAvail,
+      dirty: !mustPersist,
+    };
+    this.liveNodeTelemetry.set(id, live);
+
+    return {
+      ...existing,
+      status: live.status,
+      memTotalMb: live.memTotalMb,
+      memAvailMb: live.memAvailMb,
+      loadAvg: live.loadAvg,
+      hasTmux: live.hasTmux,
+      lastError: live.lastError,
+      lastSeenAt: live.lastSeenAt,
+    };
   }
 
   // ---------- Workspaces (Per-Server Directories) ----------
   listWorkspaces(): WorkspaceRecord[] {
-    const rows = this.db.prepare('SELECT * FROM workspaces ORDER BY created_at ASC').all() as Record<string, unknown>[];
+    const rows = this.stmt('SELECT * FROM workspaces ORDER BY created_at ASC').all() as Record<string, unknown>[];
     return rows.map(rowToWorkspace);
   }
 
   getWorkspace(id: string): WorkspaceRecord | null {
-    const row = this.db.prepare('SELECT * FROM workspaces WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    const row = this.stmt('SELECT * FROM workspaces WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? rowToWorkspace(row) : null;
   }
 
   createWorkspace(input: { name: string; nodeId: string; path: string; defaultAgent?: AgentType }): WorkspaceRecord {
     const id = `ws-${randomBytes(4).toString('hex')}`;
     const now = Date.now();
-    this.db
-      .prepare('INSERT INTO workspaces (id, name, node_id, path, default_agent, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    this.stmt('INSERT INTO workspaces (id, name, node_id, path, default_agent, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, input.name, input.nodeId, input.path, input.defaultAgent || 'agy', now);
     return this.getWorkspace(id)!;
   }
 
   deleteWorkspace(id: string) {
-    this.db.prepare('UPDATE conversations SET workspace_id = NULL WHERE workspace_id = ?').run(id);
-    this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
+    this.runInTx(() => {
+      this.stmt('UPDATE conversations SET workspace_id = NULL WHERE workspace_id = ?').run(id);
+      this.stmt('DELETE FROM workspaces WHERE id = ?').run(id);
+    });
   }
 
   // ---------- Conversations ----------
   listConversations(): ConversationRecord[] {
-    const rows = this.db.prepare(`${conversationSelect} ORDER BY c.pinned DESC, c.updated_at DESC`).all() as Record<string, unknown>[];
+    const rows = this.stmt(`${conversationSelect} ORDER BY c.pinned DESC, c.updated_at DESC`).all() as Record<string, unknown>[];
     return rows.map(rowToConv);
   }
 
+  listConversationIdsByNode(nodeId: string): string[] {
+    const rows = this.stmt('SELECT id FROM conversations WHERE node_id = ?').all(nodeId) as Array<{ id?: string }>;
+    return rows.map((r) => String(r.id || '')).filter(Boolean);
+  }
+
   hasStreamingMessage(id: string): boolean {
-    return !!this.db.prepare("SELECT 1 FROM chat_messages WHERE conversation_id = ? AND status = 'streaming' LIMIT 1").get(id);
+    return !!this.stmt("SELECT 1 FROM chat_messages WHERE conversation_id = ? AND status = 'streaming' LIMIT 1").get(id);
   }
 
   runningDelegationsOnNode(nodeId: string) {
-    return this.db
-      .prepare("SELECT id FROM delegations WHERE status = 'running' AND (to_node_id = ? OR from_node_id = ?)")
+    return this.stmt("SELECT id FROM delegations WHERE status = 'running' AND (to_node_id = ? OR from_node_id = ?)")
       .all(nodeId, nodeId)
-      .map(row => String(row.id));
+      .map((row) => String(row.id));
+  }
+
+  countRunningDelegations(): number {
+    const row = this.stmt("SELECT COUNT(*) AS cnt FROM delegations WHERE status = 'running'").get() as
+      | { cnt?: number }
+      | undefined;
+    return Number(row?.cnt || 0);
   }
 
   hasRunningPeer(id: string): boolean {
-    return !!this.db.prepare("SELECT 1 FROM delegations WHERE conversation_id = ? AND status = 'running' AND prompt NOT LIKE '[SSH] %' LIMIT 1").get(id);
+    return !!this.stmt("SELECT 1 FROM delegations WHERE conversation_id = ? AND status = 'running' AND prompt NOT LIKE '[SSH] %' LIMIT 1").get(id);
   }
 
   listRunningConversationIds(): string[] {
-    const rows = this.db
-      .prepare("SELECT DISTINCT conversation_id FROM chat_messages WHERE status = 'streaming'")
+    const rows = this.stmt("SELECT DISTINCT conversation_id FROM chat_messages WHERE status = 'streaming'")
       .all() as Array<{ conversation_id?: string }>;
     return rows.map((r) => String(r.conversation_id || '')).filter(Boolean);
   }
 
   getConversation(id: string): ConversationRecord | null {
-    const row = this.db.prepare(`${conversationSelect} WHERE c.id = ?`).get(id) as Record<string, unknown> | undefined;
+    const row = this.stmt(`${conversationSelect} WHERE c.id = ?`).get(id) as Record<string, unknown> | undefined;
     return row ? rowToConv(row) : null;
   }
 
@@ -432,25 +781,23 @@ export class HubStore {
   }): ConversationRecord {
     const id = `c-${randomBytes(5).toString('hex')}`;
     const now = Date.now();
-    this.db
-      .prepare(
-        `INSERT INTO conversations (id, title, workspace_id, node_id, agent, model, cwd, permission_mode, pinned, reasoning_effort, remote_session_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-      )
-      .run(
-        id,
-        input.title || '新对话',
-        input.workspaceId ?? null,
-        input.nodeId,
-        input.agent,
-        input.model || '',
-        input.cwd || '~',
-        input.permissionMode === 'ask' ? 'ask' : 'auto',
-        input.pinned ? 1 : 0,
-        (input.reasoningEffort || '').trim(),
-        now,
-        now,
-      );
+    this.stmt(
+      `INSERT INTO conversations (id, title, workspace_id, node_id, agent, model, cwd, permission_mode, pinned, reasoning_effort, remote_session_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+    ).run(
+      id,
+      input.title || '新对话',
+      input.workspaceId ?? null,
+      input.nodeId,
+      input.agent,
+      input.model || '',
+      input.cwd || '~',
+      input.permissionMode === 'ask' ? 'ask' : 'auto',
+      input.pinned ? 1 : 0,
+      (input.reasoningEffort || '').trim(),
+      now,
+      now,
+    );
     return this.getConversation(id)!;
   }
 
@@ -512,38 +859,36 @@ export class HubStore {
     const onlyPinToggle = patchKeys.length === 1 && patchKeys[0] === 'pinned';
     const nextUpdatedAt = onlyPinToggle ? existing.updatedAt : Date.now();
 
-    this.db
-      .prepare(
-        `UPDATE conversations SET title = ?, workspace_id = ?, node_id = ?, agent = ?, model = ?, cwd = ?, permission_mode = ?, pinned = ?, reasoning_effort = ?, remote_session_id = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(
-        patch.title ?? existing.title,
-        nextWorkspaceId,
-        patch.nodeId ?? existing.nodeId,
-        patch.agent ?? existing.agent,
-        nextModel,
-        nextCwd,
-        nextPermissionMode,
-        nextPinned ? 1 : 0,
-        nextEffort,
-        nextSessionId,
-        nextUpdatedAt,
-        id,
-      );
+    this.stmt(
+      `UPDATE conversations SET title = ?, workspace_id = ?, node_id = ?, agent = ?, model = ?, cwd = ?, permission_mode = ?, pinned = ?, reasoning_effort = ?, remote_session_id = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      patch.title ?? existing.title,
+      nextWorkspaceId,
+      patch.nodeId ?? existing.nodeId,
+      patch.agent ?? existing.agent,
+      nextModel,
+      nextCwd,
+      nextPermissionMode,
+      nextPinned ? 1 : 0,
+      nextEffort,
+      nextSessionId,
+      nextUpdatedAt,
+      id,
+    );
     return this.getConversation(id);
   }
 
   deleteConversation(id: string) {
-    this.db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
+    this.clearLiveStreamingForConversation(id);
+    this.stmt('DELETE FROM conversations WHERE id = ?').run(id);
   }
 
   // ---------- Messages ----------
   listMessages(conversationId: string): ChatMessageRecord[] {
-    const rows = this.db
-      .prepare('SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC')
+    const rows = this.stmt('SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC')
       .all(conversationId) as Record<string, unknown>[];
-    return rows.map(rowToMsg);
+    return rows.map((r) => this.hydrateMsgRow(r));
   }
 
   listMessagesPage(conversationId: string, limit = 120, beforeId?: string): {
@@ -553,31 +898,26 @@ export class HubStore {
   } {
     const size = Math.max(1, Math.min(300, Math.floor(limit) || 120));
     const cursor = beforeId
-      ? (this.db
-          .prepare('SELECT rowid, created_at FROM chat_messages WHERE conversation_id = ? AND id = ?')
+      ? (this.stmt('SELECT rowid, created_at FROM chat_messages WHERE conversation_id = ? AND id = ?')
           .get(conversationId, beforeId) as { rowid?: number; created_at?: number } | undefined)
       : undefined;
     if (beforeId && !cursor) return { messages: [], hasMore: false, nextBefore: null };
 
     const rows = cursor
-      ? (this.db
-          .prepare(
-            `SELECT * FROM chat_messages
-             WHERE conversation_id = ?
-               AND (created_at < ? OR (created_at = ? AND rowid < ?))
-             ORDER BY created_at DESC, rowid DESC LIMIT ?`,
-          )
-          .all(conversationId, Number(cursor.created_at), Number(cursor.created_at), Number(cursor.rowid), size + 1) as Record<
+      ? (this.stmt(
+          `SELECT * FROM chat_messages
+           WHERE conversation_id = ?
+             AND (created_at < ? OR (created_at = ? AND rowid < ?))
+           ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+        ).all(conversationId, Number(cursor.created_at), Number(cursor.created_at), Number(cursor.rowid), size + 1) as Record<
           string,
           unknown
         >[])
-      : (this.db
-          .prepare(
-            'SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
-          )
-          .all(conversationId, size + 1) as Record<string, unknown>[]);
+      : (this.stmt(
+          'SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+        ).all(conversationId, size + 1) as Record<string, unknown>[]);
     const hasMore = rows.length > size;
-    const page = rows.slice(0, size).reverse().map(rowToMsg);
+    const page = rows.slice(0, size).reverse().map((r) => this.hydrateMsgRow(r));
     return {
       messages: page,
       hasMore,
@@ -588,7 +928,7 @@ export class HubStore {
   // Only the initial, newest page needs this directory. Count assistant rows
   // for cursor boundaries without reading their content, tools or usage.
   listEarlierPages(conversationId: string, size: number, before: string): ChatHistoryPage[] {
-    const rows = this.db.prepare(
+    const rows = this.stmt(
       `SELECT id, CASE WHEN role = 'user' THEN substr(content, 1, 256) END AS preview,
               CASE WHEN role = 'user' AND trim(substr(content, 1, 256)) = '' THEN attachments_json END AS attachments
        FROM chat_messages WHERE conversation_id = ?
@@ -610,21 +950,93 @@ export class HubStore {
     return pages.reverse();
   }
 
+  // Lightweight projection for context replay (skips large steps_json/attachments_json/usage_json columns)
+  listRecentMessagesForReplay(conversationId: string, excludeMessageId: string, limit = 60): ReplayMessageLite[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit) || 60));
+    const rows = this.stmt(
+      `SELECT id, role, agent, status, content
+       FROM chat_messages
+       WHERE conversation_id = ? AND id <> ? AND status <> 'streaming' AND trim(content) <> ''
+       ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+    ).all(conversationId, excludeMessageId, safeLimit) as Array<{
+      id?: string;
+      role?: string;
+      agent?: string;
+      status?: string;
+      content?: string;
+    }>;
+    return rows.reverse().map((r) => ({
+      id: String(r.id || ''),
+      role: (r.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+      agent: String(r.agent || 'agy') as AgentType,
+      status: String(r.status || 'done') as 'streaming' | 'done' | 'error',
+      content: String(r.content || ''),
+    }));
+  }
+
+  getLatestMessageId(conversationId: string, preferredRole?: 'user' | 'assistant'): string | null {
+    if (preferredRole) {
+      const preferred = this.stmt(
+        'SELECT id FROM chat_messages WHERE conversation_id = ? AND role = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+      ).get(conversationId, preferredRole) as { id?: string } | undefined;
+      if (preferred?.id) return String(preferred.id);
+    }
+    const latest = this.stmt(
+      'SELECT id FROM chat_messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+    ).get(conversationId) as { id?: string } | undefined;
+    return latest?.id ? String(latest.id) : null;
+  }
+
+  findPrecedingUserMessage(conversationId: string, messageId: string): ChatMessageRecord | null {
+    const target = this.stmt('SELECT rowid, created_at FROM chat_messages WHERE conversation_id = ? AND id = ?')
+      .get(conversationId, messageId) as { rowid?: number; created_at?: number } | undefined;
+    if (!target) return null;
+    const row = this.stmt(
+      `SELECT * FROM chat_messages
+       WHERE conversation_id = ? AND role = 'user'
+         AND (created_at < ? OR (created_at = ? AND rowid <= ?))
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    ).get(conversationId, Number(target.created_at), Number(target.created_at), Number(target.rowid)) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? rowToMsg(row) : null;
+  }
+
+  listConversationUploadUrls(conversationId: string): Set<string> {
+    const urls = new Set<string>();
+    const rows = this.stmt(
+      `SELECT attachments_json FROM chat_messages
+       WHERE conversation_id = ? AND attachments_json <> '[]' AND attachments_json <> ''`,
+    ).iterate(conversationId) as Iterable<{ attachments_json?: string }>;
+    for (const row of rows) {
+      const attachments = parseJson<ChatAttachment[]>(row.attachments_json, []);
+      for (const att of attachments) {
+        if (att && typeof att.url === 'string' && att.url.startsWith('/api/uploads/')) {
+          urls.add(att.url);
+        }
+      }
+    }
+    return urls;
+  }
+
   getMessage(id: string): ChatMessageRecord | null {
-    const row = this.db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    const live = this.liveStreamingMessages.get(id);
+    if (live) return live.record;
+    const row = this.stmt('SELECT * FROM chat_messages WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? rowToMsg(row) : null;
   }
 
   findMessageRequest(chatId: string, requestId: string) {
-    const row = this.db.prepare('SELECT user_id, assistant_id FROM message_requests WHERE conversation_id = ? AND request_id = ?')
+    const row = this.stmt('SELECT user_id, assistant_id FROM message_requests WHERE conversation_id = ? AND request_id = ?')
       .get(chatId, requestId);
     if (!row) return null;
     return { userMessage: this.getMessage(String(row.user_id))!, assistantMessage: this.getMessage(String(row.assistant_id))! };
   }
 
   rememberMessageRequest(chatId: string, requestId: string, userId: string, assistantId: string) {
-    this.db.prepare('INSERT INTO message_requests (conversation_id, request_id, user_id, assistant_id) VALUES (?, ?, ?, ?)')
-      .run(chatId, requestId, userId, assistantId);
+    this.stmt(
+      'INSERT INTO message_requests (conversation_id, request_id, user_id, assistant_id, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(chatId, requestId, userId, assistantId, Date.now());
   }
 
   createMessage(input: {
@@ -641,28 +1053,79 @@ export class HubStore {
   }): ChatMessageRecord {
     const id = `m-${randomBytes(5).toString('hex')}`;
     const now = Date.now();
-    this.db
-      .prepare(
+    const attachments = input.attachments || [];
+    const mentions = input.mentions || [];
+    const steps = input.steps || [];
+    const status = input.status || 'done';
+    const model = input.model || '';
+    this.runInTx(() => {
+      this.stmt(
         `INSERT INTO chat_messages (
           id, conversation_id, role, content, attachments_json, mentions_json, steps_json, status, node_id, agent, model, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
+      ).run(
         id,
         input.conversationId,
         input.role,
         input.content,
-        JSON.stringify(input.attachments || []),
-        JSON.stringify(input.mentions || []),
-        JSON.stringify(input.steps || []),
-        input.status || 'done',
+        JSON.stringify(attachments),
+        JSON.stringify(mentions),
+        JSON.stringify(steps),
+        status,
         input.nodeId,
         input.agent,
-        input.model || '',
+        model,
         now,
       );
-    this.db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, input.conversationId);
-    return this.getMessage(id)!;
+      this.stmt('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, input.conversationId);
+    });
+    return {
+      id,
+      conversationId: input.conversationId,
+      role: input.role,
+      content: input.content,
+      attachments,
+      mentions,
+      steps,
+      usage: null,
+      status,
+      nodeId: input.nodeId,
+      agent: input.agent,
+      model,
+      error: null,
+      durationMs: null,
+      createdAt: now,
+    };
+  }
+
+  private execMessagePatch(
+    id: string,
+    patch: Partial<{
+      content: string;
+      steps: ChatStep[];
+      usage: MessageUsage | null;
+      status: 'streaming' | 'done' | 'error';
+      error: string | null;
+      durationMs: number | null;
+    }>,
+  ): number {
+    // Leave omitted fields untouched in SQLite, especially large steps_json payloads.
+    const fields: string[] = [];
+    const values: Array<string | number | null> = [];
+    const add = (column: string, value: string | number | null) => {
+      fields.push(`${column} = ?`);
+      values.push(value);
+    };
+    if (patch.content !== undefined) add('content', patch.content);
+    if (patch.steps !== undefined) add('steps_json', JSON.stringify(patch.steps));
+    if (patch.usage !== undefined) add('usage_json', patch.usage ? JSON.stringify(patch.usage) : null);
+    if (patch.status !== undefined) add('status', patch.status);
+    if (patch.error !== undefined) add('error', patch.error);
+    if (patch.durationMs !== undefined) add('duration_ms', patch.durationMs);
+    if (!fields.length) return -1;
+    const sql = `UPDATE chat_messages SET ${fields.join(', ')} WHERE id = ?`;
+    const res = this.stmt(sql).run(...values, id);
+    return Number(res.changes || 0);
   }
 
   updateMessage(
@@ -676,43 +1139,141 @@ export class HubStore {
       durationMs: number | null;
     }>,
   ): ChatMessageRecord | null {
-    // Leave omitted fields in SQLite, including large step arrays.
-    const fields: string[] = [];
-    const values: Array<string | number | null> = [];
-    const add = (column: string, value: string | number | null) => {
-      fields.push(column + ' = ?');
-      values.push(value);
-    };
-    if (patch.content !== undefined) add('content', patch.content);
-    if (patch.steps !== undefined) add('steps_json', JSON.stringify(patch.steps));
-    if (patch.usage !== undefined) add('usage_json', patch.usage ? JSON.stringify(patch.usage) : null);
-    if (patch.status !== undefined) add('status', patch.status);
-    if (patch.error !== undefined) add('error', patch.error);
-    if (patch.durationMs !== undefined) add('duration_ms', patch.durationMs);
-    if (fields.length) {
-      this.db.prepare('UPDATE chat_messages SET ' + fields.join(', ') + ' WHERE id = ?').run(...values, id);
+    const live = this.liveStreamingMessages.get(id);
+    if (live?.dirty) {
+      this.execMessagePatch(id, {
+        content: patch.content !== undefined ? patch.content : live.record.content,
+        steps: patch.steps !== undefined ? patch.steps : live.record.steps,
+        usage: patch.usage !== undefined ? patch.usage : live.record.usage,
+        status: patch.status !== undefined ? patch.status : live.record.status,
+        error: patch.error !== undefined ? patch.error : live.record.error,
+        durationMs: patch.durationMs !== undefined ? patch.durationMs : live.record.durationMs,
+      });
+    } else {
+      this.execMessagePatch(id, patch);
     }
+    this.liveStreamingMessages.delete(id);
     return this.getMessage(id);
+  }
+
+  // Hot-path streaming updater: coalesces high-frequency 120ms streaming writes into
+  // periodic SQLite checkpoints (avoiding rewriting 100KB+ steps_json overflow pages on
+  // every text token) while keeping in-memory reads & SSE broadcasts 100% real-time.
+  updateMessageLive(
+    current: ChatMessageRecord,
+    patch: Partial<{
+      content: string;
+      steps: ChatStep[];
+      usage: MessageUsage | null;
+      status: 'streaming' | 'done' | 'error';
+      error: string | null;
+      durationMs: number | null;
+    }>,
+    opts?: { persistThrottleMs?: number },
+  ): ChatMessageRecord | null {
+    const next: ChatMessageRecord = {
+      ...current,
+      ...(patch.content !== undefined ? { content: patch.content } : {}),
+      ...(patch.steps !== undefined ? { steps: patch.steps } : {}),
+      ...(patch.usage !== undefined ? { usage: patch.usage } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.error !== undefined ? { error: patch.error } : {}),
+      ...(patch.durationMs !== undefined ? { durationMs: patch.durationMs } : {}),
+    };
+    const now = Date.now();
+    const throttleMs = opts?.persistThrottleMs ?? 0;
+    const prevLive = this.liveStreamingMessages.get(current.id);
+    const isTerminal = next.status !== 'streaming';
+    const mustPersist =
+      throttleMs <= 0 ||
+      isTerminal ||
+      patch.error !== undefined ||
+      (!current.content && Boolean(patch.content)) ||
+      !prevLive ||
+      now - prevLive.persistedAt >= throttleMs;
+
+    if (mustPersist) {
+      const dbPatch = prevLive?.dirty
+        ? {
+            content: next.content,
+            steps: next.steps,
+            usage: next.usage,
+            status: next.status,
+            error: next.error,
+            durationMs: next.durationMs,
+          }
+        : patch;
+      const changes = this.execMessagePatch(current.id, dbPatch);
+      if (changes === 0) {
+        this.liveStreamingMessages.delete(current.id);
+        return null;
+      }
+      if (isTerminal) {
+        this.liveStreamingMessages.delete(current.id);
+      } else {
+        this.liveStreamingMessages.set(current.id, { record: next, persistedAt: now, dirty: false });
+      }
+    } else {
+      this.liveStreamingMessages.set(current.id, {
+        record: next,
+        persistedAt: prevLive.persistedAt,
+        dirty: true,
+      });
+    }
+    return next;
   }
 
   // ---------- Delegations ----------
   listDelegations(limit = 60): DelegationRecord[] {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 60)));
-    const rows = this.db
-      .prepare('SELECT * FROM delegations ORDER BY started_at DESC LIMIT ?')
+    const rows = this.stmt('SELECT * FROM delegations ORDER BY started_at DESC LIMIT ?')
       .all(safeLimit) as Record<string, unknown>[];
-    return rows.map(rowToDelegation);
+    return rows.map((r) => this.hydrateDelegationRow(r));
   }
 
   listDelegationsByConversation(conversationId: string): DelegationRecord[] {
-    const rows = this.db
-      .prepare('SELECT * FROM delegations WHERE conversation_id = ? ORDER BY started_at ASC')
+    const rows = this.stmt('SELECT * FROM delegations WHERE conversation_id = ? ORDER BY started_at ASC')
       .all(conversationId) as Record<string, unknown>[];
-    return rows.map(rowToDelegation);
+    return rows.map((r) => this.hydrateDelegationRow(r));
+  }
+
+  listRecentPeerDelegations(
+    conversationId: string,
+    toNodeId: string,
+    toAgent: AgentType,
+    excludeId: string,
+    limit = 4,
+  ): Array<{ prompt: string; resultText: string }> {
+    const safeLimit = Math.max(1, Math.min(20, Math.floor(limit) || 4));
+    const rows = this.stmt(
+      `SELECT prompt, result_text FROM delegations
+       WHERE conversation_id = ? AND to_node_id = ? AND to_agent = ? AND id <> ?
+         AND status = 'done' AND prompt NOT LIKE '[SSH] %'
+         AND (trim(prompt) <> '' OR trim(result_text) <> '')
+       ORDER BY started_at DESC LIMIT ?`,
+    ).all(conversationId, toNodeId, toAgent, excludeId, safeLimit) as Array<{
+      prompt?: string;
+      result_text?: string;
+    }>;
+    return rows.reverse().map((r) => ({
+      prompt: String(r.prompt || ''),
+      resultText: String(r.result_text || ''),
+    }));
+  }
+
+  getLastPeerCwd(conversationId: string, toNodeId: string, toAgent: AgentType): string | null {
+    const row = this.stmt(
+      `SELECT cwd FROM delegations
+       WHERE conversation_id = ? AND to_node_id = ? AND to_agent = ? AND prompt NOT LIKE '[SSH] %'
+       ORDER BY started_at DESC LIMIT 1`,
+    ).get(conversationId, toNodeId, toAgent) as { cwd?: string } | undefined;
+    return row?.cwd ? String(row.cwd) : null;
   }
 
   getDelegation(id: string): DelegationRecord | null {
-    const row = this.db.prepare('SELECT * FROM delegations WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    const live = this.liveRunningDelegations.get(id);
+    if (live) return live.record;
+    const row = this.stmt('SELECT * FROM delegations WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? rowToDelegation(row) : null;
   }
 
@@ -728,26 +1289,71 @@ export class HubStore {
   }): DelegationRecord {
     const id = `d-${randomBytes(4).toString('hex')}`;
     const now = Date.now();
-    this.db
-      .prepare(
-        `INSERT INTO delegations (
-          id, conversation_id, parent_message_id, from_node_id, from_agent,
-          to_node_id, to_agent, prompt, cwd, status, steps_json, result_text, started_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', '[]', '', ?)`,
-      )
-      .run(
-        id,
-        input.conversationId,
-        input.parentMessageId,
-        input.fromNodeId,
-        input.fromAgent,
-        input.toNodeId,
-        input.toAgent,
-        input.prompt,
-        input.cwd || '~',
-        now,
-      );
-    return this.getDelegation(id)!;
+    const cwd = input.cwd || '~';
+    this.stmt(
+      `INSERT INTO delegations (
+        id, conversation_id, parent_message_id, from_node_id, from_agent,
+        to_node_id, to_agent, prompt, cwd, status, steps_json, result_text, started_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', '[]', '', ?)`,
+    ).run(
+      id,
+      input.conversationId,
+      input.parentMessageId,
+      input.fromNodeId,
+      input.fromAgent,
+      input.toNodeId,
+      input.toAgent,
+      input.prompt,
+      cwd,
+      now,
+    );
+    return {
+      id,
+      conversationId: input.conversationId,
+      parentMessageId: input.parentMessageId,
+      fromNodeId: input.fromNodeId,
+      fromAgent: input.fromAgent,
+      toNodeId: input.toNodeId,
+      toAgent: input.toAgent,
+      prompt: input.prompt,
+      cwd,
+      status: 'running',
+      steps: [],
+      resultText: '',
+      error: null,
+      startedAt: now,
+      finishedAt: null,
+      durationMs: null,
+    };
+  }
+
+  private execDelegationPatch(
+    id: string,
+    patch: Partial<{
+      status: 'running' | 'done' | 'error';
+      steps: ChatStep[];
+      resultText: string;
+      error: string | null;
+      finishedAt: number | null;
+      durationMs: number | null;
+    }>,
+  ): number {
+    const fields: string[] = [];
+    const values: Array<string | number | null> = [];
+    const add = (column: string, value: string | number | null) => {
+      fields.push(`${column} = ?`);
+      values.push(value);
+    };
+    if (patch.status !== undefined) add('status', patch.status);
+    if (patch.steps !== undefined) add('steps_json', JSON.stringify(patch.steps));
+    if (patch.resultText !== undefined) add('result_text', patch.resultText);
+    if (patch.error !== undefined) add('error', patch.error);
+    if (patch.finishedAt !== undefined) add('finished_at', patch.finishedAt);
+    if (patch.durationMs !== undefined) add('duration_ms', patch.durationMs);
+    if (!fields.length) return -1;
+    const sql = `UPDATE delegations SET ${fields.join(', ')} WHERE id = ?`;
+    const res = this.stmt(sql).run(...values, id);
+    return Number(res.changes || 0);
   }
 
   updateDelegation(
@@ -761,23 +1367,84 @@ export class HubStore {
       durationMs: number | null;
     }>,
   ): DelegationRecord | null {
-    const existing = this.getDelegation(id);
-    if (!existing) return null;
-    this.db
-      .prepare(
-        `UPDATE delegations SET status = ?, steps_json = ?, result_text = ?, error = ?, finished_at = ?, duration_ms = ?
-         WHERE id = ?`,
-      )
-      .run(
-        patch.status ?? existing.status,
-        patch.steps !== undefined ? JSON.stringify(patch.steps) : JSON.stringify(existing.steps),
-        patch.resultText !== undefined ? patch.resultText : existing.resultText,
-        patch.error !== undefined ? patch.error : existing.error,
-        patch.finishedAt !== undefined ? patch.finishedAt : existing.finishedAt,
-        patch.durationMs !== undefined ? patch.durationMs : existing.durationMs,
-        id,
-      );
+    const live = this.liveRunningDelegations.get(id);
+    const changes = live?.dirty
+      ? this.execDelegationPatch(id, {
+          status: patch.status !== undefined ? patch.status : live.record.status,
+          steps: patch.steps !== undefined ? patch.steps : live.record.steps,
+          resultText: patch.resultText !== undefined ? patch.resultText : live.record.resultText,
+          error: patch.error !== undefined ? patch.error : live.record.error,
+          finishedAt: patch.finishedAt !== undefined ? patch.finishedAt : live.record.finishedAt,
+          durationMs: patch.durationMs !== undefined ? patch.durationMs : live.record.durationMs,
+        })
+      : this.execDelegationPatch(id, patch);
+    this.liveRunningDelegations.delete(id);
+    if (changes === 0) return null;
     return this.getDelegation(id);
+  }
+
+  updateDelegationLive(
+    current: DelegationRecord,
+    patch: Partial<{
+      status: 'running' | 'done' | 'error';
+      steps: ChatStep[];
+      resultText: string;
+      error: string | null;
+      finishedAt: number | null;
+      durationMs: number | null;
+    }>,
+    opts?: { persistThrottleMs?: number },
+  ): DelegationRecord | null {
+    const next: DelegationRecord = {
+      ...current,
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.steps !== undefined ? { steps: patch.steps } : {}),
+      ...(patch.resultText !== undefined ? { resultText: patch.resultText } : {}),
+      ...(patch.error !== undefined ? { error: patch.error } : {}),
+      ...(patch.finishedAt !== undefined ? { finishedAt: patch.finishedAt } : {}),
+      ...(patch.durationMs !== undefined ? { durationMs: patch.durationMs } : {}),
+    };
+    const now = Date.now();
+    const throttleMs = opts?.persistThrottleMs ?? 0;
+    const prevLive = this.liveRunningDelegations.get(current.id);
+    const isTerminal = next.status !== 'running';
+    const mustPersist =
+      throttleMs <= 0 ||
+      isTerminal ||
+      patch.error !== undefined ||
+      (!current.resultText && Boolean(patch.resultText)) ||
+      !prevLive ||
+      now - prevLive.persistedAt >= throttleMs;
+
+    if (mustPersist) {
+      const dbPatch = prevLive?.dirty
+        ? {
+            status: next.status,
+            steps: next.steps,
+            resultText: next.resultText,
+            error: next.error,
+            finishedAt: next.finishedAt,
+            durationMs: next.durationMs,
+          }
+        : patch;
+      const changes = this.execDelegationPatch(current.id, dbPatch);
+      if (changes === 0) {
+        this.liveRunningDelegations.delete(current.id);
+        return null;
+      }
+      if (isTerminal) {
+        this.liveRunningDelegations.delete(current.id);
+      } else {
+        this.liveRunningDelegations.set(current.id, { record: next, persistedAt: now, dirty: false });
+      }
+    } else {
+      this.liveRunningDelegations.set(current.id, {
+        record: next,
+        persistedAt: prevLive.persistedAt,
+        dirty: true,
+      });
+    }
+    return next;
   }
 
   abortConversationRunningState(conversationId: string): {
@@ -788,34 +1455,41 @@ export class HubStore {
     const stopSteps = (steps: ChatStep[]): ChatStep[] =>
       steps.map((st) => (st.status === 'running' ? { ...st, status: 'error' } : st));
 
-    const msgs = this.db.prepare("SELECT * FROM chat_messages WHERE conversation_id = ? AND status = 'streaming'")
-      .all(conversationId).map(rowToMsg);
-    const updatedMsgs: ChatMessageRecord[] = [];
-    for (const m of msgs) {
-      const u = this.updateMessage(m.id, {
-        status: 'error',
-        steps: stopSteps(m.steps),
-        error: m.content ? null : '已手动停止运行',
-        durationMs: now - m.createdAt,
-      });
-      if (u) updatedMsgs.push(u);
-    }
-    const dels = this.db
-      .prepare("SELECT * FROM delegations WHERE conversation_id = ? AND status = 'running'")
-      .all(conversationId) as Record<string, unknown>[];
-    const updatedDels: DelegationRecord[] = [];
-    for (const row of dels) {
-      const d = rowToDelegation(row);
-      const u = this.updateDelegation(d.id, {
-        status: 'error',
-        steps: stopSteps(d.steps),
-        error: '已手动停止运行',
-        finishedAt: now,
-        durationMs: now - d.startedAt,
-      });
-      if (u) updatedDels.push(u);
-    }
-    return { messages: updatedMsgs, delegations: updatedDels };
+    return this.runInTx(() => {
+      this.flushLiveStreamingState(conversationId);
+      const msgs = (
+        this.stmt("SELECT * FROM chat_messages WHERE conversation_id = ? AND status = 'streaming'").all(
+          conversationId,
+        ) as Record<string, unknown>[]
+      ).map((r) => this.hydrateMsgRow(r));
+      const updatedMsgs: ChatMessageRecord[] = [];
+      for (const m of msgs) {
+        const u = this.updateMessageLive(m, {
+          status: 'error',
+          steps: stopSteps(m.steps),
+          error: m.content ? null : '已手动停止运行',
+          durationMs: now - m.createdAt,
+        });
+        if (u) updatedMsgs.push(u);
+      }
+      const dels = this.stmt("SELECT * FROM delegations WHERE conversation_id = ? AND status = 'running'").all(
+        conversationId,
+      ) as Record<string, unknown>[];
+      const updatedDels: DelegationRecord[] = [];
+      for (const row of dels) {
+        const d = this.hydrateDelegationRow(row);
+        const u = this.updateDelegationLive(d, {
+          status: 'error',
+          steps: stopSteps(d.steps),
+          error: '已手动停止运行',
+          finishedAt: now,
+          durationMs: now - d.startedAt,
+        });
+        if (u) updatedDels.push(u);
+      }
+      this.clearLiveStreamingForConversation(conversationId);
+      return { messages: updatedMsgs, delegations: updatedDels };
+    });
   }
 
   private runInTx<T>(fn: () => T): T {
@@ -834,22 +1508,30 @@ export class HubStore {
 
   rollbackToMessage(conversationId: string, messageId: string, keepTarget = true): ChatMessageRecord[] {
     return this.runInTx(() => {
-      const all = this.listMessages(conversationId);
-      const idx = all.findIndex((m) => m.id === messageId);
-      if (idx === -1) return all;
-      const cutoff = keepTarget ? idx + 1 : idx;
-      const toDelete = all.slice(cutoff);
-      const delMsg = this.db.prepare('DELETE FROM chat_messages WHERE id = ?');
-      const delDel = this.db.prepare('DELETE FROM delegations WHERE parent_message_id = ?');
-      for (const m of toDelete) {
-        delMsg.run(m.id);
-        delDel.run(m.id);
-      }
-      this.db
-        .prepare('UPDATE conversations SET remote_session_id = NULL, updated_at = ? WHERE id = ?')
+      this.flushLiveStreamingState(conversationId);
+      this.clearLiveStreamingForConversation(conversationId);
+      const target = this.stmt('SELECT rowid, created_at FROM chat_messages WHERE conversation_id = ? AND id = ?')
+        .get(conversationId, messageId) as { rowid?: number; created_at?: number } | undefined;
+      if (!target) return this.listMessages(conversationId);
+      const createdAt = Number(target.created_at);
+      const rowid = Number(target.rowid);
+      const cmp = keepTarget ? '>' : '>=';
+      this.stmt(
+        `DELETE FROM delegations
+         WHERE parent_message_id IN (
+           SELECT id FROM chat_messages
+           WHERE conversation_id = ?
+             AND (created_at > ? OR (created_at = ? AND rowid ${cmp} ?))
+         )`,
+      ).run(conversationId, createdAt, createdAt, rowid);
+      this.stmt(
+        `DELETE FROM chat_messages
+         WHERE conversation_id = ?
+           AND (created_at > ? OR (created_at = ? AND rowid ${cmp} ?))`,
+      ).run(conversationId, createdAt, createdAt, rowid);
+      this.stmt('UPDATE conversations SET remote_session_id = NULL, updated_at = ? WHERE id = ?')
         .run(Date.now(), conversationId);
-      this.db
-        .prepare('DELETE FROM delegation_sessions WHERE conversation_id = ?')
+      this.stmt('DELETE FROM delegation_sessions WHERE conversation_id = ?')
         .run(conversationId);
       return this.listMessages(conversationId);
     });
@@ -862,12 +1544,21 @@ export class HubStore {
   ): { conversation: ConversationRecord; messages: ChatMessageRecord[] } | null {
     const src = this.getConversation(sourceConversationId);
     if (!src) return null;
-    const all = this.listMessages(sourceConversationId);
-    const idx = all.findIndex((m) => m.id === upToMessageId);
-    if (idx === -1) return null;
-    const slice = all.slice(0, idx + 1);
+    const target = this.stmt('SELECT rowid, created_at FROM chat_messages WHERE conversation_id = ? AND id = ?')
+      .get(sourceConversationId, upToMessageId) as { rowid?: number; created_at?: number } | undefined;
+    if (!target) return null;
 
     return this.runInTx(() => {
+      this.flushLiveStreamingState(sourceConversationId);
+      const slice = this.stmt(
+        `SELECT role, content, attachments_json, mentions_json, steps_json, usage_json, status, node_id, agent, model, error, duration_ms
+         FROM chat_messages
+         WHERE conversation_id = ?
+           AND (created_at < ? OR (created_at = ? AND rowid <= ?))
+         ORDER BY created_at ASC, rowid ASC`,
+      ).all(sourceConversationId, Number(target.created_at), Number(target.created_at), Number(target.rowid)) as Array<
+        Record<string, unknown>
+      >;
       const baseTitle = src.title.replace(/\s*·\s*分支\d*$/, '');
       const nextTitle = customTitle?.trim() || `${baseTitle} · 分支`;
       const created = this.createConversation({
@@ -882,7 +1573,7 @@ export class HubStore {
       });
 
       const baseTime = Date.now() - slice.length * 10;
-      const ins = this.db.prepare(
+      const ins = this.stmt(
         `INSERT INTO chat_messages (
           id, conversation_id, role, content, attachments_json, mentions_json, steps_json, usage_json, status, node_id, agent, model, error, duration_ms, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -893,18 +1584,18 @@ export class HubStore {
         ins.run(
           newId,
           created.id,
-          m.role,
-          m.content,
-          JSON.stringify(m.attachments || []),
-          JSON.stringify(m.mentions),
-          JSON.stringify(m.steps),
-          m.usage ? JSON.stringify(m.usage) : null,
-          m.status === 'streaming' ? 'done' : m.status,
-          m.nodeId,
-          m.agent,
-          m.model,
-          m.error,
-          m.durationMs,
+          String(m.role),
+          String(m.content || ''),
+          String(m.attachments_json || '[]'),
+          String(m.mentions_json || '[]'),
+          String(m.steps_json || '[]'),
+          m.usage_json == null ? null : String(m.usage_json),
+          m.status === 'streaming' ? 'done' : String(m.status || 'done'),
+          String(m.node_id),
+          String(m.agent),
+          String(m.model || ''),
+          m.error == null ? null : String(m.error),
+          m.duration_ms == null ? null : Number(m.duration_ms),
           baseTime + i * 10,
         );
       }
@@ -917,13 +1608,11 @@ export class HubStore {
     agent: AgentType,
     remoteSessionId: string,
   ): ConversationRecord | null {
-    const row = this.db
-      .prepare(
-        `${conversationSelect}
-         WHERE c.node_id = ? AND c.agent = ? AND c.remote_session_id = ?
-         ORDER BY c.updated_at DESC LIMIT 1`,
-      )
-      .get(nodeId, agent, remoteSessionId) as Record<string, unknown> | undefined;
+    const row = this.stmt(
+      `${conversationSelect}
+       WHERE c.node_id = ? AND c.agent = ? AND c.remote_session_id = ?
+       ORDER BY c.updated_at DESC LIMIT 1`,
+    ).get(nodeId, agent, remoteSessionId) as Record<string, unknown> | undefined;
     return row ? rowToConv(row) : null;
   }
 
@@ -957,7 +1646,7 @@ export class HubStore {
         }
         // Remote CLIs expose bounded tails without shared message IDs. Append only
         // after a matching local suffix. Never replace existing rows or their metadata.
-        const tail = this.db.prepare(
+        const tail = this.stmt(
           'SELECT role, content, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
         ).all(convId, incoming.length).reverse();
         if (tail.length) {
@@ -974,26 +1663,24 @@ export class HubStore {
         }
       } else {
         convId = `c-${randomBytes(6).toString('hex')}`;
-        this.db
-          .prepare(
-            `INSERT INTO conversations (id, title, workspace_id, node_id, agent, model, cwd, permission_mode, remote_session_id, created_at, updated_at)
-             VALUES (?, ?, NULL, ?, ?, ?, ?, 'auto', ?, ?, ?)`,
-          )
-          .run(
-            convId,
-            input.asCopy ? cleanTitle + ' · 副本' : cleanTitle,
-            input.nodeId,
-            input.agent,
-            cleanModel,
-            cleanCwd,
-            input.asCopy ? null : input.remoteSessionId,
-            now,
-            now,
-          );
+        this.stmt(
+          `INSERT INTO conversations (id, title, workspace_id, node_id, agent, model, cwd, permission_mode, remote_session_id, created_at, updated_at)
+           VALUES (?, ?, NULL, ?, ?, ?, ?, 'auto', ?, ?, ?)`,
+        ).run(
+          convId,
+          input.asCopy ? cleanTitle + ' · 副本' : cleanTitle,
+          input.nodeId,
+          input.agent,
+          cleanModel,
+          cleanCwd,
+          input.asCopy ? null : input.remoteSessionId,
+          now,
+          now,
+        );
       }
 
       const baseTime = now - Math.max(incoming.length, 1) * 10;
-      const insertMsg = this.db.prepare(
+      const insertMsg = this.stmt(
         `INSERT INTO chat_messages (
           id, conversation_id, role, content, attachments_json, mentions_json, steps_json, status, node_id, agent, model, error, duration_ms, created_at
         ) VALUES (?, ?, ?, ?, '[]', '[]', '[]', 'done', ?, ?, ?, NULL, NULL, ?)`,
@@ -1017,7 +1704,7 @@ export class HubStore {
       }
 
       const finalUpdatedAt = lastTs > 0 ? Math.max(now, lastTs) : now;
-      this.db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(finalUpdatedAt, convId);
+      this.stmt('UPDATE conversations SET updated_at = ? WHERE id = ?').run(finalUpdatedAt, convId);
       return {
         conversation: this.getConversation(convId)!,
         messages: this.listMessages(convId),
@@ -1027,23 +1714,24 @@ export class HubStore {
   }
 
   deleteModelCacheForNode(nodeId: string) {
-    this.db.prepare('DELETE FROM model_cache WHERE cache_key LIKE ?').run(`${nodeId}:%`);
+    this.stmt('DELETE FROM model_cache WHERE cache_key LIKE ?').run(`${nodeId}:%`);
   }
 
   deleteModelCache(nodeId: string, agent: AgentType) {
-    this.db.prepare('DELETE FROM model_cache WHERE cache_key = ?').run(`${nodeId}:${agent}`);
+    this.stmt('DELETE FROM model_cache WHERE cache_key = ?').run(`${nodeId}:${agent}`);
   }
 
   countAttachmentRefs(url: string): number {
-    const row = this.db
-      .prepare('SELECT COUNT(*) as cnt FROM chat_messages WHERE attachments_json LIKE ?')
-      .get(`%${url}%`) as { cnt?: number } | undefined;
+    const row = this.stmt(
+      `SELECT COUNT(*) as cnt FROM chat_messages
+       WHERE attachments_json <> '[]' AND attachments_json <> '' AND attachments_json LIKE ?`,
+    ).get(`%${url}%`) as { cnt?: number } | undefined;
     return Number(row?.cnt || 0);
   }
 
   renewUploadLeases(urls: string[]) {
     const expires = Date.now() + 30 * 86_400_000;
-    const renew = this.db.prepare(
+    const renew = this.stmt(
       'INSERT INTO upload_leases (url, expires_at) VALUES (?, ?) ON CONFLICT(url) DO UPDATE SET expires_at = excluded.expires_at',
     );
     this.runInTx(() => {
@@ -1051,22 +1739,25 @@ export class HubStore {
     });
   }
 
-  expireUploadLeases(now: number) {
-    this.db.prepare('DELETE FROM upload_leases WHERE expires_at <= ?').run(now);
+  expireUploadLeases(now: number): number {
+    const res = this.stmt('DELETE FROM upload_leases WHERE expires_at <= ?').run(now);
+    return Number(res.changes || 0);
   }
 
   referencedAttachmentUrls(urls: Iterable<string>): Set<string> {
     const wanted = new Set(Array.from(urls).filter((url) => url.startsWith('/api/uploads/')));
     if (wanted.size === 0) return new Set();
     const found = new Set<string>();
-    const leased = this.db.prepare(
+    const leased = this.stmt(
       'SELECT url FROM upload_leases WHERE url IN (SELECT value FROM json_each(?)) AND expires_at > ?',
     );
     for (const row of leased.iterate(JSON.stringify([...wanted]), Date.now())) found.add(String(row.url));
     if (found.size === wanted.size) return found;
-    const rows = this.db
-      .prepare("SELECT attachments_json FROM chat_messages WHERE attachments_json LIKE '%/api/uploads/%'")
-      .iterate() as Iterable<{ attachments_json?: string }>;
+    // Predicate matches partial index idx_messages_has_attachments (only rows with attachments)
+    const rows = this.stmt(
+      `SELECT attachments_json FROM chat_messages
+       WHERE attachments_json <> '[]' AND attachments_json <> '' AND attachments_json LIKE '%/api/uploads/%'`,
+    ).iterate() as Iterable<{ attachments_json?: string }>;
     for (const row of rows) {
       try {
         const attachments = JSON.parse(String(row.attachments_json || '[]')) as Array<{ url?: unknown }>;
@@ -1085,13 +1776,11 @@ export class HubStore {
     nodeId: string,
     agent: AgentType,
   ): { remoteSessionId: string; model: string; cwd: string; updatedAt: number } | null {
-    const row = this.db
-      .prepare(
-        `SELECT remote_session_id, model, cwd, updated_at
-         FROM delegation_sessions
-         WHERE conversation_id = ? AND node_id = ? AND agent = ?`,
-      )
-      .get(conversationId, nodeId, agent) as
+    const row = this.stmt(
+      `SELECT remote_session_id, model, cwd, updated_at
+       FROM delegation_sessions
+       WHERE conversation_id = ? AND node_id = ? AND agent = ?`,
+    ).get(conversationId, nodeId, agent) as
       | { remote_session_id?: string; model?: string; cwd?: string; updated_at?: number }
       | undefined;
     if (!row?.remote_session_id) return null;
@@ -1112,28 +1801,24 @@ export class HubStore {
     cwd = '~',
   ) {
     if (!remoteSessionId.trim()) return;
-    this.db
-      .prepare(
-        `INSERT INTO delegation_sessions (conversation_id, node_id, agent, remote_session_id, model, cwd, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(conversation_id, node_id, agent) DO UPDATE SET
-           remote_session_id = excluded.remote_session_id,
-           model = excluded.model,
-           cwd = excluded.cwd,
-           updated_at = excluded.updated_at`,
-      )
-      .run(conversationId, nodeId, agent, remoteSessionId.trim(), model || '', cwd || '~', Date.now());
+    this.stmt(
+      `INSERT INTO delegation_sessions (conversation_id, node_id, agent, remote_session_id, model, cwd, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(conversation_id, node_id, agent) DO UPDATE SET
+         remote_session_id = excluded.remote_session_id,
+         model = excluded.model,
+         cwd = excluded.cwd,
+         updated_at = excluded.updated_at`,
+    ).run(conversationId, nodeId, agent, remoteSessionId.trim(), model || '', cwd || '~', Date.now());
   }
 
   clearDelegationSession(conversationId: string, nodeId: string, agent: AgentType) {
-    this.db
-      .prepare('DELETE FROM delegation_sessions WHERE conversation_id = ? AND node_id = ? AND agent = ?')
+    this.stmt('DELETE FROM delegation_sessions WHERE conversation_id = ? AND node_id = ? AND agent = ?')
       .run(conversationId, nodeId, agent);
   }
 
   clearDelegationSessions(conversationId: string): number {
-    const res = this.db
-      .prepare('DELETE FROM delegation_sessions WHERE conversation_id = ?')
+    const res = this.stmt('DELETE FROM delegation_sessions WHERE conversation_id = ?')
       .run(conversationId);
     return Number(res.changes || 0);
   }
@@ -1153,8 +1838,7 @@ export class HubStore {
     sourceRef: string;
     updatedAt: number;
   } | null {
-    const row = this.db
-      .prepare('SELECT skill_id, default_enabled, source, source_ref, updated_at FROM skill_settings WHERE skill_id = ?')
+    const row = this.stmt('SELECT skill_id, default_enabled, source, source_ref, updated_at FROM skill_settings WHERE skill_id = ?')
       .get(skillId) as
       | { skill_id?: string; default_enabled?: number; source?: string; source_ref?: string; updated_at?: number }
       | undefined;
@@ -1173,8 +1857,7 @@ export class HubStore {
     string,
     { defaultEnabled: boolean; source: 'manual' | 'github' | 'node'; sourceRef: string; updatedAt: number }
   > {
-    const rows = this.db
-      .prepare('SELECT skill_id, default_enabled, source, source_ref, updated_at FROM skill_settings')
+    const rows = this.stmt('SELECT skill_id, default_enabled, source, source_ref, updated_at FROM skill_settings')
       .all() as Array<{
       skill_id?: string;
       default_enabled?: number;
@@ -1209,49 +1892,47 @@ export class HubStore {
     const defaultEnabled = input.defaultEnabled ?? existing?.defaultEnabled ?? false;
     const source = input.source ?? existing?.source ?? 'manual';
     const sourceRef = input.sourceRef ?? existing?.sourceRef ?? '';
-    this.db
-      .prepare(
-        `INSERT INTO skill_settings (skill_id, default_enabled, source, source_ref, updated_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(skill_id) DO UPDATE SET
-           default_enabled = excluded.default_enabled,
-           source = excluded.source,
-           source_ref = excluded.source_ref,
-           updated_at = excluded.updated_at`,
-      )
-      .run(input.skillId, defaultEnabled ? 1 : 0, source, sourceRef, Date.now());
+    this.stmt(
+      `INSERT INTO skill_settings (skill_id, default_enabled, source, source_ref, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(skill_id) DO UPDATE SET
+         default_enabled = excluded.default_enabled,
+         source = excluded.source,
+         source_ref = excluded.source_ref,
+         updated_at = excluded.updated_at`,
+    ).run(input.skillId, defaultEnabled ? 1 : 0, source, sourceRef, Date.now());
   }
 
   deleteSkillSetting(skillId: string) {
-    this.db.prepare('DELETE FROM skill_settings WHERE skill_id = ?').run(skillId);
-    // Clean deleted skill ID from all project configs
-    const rows = this.db
-      .prepare('SELECT node_id, cwd, enabled_skills_json, disabled_skills_json FROM project_configs')
-      .all() as Array<{
-      node_id?: string;
-      cwd?: string;
-      enabled_skills_json?: string;
-      disabled_skills_json?: string;
-    }>;
-    const upd = this.db.prepare(
-      'UPDATE project_configs SET enabled_skills_json = ?, disabled_skills_json = ?, updated_at = ? WHERE node_id = ? AND cwd = ?',
-    );
-    for (const r of rows) {
-      if (!r.node_id || !r.cwd) continue;
-      const en = parseJson<string[]>(r.enabled_skills_json, []);
-      const dis = parseJson<string[]>(r.disabled_skills_json, []);
-      const nextEn = en.filter((x) => x !== skillId);
-      const nextDis = dis.filter((x) => x !== skillId);
-      if (nextEn.length !== en.length || nextDis.length !== dis.length) {
-        upd.run(JSON.stringify(nextEn), JSON.stringify(nextDis), Date.now(), r.node_id, r.cwd);
+    this.runInTx(() => {
+      this.stmt('DELETE FROM skill_settings WHERE skill_id = ?').run(skillId);
+      const rows = this.stmt('SELECT node_id, cwd, enabled_skills_json, disabled_skills_json FROM project_configs')
+        .all() as Array<{
+        node_id?: string;
+        cwd?: string;
+        enabled_skills_json?: string;
+        disabled_skills_json?: string;
+      }>;
+      const upd = this.stmt(
+        'UPDATE project_configs SET enabled_skills_json = ?, disabled_skills_json = ?, updated_at = ? WHERE node_id = ? AND cwd = ?',
+      );
+      const now = Date.now();
+      for (const r of rows) {
+        if (!r.node_id || !r.cwd) continue;
+        const en = parseJson<string[]>(r.enabled_skills_json, []);
+        const dis = parseJson<string[]>(r.disabled_skills_json, []);
+        const nextEn = en.filter((x) => x !== skillId);
+        const nextDis = dis.filter((x) => x !== skillId);
+        if (nextEn.length !== en.length || nextDis.length !== dis.length) {
+          upd.run(JSON.stringify(nextEn), JSON.stringify(nextDis), now, r.node_id, r.cwd);
+        }
       }
-    }
+    });
   }
 
   getProjectSkillConfig(nodeId: string, cwd: string): { enabledSkills: string[]; disabledSkills: string[] } {
     const normCwd = this.normalizeProjectCwd(cwd);
-    const row = this.db
-      .prepare('SELECT enabled_skills_json, disabled_skills_json FROM project_configs WHERE node_id = ? AND cwd = ?')
+    const row = this.stmt('SELECT enabled_skills_json, disabled_skills_json FROM project_configs WHERE node_id = ? AND cwd = ?')
       .get(nodeId, normCwd) as { enabled_skills_json?: string; disabled_skills_json?: string } | undefined;
     if (!row) return { enabledSkills: [], disabledSkills: [] };
     return {
@@ -1264,23 +1945,20 @@ export class HubStore {
     const normCwd = this.normalizeProjectCwd(cwd);
     const cleanEn = Array.from(new Set(enabledSkills.filter(Boolean)));
     const cleanDis = Array.from(new Set(disabledSkills.filter((x) => x && !cleanEn.includes(x))));
-    this.db
-      .prepare(
-        `INSERT INTO project_configs (node_id, cwd, enabled_skills_json, disabled_skills_json, updated_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(node_id, cwd) DO UPDATE SET
-           enabled_skills_json = excluded.enabled_skills_json,
-           disabled_skills_json = excluded.disabled_skills_json,
-           updated_at = excluded.updated_at`,
-      )
-      .run(nodeId, normCwd, JSON.stringify(cleanEn), JSON.stringify(cleanDis), Date.now());
+    this.stmt(
+      `INSERT INTO project_configs (node_id, cwd, enabled_skills_json, disabled_skills_json, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(node_id, cwd) DO UPDATE SET
+         enabled_skills_json = excluded.enabled_skills_json,
+         disabled_skills_json = excluded.disabled_skills_json,
+         updated_at = excluded.updated_at`,
+    ).run(nodeId, normCwd, JSON.stringify(cleanEn), JSON.stringify(cleanDis), Date.now());
   }
 
   // ---------- Persistent Model Cache ----------
   getCachedModels(nodeId: string, agent: AgentType): { models: ModelOption[]; live: boolean; updatedAt: number } | null {
     const key = `${nodeId}:${agent}`;
-    const row = this.db
-      .prepare('SELECT models_json, live, updated_at FROM model_cache WHERE cache_key = ?')
+    const row = this.stmt('SELECT models_json, live, updated_at FROM model_cache WHERE cache_key = ?')
       .get(key) as { models_json?: string; live?: number; updated_at?: number } | undefined;
     if (!row) return null;
     const models = parseJson<ModelOption[]>(row.models_json, []);
@@ -1290,16 +1968,14 @@ export class HubStore {
 
   setCachedModels(nodeId: string, agent: AgentType, models: ModelOption[], live: boolean) {
     const key = `${nodeId}:${agent}`;
-    this.db
-      .prepare(
-        `INSERT INTO model_cache (cache_key, models_json, live, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(cache_key) DO UPDATE SET
-           models_json = excluded.models_json,
-           live = excluded.live,
-           updated_at = excluded.updated_at`,
-      )
-      .run(key, JSON.stringify(models), live ? 1 : 0, Date.now());
+    this.stmt(
+      `INSERT INTO model_cache (cache_key, models_json, live, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(cache_key) DO UPDATE SET
+         models_json = excluded.models_json,
+         live = excluded.live,
+         updated_at = excluded.updated_at`,
+    ).run(key, JSON.stringify(models), live ? 1 : 0, Date.now());
   }
 
   // ---------- Saved Agent Config Profiles & Favorite Models ----------
@@ -1328,14 +2004,13 @@ export class HubStore {
   }
 
   listAgentProfiles(): AgentConfigProfileView[] {
-    const rows = this.db
-      .prepare('SELECT * FROM agent_profiles ORDER BY updated_at DESC, created_at DESC')
+    const rows = this.stmt('SELECT * FROM agent_profiles ORDER BY updated_at DESC, created_at DESC')
       .all() as Record<string, unknown>[];
     return rows.map((r) => this.rowToProfileView(r));
   }
 
   getAgentProfileWithSecret(id: string): (AgentConfigProfileView & { apiKey: string }) | null {
-    const row = this.db.prepare('SELECT * FROM agent_profiles WHERE id = ?').get(id) as
+    const row = this.stmt('SELECT * FROM agent_profiles WHERE id = ?').get(id) as
       | Record<string, unknown>
       | undefined;
     if (!row) return null;
@@ -1376,53 +2051,48 @@ export class HubStore {
     };
 
     if (existing) {
-      this.db
-        .prepare(
-          `UPDATE agent_profiles
-           SET name = ?, agent = ?, base_url = ?, api_key = ?, model = ?, one_m = ?, extra_json = ?, updated_at = ?
-           WHERE id = ?`,
-        )
-        .run(
-          input.name.trim() || '未命名配置',
-          agent,
-          input.baseUrl.trim(),
-          nextKey,
-          cleanModel,
-          oneM ? 1 : 0,
-          JSON.stringify(nextExtra),
-          now,
-          id,
-        );
+      this.stmt(
+        `UPDATE agent_profiles
+         SET name = ?, agent = ?, base_url = ?, api_key = ?, model = ?, one_m = ?, extra_json = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(
+        input.name.trim() || '未命名配置',
+        agent,
+        input.baseUrl.trim(),
+        nextKey,
+        cleanModel,
+        oneM ? 1 : 0,
+        JSON.stringify(nextExtra),
+        now,
+        id,
+      );
     } else {
-      this.db
-        .prepare(
-          `INSERT INTO agent_profiles (id, name, agent, base_url, api_key, model, one_m, extra_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          id,
-          input.name.trim() || '未命名配置',
-          agent,
-          input.baseUrl.trim(),
-          nextKey,
-          cleanModel,
-          oneM ? 1 : 0,
-          JSON.stringify(nextExtra),
-          now,
-          now,
-        );
+      this.stmt(
+        `INSERT INTO agent_profiles (id, name, agent, base_url, api_key, model, one_m, extra_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        input.name.trim() || '未命名配置',
+        agent,
+        input.baseUrl.trim(),
+        nextKey,
+        cleanModel,
+        oneM ? 1 : 0,
+        JSON.stringify(nextExtra),
+        now,
+        now,
+      );
     }
     return this.getAgentProfileWithSecret(id)!;
   }
 
   deleteAgentProfile(id: string): boolean {
-    const res = this.db.prepare('DELETE FROM agent_profiles WHERE id = ?').run(id);
+    const res = this.stmt('DELETE FROM agent_profiles WHERE id = ?').run(id);
     return Number(res.changes || 0) > 0;
   }
 
   listFavoriteModels(): Record<string, string[]> {
-    const rows = this.db
-      .prepare('SELECT agent, model FROM favorite_models ORDER BY created_at ASC')
+    const rows = this.stmt('SELECT agent, model FROM favorite_models ORDER BY created_at ASC')
       .all() as Array<{ agent?: string; model?: string }>;
     const out: Record<string, string[]> = {};
     for (const r of rows) {
@@ -1439,8 +2109,7 @@ export class HubStore {
     const ag = String(agent || '').trim().toLowerCase();
     const clean = ag === 'claude' ? String(model || '').trim().replace(/\[1m\]$/i, '').trim() : String(model || '').trim();
     if (!ag || !clean) return this.listFavoriteModels();
-    this.db
-      .prepare('INSERT OR IGNORE INTO favorite_models (agent, model, created_at) VALUES (?, ?, ?)')
+    this.stmt('INSERT OR IGNORE INTO favorite_models (agent, model, created_at) VALUES (?, ?, ?)')
       .run(ag, clean, Date.now());
     return this.listFavoriteModels();
   }
@@ -1449,7 +2118,7 @@ export class HubStore {
     const ag = String(agent || '').trim().toLowerCase();
     const clean = ag === 'claude' ? String(model || '').trim().replace(/\[1m\]$/i, '').trim() : String(model || '').trim();
     if (!ag || !clean) return this.listFavoriteModels();
-    this.db.prepare('DELETE FROM favorite_models WHERE agent = ? AND model = ?').run(ag, clean);
+    this.stmt('DELETE FROM favorite_models WHERE agent = ? AND model = ?').run(ag, clean);
     return this.listFavoriteModels();
   }
 }

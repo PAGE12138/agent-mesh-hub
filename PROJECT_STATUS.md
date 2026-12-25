@@ -576,9 +576,24 @@ agent-mesh-hub/
 - Updated web `src/{store.ts,components/ChatTimeline.tsx,pages/ChatPage.tsx,lib/conversation-markdown.ts}`, `test/chat-pages.test.mjs`, and both handoff documents. Reclaim distant indexed pages without losing active editors or the tail. Copy and export read paginated history independently.
 - Web no-emit and 47/47 source tests passed serially. 1,200 tied messages reduced to 480 cached records in the fixture. Chromium dark/light verified six jumps each, 0px switch drift, complete ordered copy and a matching light-theme download. No production build or deployment. Next: concurrent queue writes.
 
+### 2026-12-25 | Antigravity (`agy`) | SQLite Engine, Index & Long-Term Resource Optimization
+- **Changes**:
+  - `packages/server/src/db/schema.sql` & `packages/server/src/db/store.ts`: tuned WAL PRAGMAs (`synchronous = NORMAL`, `temp_store = MEMORY`, `cache_size = -8000`, `journal_size_limit = 8388608`, `PRAGMA optimize(0x10002)` on open / `PRAGMA optimize` + `wal_checkpoint(TRUNCATE)` on close), added prepared statement caching, replaced full-table indexes with targeted & partial indexes (`idx_conversations_pinned_updated`, `idx_conversations_remote_sid_updated`, `idx_conversations_workspace`, `idx_conversations_node`, `idx_messages_streaming_conv`, `idx_messages_has_attachments`, `idx_delegations_conv_started`, `idx_delegations_running_conv`, `idx_delegations_parent_msg`, `idx_message_requests_user/assistant/created`, `idx_upload_leases_expires`), dropped superseded indexes and empty v0.1 legacy tables in FK order, added `message_requests.created_at` migration & retention pruning, and added `runMaintenance()` / `getDbStats()`.
+  - `packages/server/src/chat/{agent-runner,delegation-runner}.ts`, `packages/server/src/routes/api.ts`, `packages/server/src/ssh/health-probe.ts`, `packages/server/src/deploy/deploy-manager.ts`, `packages/server/src/index.ts`: eliminated 120ms streaming WAL write amplification via `updateMessageLive` / `updateDelegationLive` (in-memory live overlay + 1500ms SQLite checkpoint throttle + `stepsChanged` diff + older step `detail` compaction), throttled background 15s node health-probe disk writes (120s / delta-triggered with live overlay), replaced full-history `listMessages`/`listDelegations` scans with indexed SQL helpers, added bounded eviction on in-memory slash-command & quota caches, and wired periodic idle DB maintenance into the 6h GC loop.
+  - `packages/server/test/db-optimization.test.mjs`: added 5 regression tests covering PRAGMAs, `EXPLAIN QUERY PLAN`, legacy DB upgrade, throttled live streaming/probes, and idle maintenance/VACUUM.
+- **Verification**:
+  - Full `npm run build` (`shared` + `server` + `web`) passed cleanly on `hll-1`; all server tests passed **39/39**.
+  - 200-tick streaming benchmark (~90 KB `steps_json`): latency **206.6 ms → 2.3 ms (90.9× faster)**, WAL writes **4.30 MB → 383 KB (-91.1%)**.
+  - Safe dry-run on a temporary copy of production `agenthub.db`: total footprint **9.56 MB → 5.58 MB (-41.6%, WAL 4.13 MB → 0 B)**, 3 empty legacy tables & 4 obsolete indexes dropped, 100% row counts preserved.
+- **Notes / Next**:
+  - Changes are built and verified in `/mnt/data1T/wjn/Ovis` (no live Hub restart performed; pre-existing uncommitted web changes in `/mnt/data1T/wjn/Ovis` were left untouched). Ready for `:8788` isolated preview and idle-safe deploy to `:8787`.
+
 ### 2026-12-25 | Codex | Isolate concurrent browser queue writes
 - Updated `packages/web/src/store.ts`, `packages/web/test/chat-queues.test.mjs`, `HANDOFF.md` and this log. Per-message keys and per-chat pauses replace shared snapshot writes. Retained legacy reads, storage event sync and in-memory fallback. Concurrent changes to one pause flag are last-write-wins.
 - Three interleaved write cases failed before the fix. Queue tests now pass 7/7, web no-emit and serial source regressions 56/56 pass including parallel DB work. No production build, browser retest, push or deployment. Next: measure the turn index.
 
 ### 2026-12-25 | Codex | Local frontend commit
 - Grouped the web history, Markdown and queue changes, both web test files and handoff notes. Serial web tests passed 17/17. Parallel server work and its log remain outside this commit. Browser queue retest and Hub verification remain pending.
+
+### 2026-12-25 | Codex | Include server changes for GitHub publication
+- Included the SQLite Engine changes and server regression file listed above alongside frontend commit `1ee167d`. Updated both handoff documents. Server no-emit and serial source tests passed (56/56). No deployment or restart; combined Hub build and browser queue retest remain pending.

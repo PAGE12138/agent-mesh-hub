@@ -22,6 +22,7 @@ export interface HeadlessRunCallbacks {
   onUpdate: (state: {
     content: string;
     steps: ChatStep[];
+    stepsChanged?: boolean;
     usage?: MessageUsage | null;
     done?: boolean;
     durationMs?: number;
@@ -700,32 +701,46 @@ async function executeHeadless(opts: HeadlessOptions): Promise<HeadlessRunResult
     for (let i = 0; i < cutoff; i++) {
       const st = steps[i];
       if (st.status === 'running') continue;
+      let nextDetail = st.detail;
       let nextInput = st.inputPreview;
       let nextOutput = st.outputPreview;
+      if (nextDetail && nextDetail.length > 320) {
+        nextDetail = `${nextDetail.slice(0, 300)}\n… [已折叠]`;
+      }
       if (nextInput && nextInput.length > 280) {
         nextInput = `${nextInput.slice(0, 260)}\n… [已折叠]`;
       }
       if (nextOutput && nextOutput.length > 360) {
         nextOutput = `${nextOutput.slice(0, 340)}\n… [已折叠]`;
       }
-      if (nextInput !== st.inputPreview || nextOutput !== st.outputPreview) {
-        steps[i] = { ...st, inputPreview: nextInput, outputPreview: nextOutput };
+      if (nextDetail !== st.detail || nextInput !== st.inputPreview || nextOutput !== st.outputPreview) {
+        steps[i] = { ...st, detail: nextDetail, inputPreview: nextInput, outputPreview: nextOutput };
       }
     }
   };
 
   let lastEmitAt = 0;
   let emitTimer: NodeJS.Timeout | null = null;
+  let lastEmittedSteps: ChatStep[] | null = null;
   const emit = (done = false) => {
     if (emitTimer) {
       clearTimeout(emitTimer);
       emitTimer = null;
     }
     compactOlderSteps();
+    const stepsChanged =
+      done ||
+      !lastEmittedSteps ||
+      lastEmittedSteps.length !== steps.length ||
+      steps.some((s, i) => s !== lastEmittedSteps![i]);
+    if (stepsChanged) {
+      lastEmittedSteps = [...steps];
+    }
     lastEmitAt = Date.now();
     opts.callbacks.onUpdate({
       content,
-      steps: [...steps],
+      steps: lastEmittedSteps!,
+      stepsChanged,
       ...(usage ? { usage: { ...usage } } : {}),
       ...(done ? { done: true, durationMs: Date.now() - startedAt } : {}),
     });

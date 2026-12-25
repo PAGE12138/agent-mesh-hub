@@ -96,7 +96,7 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
-1. **在隔离容器执行 `git status -sb && git log -3 --oneline`，前端第 1–3 项已本地提交，保留并行后端未提交改动。** 接下来检查 `packages/server/src/db/store.ts` 的 listEarlierPages 及消息 GET 路由，量化旧轮次索引开销后优化。先读最新 SQLite Engine 日志，避免重复实现并行的流式写入优化。后续检查附件生命周期和前端分块。发布前复测双标签页新队列，确认新改动已纳入待验收版本。
+1. **在隔离容器执行 `git status -sb && git log -3 --oneline`，前端第 1–3 项为 `1ee167d`，并行后端 SQLite 优化与回归已一起纳入本批提交。** 接下来检查 `packages/server/src/db/store.ts` 的 listEarlierPages 及消息 GET 路由，量化旧轮次索引开销后优化。先读最新 SQLite Engine 日志，避免重复实现并行的流式写入优化。后续检查附件生命周期和前端分块。发布前复测双标签页新队列，确认新改动已纳入待验收版本。
 2. 在 Hub 独立工作目录使用 Node >=22.13 执行 `npm run build && node --test packages/{server,web}/test/*.test.mjs && git diff 88a70c2..HEAD --check`。标准构建必须先更新 shared，再构建 server、web。确认生产产物通过全部回归。不要部署、重启或操作运行库。
 3. 将 Hub 构建及回归结果追加到 `PROJECT_STATUS.md`，更新交接状态。
 

@@ -67,8 +67,14 @@ async function main() {
     try {
       const removed = await cleanupOrphanUploads(store, uploadsDir, gcAbort.signal);
       if (removed) app.log.info({ removed }, 'Cleaned orphaned uploads');
+      if (!gcAbort.signal.aborted) {
+        const dbMaint = store.runMaintenance();
+        if (dbMaint.expiredLeases || dbMaint.prunedRequests || dbMaint.vacuumed) {
+          app.log.info({ dbMaint }, 'SQLite maintenance completed');
+        }
+      }
     } catch (error) {
-      app.log.warn({ error }, 'Upload cleanup failed');
+      app.log.warn({ error }, 'Maintenance / upload cleanup failed');
     } finally {
       gcRunning = false;
     }

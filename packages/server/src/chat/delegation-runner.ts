@@ -126,18 +126,13 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
         // seed the first turn concisely from recent completed exchanges with the same peer agent.
         let effectivePrompt = prompt;
         if (!resumeSessionId && !newSession) {
-          const priorPeer = store
-            .listDelegationsByConversation(conversationId)
-            .filter(
-              (d) =>
-                d.id !== delegation.id &&
-                d.toNodeId === targetNode.id &&
-                d.toAgent === targetAgent &&
-                !d.prompt.startsWith('[SSH] ') &&
-                d.status === 'done' &&
-                (d.prompt.trim() || d.resultText.trim()),
-            )
-            .slice(-4);
+          const priorPeer = store.listRecentPeerDelegations(
+            conversationId,
+            targetNode.id,
+            targetAgent,
+            delegation.id,
+            4,
+          );
           if (priorPeer.length > 0) {
             const transcript = priorPeer
               .map(
@@ -149,6 +144,7 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
           }
         }
 
+        let liveDelegation = delegation;
         const executeOnce = (sid: string | null, runPrompt: string) =>
           runHeadlessAgent({
             store,
@@ -178,13 +174,17 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
                   effectiveCwd,
                 );
               },
-              onUpdate: ({ content, steps }) => {
+              onUpdate: ({ content, steps, stepsChanged }) => {
                 if (subCtrl.signal.aborted) return;
-                const live = store.updateDelegation(delegation.id, {
-                  resultText: content,
-                  steps,
-                });
-                if (live) hubEvents.broadcast('delegation.updated', live);
+                const patch: { resultText?: string; steps?: typeof steps } = {};
+                if (content !== liveDelegation.resultText) patch.resultText = content;
+                if (stepsChanged !== false) patch.steps = steps;
+                if (patch.resultText === undefined && patch.steps === undefined) return;
+                const live = store.updateDelegationLive(liveDelegation, patch, { persistThrottleMs: 1500 });
+                if (live) {
+                  liveDelegation = live;
+                  hubEvents.broadcast('delegation.updated', live);
+                }
               },
             },
           });
