@@ -66,6 +66,7 @@ export interface ChatDraft {
 export const EMPTY_DRAFT: ChatDraft = { text: '', attachments: [], pastedBlocks: [] };
 
 const ERROR_COOLDOWN_MS = 30_000;
+const CHAT_PAGE_SIZE = 120;
 const QUEUE_STORAGE_KEY = 'ovis_queued_by_chat';
 const QUEUE_PAUSED_STORAGE_KEY = 'ovis_queue_paused_by_chat';
 const DRAFTS_STORAGE_KEY = 'ovis_drafts_by_chat';
@@ -222,6 +223,7 @@ interface AppState {
   conversations: ConversationRecord[];
   activeChatId: string | null;
   messagesByChat: Record<string, ChatMessageRecord[]>;
+  messagePagesByChat: Record<string, { hasMore: boolean; nextBefore: string | null; loading: boolean }>;
   queuedByChat: Record<string, QueuedMessage[]>;
   queuePausedByChat: Record<string, boolean>;
   draftsByChat: Record<string, ChatDraft>;
@@ -262,6 +264,7 @@ interface AppState {
   setAgentProfilesCache: (profiles: AgentConfigProfileView[], favorites?: Record<string, string[]>) => void;
   setAgentFetchedModelsCache: (key: string, models: ModelOption[], sourceUrl: string) => void;
   setActiveChatId: (id: string | null) => Promise<void>;
+  loadOlderMessages: (chatId: string) => Promise<void>;
   setSelectedDelegationId: (id: string | null) => void;
   showToast: (msg: string) => void;
 
@@ -307,6 +310,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   conversations: [],
   activeChatId: readInitialActiveChatId(),
   messagesByChat: {},
+  messagePagesByChat: {},
   queuedByChat: readInitialQueuedByChat(),
   queuePausedByChat: readInitialQueuePaused(),
   draftsByChat: readInitialDrafts(),
@@ -509,17 +513,61 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     if (!id) return;
     try {
-      const { conversation, messages } = await api.getChatMessages(id);
+      const { conversation, messages, hasMore, nextBefore } = await api.getChatMessages(id, { limit: CHAT_PAGE_SIZE });
       if (seq !== activeChatReqSeq || get().activeChatId !== id) return;
       const merged = mergeRecent(messages, before, get().messagesByChat[id]);
       set((s) => ({
         loadingChat: false,
         conversations: s.conversations.map(c => c.id === id && c.updatedAt < conversation.updatedAt ? conversation : c),
         messagesByChat: { ...s.messagesByChat, [id]: merged },
+        messagePagesByChat: {
+          ...s.messagePagesByChat,
+          [id]: { hasMore: Boolean(hasMore), nextBefore: nextBefore || null, loading: false },
+        },
         runningChatIds: { ...s.runningChatIds, [id]: merged.some(m => m.status === 'streaming') },
       }));
     } catch {
       if (seq === activeChatReqSeq && get().activeChatId === id) set({ loadFailed: true, loadingChat: false });
+    }
+  },
+
+  loadOlderMessages: async (chatId) => {
+    const page = get().messagePagesByChat[chatId];
+    if (!page || !page.hasMore || page.loading || !page.nextBefore) return;
+    set((s) => ({
+      messagePagesByChat: {
+        ...s.messagePagesByChat,
+        [chatId]: { ...page, loading: true },
+      },
+    }));
+    try {
+      const result = await api.getChatMessages(chatId, { limit: CHAT_PAGE_SIZE, before: page.nextBefore });
+      set((s) => {
+        const existing = s.messagesByChat[chatId] || [];
+        const byId = new Map(existing.map((m) => [m.id, m]));
+        for (const message of result.messages) {
+          if (!byId.has(message.id)) byId.set(message.id, message);
+        }
+        const merged = [...byId.values()].sort((a, b) => a.createdAt - b.createdAt);
+        return {
+          messagesByChat: { ...s.messagesByChat, [chatId]: merged },
+          messagePagesByChat: {
+            ...s.messagePagesByChat,
+            [chatId]: {
+              hasMore: Boolean(result.hasMore),
+              nextBefore: result.nextBefore || null,
+              loading: false,
+            },
+          },
+        };
+      });
+    } catch {
+      set((s) => ({
+        messagePagesByChat: {
+          ...s.messagePagesByChat,
+          [chatId]: { ...page, loading: false },
+        },
+      }));
     }
   },
 
@@ -542,11 +590,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       const [{ nodes }, { workspaces }, { conversations, runningChatIds }, { delegations }, { approvals }, prefetched] =
         await Promise.all([
           api.listNodes(), api.listWorkspaces(), api.listChats(), api.listDelegations(), api.listApprovals(),
-          hint ? api.getChatMessages(hint).catch(() => null) : Promise.resolve(null),
+          hint ? api.getChatMessages(hint, { limit: CHAT_PAGE_SIZE }).catch(() => null) : Promise.resolve(null),
         ]);
       if (seq !== refreshAllReqSeq || selection !== activeChatReqSeq) return;
       const id = hint && conversations.some(c => c.id === hint) ? hint : conversations[0]?.id || null;
-      const result = id && id !== hint ? await api.getChatMessages(id).catch(() => null) : prefetched;
+      const result = id && id !== hint ? await api.getChatMessages(id, { limit: CHAT_PAGE_SIZE }).catch(() => null) : prefetched;
       if (seq !== refreshAllReqSeq || selection !== activeChatReqSeq) return;
       saveActiveChatId(id);
       set(s => {
@@ -567,6 +615,12 @@ export const useAppStore = create<AppState>((set, get) => ({
             return recent && recent.updatedAt > c.updatedAt ? recent : c;
           }),
           messagesByChat: id && merged ? { ...s.messagesByChat, [id]: merged } : s.messagesByChat,
+          messagePagesByChat: id && result
+            ? {
+                ...s.messagePagesByChat,
+                [id]: { hasMore: Boolean(result.hasMore), nextBefore: result.nextBefore || null, loading: false },
+              }
+            : s.messagePagesByChat,
           runningChatIds: running,
         };
       });
@@ -680,6 +734,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => {
       const next = s.conversations.filter((c) => c.id !== id);
       const { [id]: _m, ...restMsgs } = s.messagesByChat;
+      const { [id]: _page, ...restPages } = s.messagePagesByChat;
       const { [id]: _q, ...restQueued } = s.queuedByChat;
       const { [id]: _p, ...restPaused } = s.queuePausedByChat;
       const { [id]: _d, ...restDrafts } = s.draftsByChat;
@@ -697,6 +752,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         conversations: next,
         activeChatId: nextActive,
         messagesByChat: restMsgs,
+        messagePagesByChat: restPages,
         queuedByChat: restQueued,
         queuePausedByChat: restPaused,
         draftsByChat: restDrafts,

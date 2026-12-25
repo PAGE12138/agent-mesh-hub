@@ -466,3 +466,13 @@ agent-mesh-hub/
   - `npm run build` passed for shared, server and web. `node --test packages/server/test/*.test.mjs` passed 10/10. `git diff --check` passed.
 - **Notes / Next**:
   - No live devices or deployment touched. Long-chat message pagination and render virtualization remain open.
+
+### 2026-12-25 | Codex (GPT-6) | paginate long chat history and batch upload reference scans
+- **Changes**:
+  - Added stable SQLite cursor paging for chat messages with bounded REST responses. The web client now loads the latest 120 messages first and can load older pages while preserving the scroll anchor.
+  - Added a batched attachment-reference scan so rollback/edit/delete cleanup checks upload references with one database pass instead of one query per file.
+  - Added a 255-message cursor regression test covering page boundaries and same-timestamp ordering.
+- **Verification**:
+  - `npm run build` passed for shared, server and web. `node --test packages/server/test/*.test.mjs` passed 11/11. `git diff --check` passed.
+- **Notes / Next**:
+  - The initial view is bounded to the newest page. Full virtualization remains a future enhancement for users who load many older pages.

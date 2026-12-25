@@ -533,6 +533,45 @@ export class HubStore {
     return rows.map(rowToMsg);
   }
 
+  listMessagesPage(conversationId: string, limit = 120, beforeId?: string): {
+    messages: ChatMessageRecord[];
+    hasMore: boolean;
+    nextBefore: string | null;
+  } {
+    const size = Math.max(1, Math.min(300, Math.floor(limit) || 120));
+    const cursor = beforeId
+      ? (this.db
+          .prepare('SELECT rowid, created_at FROM chat_messages WHERE conversation_id = ? AND id = ?')
+          .get(conversationId, beforeId) as { rowid?: number; created_at?: number } | undefined)
+      : undefined;
+    if (beforeId && !cursor) return { messages: [], hasMore: false, nextBefore: null };
+
+    const rows = cursor
+      ? (this.db
+          .prepare(
+            `SELECT * FROM chat_messages
+             WHERE conversation_id = ?
+               AND (created_at < ? OR (created_at = ? AND rowid < ?))
+             ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+          )
+          .all(conversationId, Number(cursor.created_at), Number(cursor.created_at), Number(cursor.rowid), size + 1) as Record<
+          string,
+          unknown
+        >[])
+      : (this.db
+          .prepare(
+            'SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+          )
+          .all(conversationId, size + 1) as Record<string, unknown>[]);
+    const hasMore = rows.length > size;
+    const page = rows.slice(0, size).reverse().map(rowToMsg);
+    return {
+      messages: page,
+      hasMore,
+      nextBefore: hasMore ? page[0]?.id || null : null,
+    };
+  }
+
   getMessage(id: string): ChatMessageRecord | null {
     const row = this.db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? rowToMsg(row) : null;
@@ -963,6 +1002,25 @@ export class HubStore {
       .prepare('SELECT COUNT(*) as cnt FROM chat_messages WHERE attachments_json LIKE ?')
       .get(`%${url}%`) as { cnt?: number } | undefined;
     return Number(row?.cnt || 0);
+  }
+
+  referencedAttachmentUrls(urls: Iterable<string>): Set<string> {
+    const wanted = new Set(Array.from(urls).filter((url) => url.startsWith('/api/uploads/')));
+    if (wanted.size === 0) return new Set();
+    const found = new Set<string>();
+    const rows = this.db
+      .prepare("SELECT attachments_json FROM chat_messages WHERE attachments_json LIKE '%/api/uploads/%'")
+      .all() as Array<{ attachments_json?: string }>;
+    for (const row of rows) {
+      try {
+        const attachments = JSON.parse(String(row.attachments_json || '[]')) as Array<{ url?: unknown }>;
+        for (const attachment of attachments) {
+          if (typeof attachment?.url === 'string' && wanted.has(attachment.url)) found.add(attachment.url);
+        }
+      } catch {}
+      if (found.size === wanted.size) break;
+    }
+    return found;
   }
 
   // ---------- Persistent Peer Delegation Sessions (per conversation + node + agent) ----------

@@ -176,6 +176,7 @@ export function ChatPage({
     conversations,
     activeChatId,
     messagesByChat,
+    messagePagesByChat,
     queuedByChat,
     queuePausedByChat,
     draftsByChat,
@@ -190,6 +191,7 @@ export function ChatPage({
     openDelegationDrawer,
     createNewChat,
     setActiveChatId,
+    loadOlderMessages,
     setMessagesLocal,
     upsertMessageLocal,
     enqueueMessage,
@@ -243,6 +245,7 @@ export function ChatPage({
   const hasLoadedChatMessages = !activeChatId || Object.prototype.hasOwnProperty.call(messagesByChat, activeChatId);
   const isLoadingInitialView = !bootstrapped || (Boolean(activeChatId) && !hasLoadedChatMessages);
   const messages = activeChatId ? messagesByChat[activeChatId] || [] : [];
+  const messagePage = activeChatId ? messagePagesByChat[activeChatId] : undefined;
   const chatQueue = activeChatId ? queuedByChat[activeChatId] || [] : [];
   const queuePaused = activeChatId ? Boolean(queuePausedByChat[activeChatId]) : false;
   const streamingMsg = messages.find((m) => m.status === 'streaming') || null;
@@ -404,6 +407,21 @@ export function ChatPage({
       setHighlightedMsgId((cur) => (cur === id ? null : cur));
     }, 1150);
   }, []);
+
+  const handleLoadOlderMessages = useCallback(async () => {
+    if (!activeChatId || !messagePage?.hasMore || messagePage.loading) return;
+    const requestedChatId = activeChatId;
+    const container = scrollContainerRef.current;
+    const previousHeight = container?.scrollHeight || 0;
+    const previousTop = container?.scrollTop || 0;
+    await loadOlderMessages(requestedChatId);
+    if (useAppStore.getState().activeChatId !== requestedChatId) return;
+    requestAnimationFrame(() => {
+      if (useAppStore.getState().activeChatId !== requestedChatId) return;
+      if (!container) return;
+      container.scrollTop = previousTop + (container.scrollHeight - previousHeight);
+    });
+  }, [activeChatId, loadOlderMessages, messagePage?.hasMore, messagePage?.loading]);
 
   useEffect(
     () => () => {
@@ -1536,6 +1554,18 @@ export function ChatPage({
             </motion.div>
           ) : (
             <div className="space-y-8 pb-6">
+              {messagePage?.hasMore && (
+                <div className="flex justify-center pb-1">
+                  <button
+                    type="button"
+                    disabled={messagePage.loading}
+                    onClick={() => void handleLoadOlderMessages()}
+                    className="ovis-pill-surface shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-[11px] text-zinc-400 transition-colors hover:text-zinc-100 disabled:opacity-50"
+                  >
+                    {messagePage.loading ? '加载中...' : '加载更早消息'}
+                  </button>
+                </div>
+              )}
               {messages.map((msg) =>
                 msg.role === 'user' ? (
                   <div

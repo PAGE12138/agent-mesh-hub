@@ -729,15 +729,16 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     return urls;
   };
   const cleanupDetachedUploadUrls = (candidateUrls: Iterable<string>) => {
-    for (const url of candidateUrls) {
-      if (store.countAttachmentRefs(url) === 0) {
-        const fname = path.basename(url);
-        if (/^[a-zA-Z0-9._-]+$/.test(fname) && !fname.includes('..')) {
-          try {
-            const p = path.join(uploadsDir, fname);
-            if (existsSync(p)) unlinkSync(p);
-          } catch {}
-        }
+    const candidates = Array.from(candidateUrls);
+    const referenced = store.referencedAttachmentUrls(candidates);
+    for (const url of candidates) {
+      if (referenced.has(url)) continue;
+      const fname = path.basename(url);
+      if (/^[a-zA-Z0-9._-]+$/.test(fname) && !fname.includes('..')) {
+        try {
+          const p = path.join(uploadsDir, fname);
+          if (existsSync(p)) unlinkSync(p);
+        } catch {}
       }
     }
   };
@@ -1193,7 +1194,16 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const { id } = request.params as { id: string };
     const conv = store.getConversation(id);
     if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
-    return { conversation: conv, messages: store.listMessages(id) };
+    const q = request.query as { limit?: string; before?: string };
+    if (q.limit !== undefined) {
+      const limit = Number(q.limit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 300) {
+        return reply.code(400).send({ error: 'limit must be an integer between 1 and 300' });
+      }
+      const page = store.listMessagesPage(id, limit, String(q.before || '').trim() || undefined);
+      return { conversation: conv, ...page };
+    }
+    return { conversation: conv, messages: store.listMessages(id), hasMore: false, nextBefore: null };
   });
 
   app.post('/api/chats/:id/abort', async (request) => {

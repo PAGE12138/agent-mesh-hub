@@ -48,6 +48,25 @@ test('bounded history sync keeps message IDs, metadata, workspace and prior turn
   assert.equal(db.listMessages(chat.id).length, 242);
 });
 
+test('message history pages newest-first with a stable cursor', t => {
+  const { db, chat, message } = fixture(t);
+  const all = Array.from({ length: 255 }, (_, i) => message(i % 2 ? 'assistant' : 'user', 'page ' + i));
+  const first = db.listMessagesPage(chat.id, 120);
+  assert.equal(first.messages.length, 120);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(first.messages.map((m) => m.id), all.slice(-120).map((m) => m.id));
+
+  const second = db.listMessagesPage(chat.id, 120, first.nextBefore);
+  assert.equal(second.messages.length, 120);
+  assert.equal(second.hasMore, true);
+  assert.deepEqual(second.messages.map((m) => m.id), all.slice(-240, -120).map((m) => m.id));
+
+  const third = db.listMessagesPage(chat.id, 120, second.nextBefore);
+  assert.equal(third.messages.length, 15);
+  assert.equal(third.hasMore, false);
+  assert.deepEqual(third.messages.map((m) => m.id), all.slice(0, 15).map((m) => m.id));
+});
+
 test('a queued request is idempotent and invalid rollback cannot stop a live turn', async t => {
   const gate = Promise.withResolvers();
   const { db, chat, post } = fixture(t, async () => gate.promise);

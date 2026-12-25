@@ -247,10 +247,18 @@ export const api = {
       body: JSON.stringify(body),
     }),
   deleteChat: (id: string) => req<{ ok: boolean }>(`/api/chats/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  getChatMessages: (id: string) =>
-    req<{ conversation: ConversationRecord; messages: ChatMessageRecord[] }>(
-      `/api/chats/${encodeURIComponent(id)}/messages`,
-    ),
+  getChatMessages: (id: string, page?: { limit?: number; before?: string }) => {
+    const query = new URLSearchParams();
+    if (page?.limit) query.set('limit', String(page.limit));
+    if (page?.before) query.set('before', page.before);
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return req<{
+      conversation: ConversationRecord;
+      messages: ChatMessageRecord[];
+      hasMore?: boolean;
+      nextBefore?: string | null;
+    }>(`/api/chats/${encodeURIComponent(id)}/messages${suffix}`);
+  },
   sendMessage: (
     id: string,
     body: {
