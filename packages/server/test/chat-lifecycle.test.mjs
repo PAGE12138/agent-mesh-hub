@@ -11,6 +11,7 @@ const data = mkdtempSync(join(tmpdir(), 'ovis-chat-'));
 process.env.HUB_DATA_DIR = data;
 after(() => rmSync(data, { recursive: true, force: true }));
 const { registerApiRoutes } = await import('../dist/routes/api.js');
+const { withNodeCapacity } = await import('../dist/chat/node-scheduler.js');
 
 function fixture(t, stream = async () => ({ code: 0, stderr: '' })) {
   const db = new HubStore(':memory:');
@@ -65,6 +66,42 @@ test('message history pages newest-first with a stable cursor', t => {
   assert.equal(third.messages.length, 15);
   assert.equal(third.hasMore, false);
   assert.deepEqual(third.messages.map((m) => m.id), all.slice(0, 15).map((m) => m.id));
+});
+
+test('node scheduler enforces capacity and rejects nested saturation', async () => {
+  const node = { maxConcurrency: 1 };
+  const store = { getNode: () => node };
+  let active = 0;
+  let peak = 0;
+  let started = 0;
+  const firstGate = Promise.withResolvers();
+  const run = async () => {
+    started++;
+    active++;
+    peak = Math.max(peak, active);
+    await firstGate.promise;
+    active--;
+  };
+
+  const first = withNodeCapacity(store, 'node', undefined, false, run);
+  await delay(5);
+  const second = withNodeCapacity(store, 'node', undefined, false, run);
+  await delay(10);
+  assert.equal(started, 1);
+  assert.equal(peak, 1);
+  firstGate.resolve();
+  await Promise.all([first, second]);
+  assert.equal(peak, 1);
+
+  const nestedGate = Promise.withResolvers();
+  const running = withNodeCapacity(store, 'node', undefined, false, async () => nestedGate.promise);
+  await delay(5);
+  await assert.rejects(
+    withNodeCapacity(store, 'node', undefined, true, async () => undefined),
+    /并发上限/,
+  );
+  nestedGate.resolve();
+  await running;
 });
 
 test('a queued request is idempotent and invalid rollback cannot stop a live turn', async t => {

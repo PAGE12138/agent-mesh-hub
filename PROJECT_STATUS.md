@@ -473,6 +473,6 @@ agent-mesh-hub/
   - Added a batched attachment-reference scan so rollback/edit/delete cleanup checks upload references with one database pass instead of one query per file.
   - Added a 255-message cursor regression test covering page boundaries and same-timestamp ordering.
 - **Verification**:
-  - `npm run build` passed for shared, server and web. `node --test packages/server/test/*.test.mjs` passed 11/11. `git diff --check` passed.
+  - `npm run build` passed for shared, server and web. `node --test packages/server/test/*.test.mjs` passed 12/12. `git diff --check` passed.
 - **Notes / Next**:
   - The initial view is bounded to the newest page. Full virtualization remains a future enhancement for users who load many older pages.
