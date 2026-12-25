@@ -1,3 +1,4 @@
+import { createMessageDecoder } from '@agenthub/shared';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
@@ -81,6 +82,31 @@ export function App() {
     setSseConnected,
     showToast,
   } = useAppStore();
+
+  useEffect(() => {
+    let last = '';
+    const renew = (force = false) => {
+      const { queuedByChat, draftsByChat } = useAppStore.getState();
+      const items = [...Object.values(draftsByChat), ...Object.values(queuedByChat).flat()];
+      const urls = [...new Set(items.flatMap(item => (item.attachments || []).map(a => a.url)))].sort();
+      const key = urls.join('\n');
+      if (!force && key === last) return;
+      last = key;
+      for (let i = 0; i < urls.length; i += 128) {
+        void api.renewUploads(urls.slice(i, i + 128)).catch(() => { last = ''; });
+      }
+    };
+    renew();
+    const unsubscribe = useAppStore.subscribe((state, prev) => {
+      if (state.sseConnected && !prev.sseConnected) renew(true);
+      else if (state.queuedByChat !== prev.queuedByChat || state.draftsByChat !== prev.draftsByChat) renew();
+    });
+    const timer = window.setInterval(() => renew(true), 6 * 60 * 60 * 1000);
+    return () => {
+      unsubscribe();
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const [connectOpen, setConnectOpen] = useState(false);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
@@ -176,7 +202,8 @@ export function App() {
 
   useEffect(() => {
     void refreshAll();
-    const es = new EventSource('/api/events');
+    const es = new EventSource('/api/events?delta=1');
+    let decode = createMessageDecoder();
     const pendingStreamingMsgs = new Map<string, ChatMessageRecord>();
     let flushTimer: number | null = null;
 
@@ -189,6 +216,8 @@ export function App() {
     };
 
     es.onopen = () => {
+      decode = createMessageDecoder();
+      pendingStreamingMsgs.clear();
       if (hasConnectedOnceRef.current) {
         void refreshAll();
       } else {
@@ -205,7 +234,8 @@ export function App() {
         if (msg.type === 'node.updated') upsertNodeLocal(msg.payload as NodeRecord);
         if (msg.type === 'conversation.updated') upsertConversationLocal(msg.payload as ConversationRecord);
         if (msg.type === 'message.updated') {
-          const payload = msg.payload as ChatMessageRecord;
+          const payload = decode(msg.payload as Parameters<typeof decode>[0]);
+          if (!payload) return;
           if (payload.status === 'streaming') {
             pendingStreamingMsgs.set(payload.id, payload);
             if (flushTimer === null) {

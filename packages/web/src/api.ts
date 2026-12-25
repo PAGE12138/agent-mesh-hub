@@ -277,6 +277,8 @@ export const api = {
       `/api/chats/${encodeURIComponent(id)}/messages`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  renewUploads: (urls: string[]) =>
+    req<{ renewed: number }>('/api/uploads/renew', { method: 'POST', body: JSON.stringify({ urls }) }),
   uploadImage: (body: { name?: string; mimeType: string; dataBase64: string }) =>
     req<{ attachment: ChatAttachment }>('/api/uploads/image', {
       method: 'POST',

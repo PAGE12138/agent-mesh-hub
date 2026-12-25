@@ -158,3 +158,9 @@ CREATE TABLE IF NOT EXISTS favorite_models (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (agent, model)
 );
+
+-- Browser drafts and queues can outlive the normal orphan grace period.
+CREATE TABLE IF NOT EXISTS upload_leases (
+  url TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL
+);

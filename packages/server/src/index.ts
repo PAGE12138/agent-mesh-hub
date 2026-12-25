@@ -1,8 +1,9 @@
+import { cleanupOrphanUploads } from './upload-cleanup.js';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import path from 'node:path';
-import { existsSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
 import { HubStore } from './db/store.js';
@@ -16,27 +17,6 @@ import { approvalRegistry } from './chat/approval-registry.js';
 import type { ServerResponse } from 'node:http';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-function cleanupOrphanUploads(store: HubStore, uploadsDir: string, minAgeMs = 24 * 60 * 60 * 1000): number {
-  if (!existsSync(uploadsDir)) return 0;
-  const now = Date.now();
-  let removed = 0;
-  try {
-    for (const name of readdirSync(uploadsDir)) {
-      if (!name || name.startsWith('.')) continue;
-      const fullPath = path.join(uploadsDir, name);
-      try {
-        const st = statSync(fullPath);
-        if (!st.isFile() || now - st.mtimeMs < minAgeMs) continue;
-        if (store.countAttachmentRefs(`/api/uploads/${name}`) === 0) {
-          unlinkSync(fullPath);
-          removed++;
-        }
-      } catch {}
-    }
-  } catch {}
-  return removed;
-}
 
 async function main() {
   const app = Fastify({ logger: { level: 'info' } });
@@ -72,10 +52,18 @@ async function main() {
 
   const stopProbes = startHealthProbeLoop(pools, store, config.probeIntervalMs);
   const uploadsDir = path.join(config.dataDir, 'uploads');
-  const runUploadGc = () => {
-    const removed = cleanupOrphanUploads(store, uploadsDir);
-    if (removed > 0) {
-      app.log.info(`Cleaned up ${removed} orphaned upload file(s)`);
+  const gcAbort = new AbortController();
+  let gcRunning = false;
+  const runUploadGc = async () => {
+    if (gcRunning || gcAbort.signal.aborted) return;
+    gcRunning = true;
+    try {
+      const removed = await cleanupOrphanUploads(store, uploadsDir, gcAbort.signal);
+      if (removed) app.log.info({ removed }, 'Cleaned orphaned uploads');
+    } catch (error) {
+      app.log.warn({ error }, 'Upload cleanup failed');
+    } finally {
+      gcRunning = false;
     }
   };
   const bootUploadGcTimer = setTimeout(runUploadGc, 10_000);
@@ -87,6 +75,7 @@ async function main() {
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    gcAbort.abort();
     clearTimeout(bootUploadGcTimer);
     clearInterval(periodicUploadGcTimer);
     stopProbes();

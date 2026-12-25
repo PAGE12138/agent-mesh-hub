@@ -1,3 +1,5 @@
+export { createMessageEncoder, createMessageDecoder } from './message-stream.js';
+
 export type NodeStatus = 'online' | 'offline' | 'degraded';
 export type AgentType = 'agy' | 'claude' | 'codex' | 'penguin';
 export type PermissionMode = 'auto' | 'ask';

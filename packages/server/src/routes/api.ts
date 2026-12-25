@@ -1,3 +1,4 @@
+import { createMessageEncoder, type ChatMessageRecord } from '@agenthub/shared';
 import type { FastifyInstance } from 'fastify';
 import type { ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
@@ -124,16 +125,23 @@ export function registerApiRoutes(
       Connection: 'keep-alive',
     });
     sseResponses?.add(reply.raw);
+    const encode = (request.query as { delta?: string }).delta === '1' ? createMessageEncoder() : null;
     const safeWrite = (chunk: string) => {
       if (reply.raw.destroyed || reply.raw.writableEnded) return;
       try {
-        reply.raw.write(chunk);
-      } catch {}
+        // Reconnecting clients reload the current snapshot. Never drop a delta
+        // while continuing to send frames based on it.
+        if (reply.raw.writableLength > 2 * 1024 * 1024) reply.raw.destroy();
+        else reply.raw.write(chunk);
+      } catch { reply.raw.destroy(); }
     };
     safeWrite(`data: ${JSON.stringify({ type: 'connected', ts: Date.now() })}\n\n`);
 
     const onEvent = (ev: HubBroadcastEvent) => {
-      safeWrite(`data: ${JSON.stringify(ev)}\n\n`);
+      const frame = encode && ev.type === 'message.updated'
+        ? { ...ev, payload: encode(ev.payload as ChatMessageRecord) }
+        : ev;
+      safeWrite(`data: ${JSON.stringify(frame)}\n\n`);
     };
     const keepalive = setInterval(() => {
       safeWrite(': keepalive\n\n');
@@ -717,6 +725,18 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
   // ---------- Image & Generic File Uploads for Multimodal Chat ----------
   const uploadsDir = path.join(config.dataDir, 'uploads');
+  function uploadExists(url: unknown): url is string {
+    if (typeof url !== 'string' || url.length > 255 || !/^\/api\/uploads\/[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+$/.test(url)) return false;
+    return statSync(path.join(uploadsDir, path.basename(url)), { throwIfNoEntry: false })?.isFile() === true;
+  }
+  app.post('/api/uploads/renew', async (request, reply) => {
+    const urls = (request.body as { urls?: unknown } | null)?.urls;
+    if (!Array.isArray(urls) || urls.length > 128) return reply.code(400).send({ error: 'Invalid upload list' });
+    const existing = [...new Set(urls)].filter(uploadExists);
+    if (existing.length) store.renewUploadLeases(existing);
+    return { renewed: existing.length };
+  });
+
   const collectUploadUrls = (msgs: Array<{ attachments?: ChatAttachment[] }>) => {
     const urls = new Set<string>();
     for (const m of msgs) {
@@ -734,7 +754,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     for (const url of candidates) {
       if (referenced.has(url)) continue;
       const fname = path.basename(url);
-      if (/^[a-zA-Z0-9._-]+$/.test(fname) && !fname.includes('..')) {
+      if (url === '/api/uploads/' + fname && /^[a-zA-Z0-9._-]+$/.test(fname) && !fname.includes('..')) {
         try {
           const p = path.join(uploadsDir, fname);
           if (existsSync(p)) unlinkSync(p);
@@ -1610,6 +1630,9 @@ Start-Sleep -Milliseconds 600
           .filter((a) => a && typeof a.url === 'string' && a.url.startsWith('/api/uploads/'))
           .slice(0, 10)
       : [];
+    if (attachments.some(a => !uploadExists(a.url))) {
+      return reply.code(400).send({ error: '附件已失效，请重新上传' });
+    }
     const hasGenericFiles = attachments.some((a) => a.kind === 'file');
     const defaultAttPrompt =
       attachments.length > 0

@@ -638,23 +638,22 @@ export class HubStore {
       durationMs: number | null;
     }>,
   ): ChatMessageRecord | null {
-    const existing = this.getMessage(id);
-    if (!existing) return null;
-    const nextUsage = patch.usage !== undefined ? patch.usage : existing.usage ?? null;
-    this.db
-      .prepare(
-        `UPDATE chat_messages SET content = ?, steps_json = ?, usage_json = ?, status = ?, error = ?, duration_ms = ?
-         WHERE id = ?`,
-      )
-      .run(
-        patch.content !== undefined ? patch.content : existing.content,
-        patch.steps !== undefined ? JSON.stringify(patch.steps) : JSON.stringify(existing.steps),
-        nextUsage ? JSON.stringify(nextUsage) : null,
-        patch.status ?? existing.status,
-        patch.error !== undefined ? patch.error : existing.error,
-        patch.durationMs !== undefined ? patch.durationMs : existing.durationMs,
-        id,
-      );
+    // Leave omitted fields in SQLite, including large step arrays.
+    const fields: string[] = [];
+    const values: Array<string | number | null> = [];
+    const add = (column: string, value: string | number | null) => {
+      fields.push(column + ' = ?');
+      values.push(value);
+    };
+    if (patch.content !== undefined) add('content', patch.content);
+    if (patch.steps !== undefined) add('steps_json', JSON.stringify(patch.steps));
+    if (patch.usage !== undefined) add('usage_json', patch.usage ? JSON.stringify(patch.usage) : null);
+    if (patch.status !== undefined) add('status', patch.status);
+    if (patch.error !== undefined) add('error', patch.error);
+    if (patch.durationMs !== undefined) add('duration_ms', patch.durationMs);
+    if (fields.length) {
+      this.db.prepare('UPDATE chat_messages SET ' + fields.join(', ') + ' WHERE id = ?').run(...values, id);
+    }
     return this.getMessage(id);
   }
 
@@ -1004,13 +1003,32 @@ export class HubStore {
     return Number(row?.cnt || 0);
   }
 
+  renewUploadLeases(urls: string[]) {
+    const expires = Date.now() + 30 * 86_400_000;
+    const renew = this.db.prepare(
+      'INSERT INTO upload_leases (url, expires_at) VALUES (?, ?) ON CONFLICT(url) DO UPDATE SET expires_at = excluded.expires_at',
+    );
+    this.runInTx(() => {
+      for (const url of urls) renew.run(url, expires);
+    });
+  }
+
+  expireUploadLeases(now: number) {
+    this.db.prepare('DELETE FROM upload_leases WHERE expires_at <= ?').run(now);
+  }
+
   referencedAttachmentUrls(urls: Iterable<string>): Set<string> {
     const wanted = new Set(Array.from(urls).filter((url) => url.startsWith('/api/uploads/')));
     if (wanted.size === 0) return new Set();
     const found = new Set<string>();
+    const leased = this.db.prepare(
+      'SELECT url FROM upload_leases WHERE url IN (SELECT value FROM json_each(?)) AND expires_at > ?',
+    );
+    for (const row of leased.iterate(JSON.stringify([...wanted]), Date.now())) found.add(String(row.url));
+    if (found.size === wanted.size) return found;
     const rows = this.db
       .prepare("SELECT attachments_json FROM chat_messages WHERE attachments_json LIKE '%/api/uploads/%'")
-      .all() as Array<{ attachments_json?: string }>;
+      .iterate() as Iterable<{ attachments_json?: string }>;
     for (const row of rows) {
       try {
         const attachments = JSON.parse(String(row.attachments_json || '[]')) as Array<{ url?: unknown }>;
