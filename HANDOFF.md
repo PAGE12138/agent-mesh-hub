@@ -58,6 +58,7 @@
 
 ## 3. 已运行验证与真实结果
 
+- 隔离容器续接：确认本地 `main` 为 `1eca2ef`，比本地跟踪的 `origin/main`（`88a70c2`）多 `d3e47ad`、`1eca2ef` 两次提交。复跑三包 `tsc --noEmit`、源码回归 45/45 和 `git diff 88a70c2..HEAD --check` 均通过。仅含这两次提交的增量包已在只有基线历史的临时本地仓库中导入，`git fsck`、提交与文件树比对均通过。包不含本轮未提交的文档更新。未访问 Hub 或 GitHub。
 - 当前为隔离容器，Node 22.24.0，未连接 Hub、其他设备或 GitHub。使用临时路径映射让三包 `tsc --noEmit` 检查本次 shared 源码，全部通过。用 `node --experimental-transform-types --import ./.git/ovis-history/source.mjs --test packages/{server,web}/test/*.test.mjs` 将测试中的 dist 引用转到本次源码，45/45 通过。只有 Node 实验特性警告。Git 空白检查通过。没有执行生产构建、部署或重启。
 - `bash .git/ovis-history/bench.sh` 在本容器用 Chromium 1440×900、Vite 中间件、内存 SQLite、模拟设备和 400 条同时间戳消息，对照 `88a70c2` 与本次源码。两种主题各 3 次切换，最长任务从 254–362ms 降至 54–120ms，首屏主区 DOM 从 4,980 降至 583，加载四页后从 16,181 降至 748。连续滚动遍历 400 条，顺序正确，主区峰值 795，导航浮层关闭。切换 0px，补页偏差约 0.17px，行高变化及阅读旧消息期间的 SSE 追加均为 0px。
 - 两种主题均验证了从尾页跳到第 12 号消息只发 1 个旧页请求、返回 290 再跳到 100、补齐全部页、切换草稿、编辑中滚出视口再返回、底部流式跟随、界面分支与回滚。最初连续跳转出现 `locator.evaluate: Timeout 5500ms exceeded`，已修复补页滚动事件覆盖定位的问题。另一次高度变化断言失败，改用 ResizeObserver 的 border-box 后通过。临时测试工具仅在本地 `.git/ovis-history/`，未入库，其他环境请使用下节标准命令。
@@ -82,9 +83,9 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
-1. **先在有 Hub 权限的环境核对 `git status -sb && git log -3 --oneline`。** 确保包含 `d3e47ad` 和随后的交接文档提交。本次已完成第 11 项源码和隔离测试，无需重新实现。仍在隔离容器时不要访问宿主、远端或跨设备 MCP。
+1. **在 Hub 独立工作目录核对 `git status -sb && git log -3 --oneline`。** 用户授权后已非强制推送 `d3e47ad` 和 `1eca2ef` 至 GitHub main，并核对远端 SHA。确认 Hub 已包含这两次提交再继续；若有并行改动，不覆盖现有工作。无需再导入离线包或重复推送。
 2. 在 Hub 独立工作目录使用 Node >=22.13 执行 `npm run build && node --test packages/{server,web}/test/*.test.mjs && git diff 88a70c2..HEAD --check`。标准构建必须先更新 shared，再构建 server、web。确认生产产物通过全部回归。不要部署、重启或操作运行库。
-3. 在允许访问 GitHub 的环境核对官方远端当前提交，处理可能出现的并行改动，然后正常非强制推送两次本地提交，核对 `git ls-remote origin refs/heads/main` 与本地 SHA，更新开发日志。当前只确认本地跟踪分支 `origin/main` 为 `88a70c2`。
+3. 将 Hub 构建及回归结果追加到 `PROJECT_STATUS.md`，更新交接状态。
 
 ## 5. 关键约束与已排雷结论
 
