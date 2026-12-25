@@ -14,6 +14,7 @@ import {
   type SyncedRemoteSkillInfo,
 } from '../skills/hub-skills.js';
 import { config } from '../config.js';
+import { withNodeCapacity } from './node-scheduler.js';
 
 export interface HeadlessRunCallbacks {
   onSessionId?: (sid: string) => void;
@@ -429,7 +430,8 @@ function buildSystemPrompt(opts: {
     .join('\n');
 }
 
-export async function runHeadlessAgent(opts: {
+interface HeadlessOptions {
+  nested?: boolean;
   store: HubStore;
   pools: SshPoolManager;
   node: NodeRecord;
@@ -448,7 +450,14 @@ export async function runHeadlessAgent(opts: {
   depth?: number;
   signal?: AbortSignal;
   callbacks: HeadlessRunCallbacks;
-}): Promise<HeadlessRunResult> {
+}
+
+export function runHeadlessAgent(opts: HeadlessOptions): Promise<HeadlessRunResult> {
+  return withNodeCapacity(opts.store, opts.node.id, opts.signal, !!opts.nested, () =>
+    executeHeadless({ ...opts, node: opts.store.getNode(opts.node.id)! }));
+}
+
+async function executeHeadless(opts: HeadlessOptions): Promise<HeadlessRunResult> {
   const startedAt = Date.now();
   const runId = randomBytes(5).toString('hex');
   const tmpDir = `/tmp/agenthub-chat/${runId}`;
@@ -825,7 +834,7 @@ if (Test-Path $pf) {
     };
 
     const safeCwd = posixPathExpr(opts.cwd);
-    const cdSafe = `TARGET_CWD=${safeCwd}; [ -d "$TARGET_CWD" ] || TARGET_CWD="$HOME"; cd "$TARGET_CWD"`;
+    const cdSafe = `TARGET_CWD=${safeCwd}; [ -d "$TARGET_CWD" ] && cd "$TARGET_CWD" || { echo "工作目录不存在或无法进入: $TARGET_CWD" >&2; exit 72; }`;
     const pidWrap = `echo $$ > ${shellQuote(`${tmpDir}/pid`)}; `;
     const memPrefix = opts.node.lowMemoryMode ? 'NODE_OPTIONS="--max-old-space-size=256" ' : '';
     const envInit =
@@ -931,8 +940,8 @@ ${opts.agent === 'agy' ? `try { & agy mcp add --type http --header ${psSingleQuo
         `[System.IO.File]::WriteAllText((Join-Path $dir 'pid'), [string]$PID)`,
         `$reqCwd = ${psSingleQuote(opts.cwd || '~')}`,
         `if ($reqCwd -eq '~' -or [string]::IsNullOrWhiteSpace($reqCwd)) { $targetCwd = $env:USERPROFILE } elseif ($reqCwd.StartsWith('~/') -or $reqCwd.StartsWith('~\\')) { $targetCwd = Join-Path $env:USERPROFILE $reqCwd.Substring(2) } else { $targetCwd = $reqCwd }`,
-        `if (-not (Test-Path -LiteralPath $targetCwd -PathType Container)) { $targetCwd = $env:USERPROFILE }`,
-        `Set-Location -LiteralPath $targetCwd`,
+        `if (-not (Test-Path -LiteralPath $targetCwd -PathType Container)) { throw "工作目录不存在: $targetCwd" }`,
+        `Set-Location -LiteralPath $targetCwd -ErrorAction Stop`,
       ].join('\n');
 
       if (opts.agent === 'agy') {

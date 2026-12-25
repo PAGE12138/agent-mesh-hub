@@ -636,7 +636,7 @@ export function TerminalPanel({
           </button>
           <button
             type="button"
-            disabled={!activeSession || reconnecting}
+            disabled={!activeSession || activeSession.status === 'connecting' || reconnecting}
             onClick={() => void handleReconnect()}
             title="重连当前终端"
             className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 disabled:opacity-35 cursor-pointer"

@@ -383,6 +383,13 @@ export class HubStore {
     return !!this.db.prepare("SELECT 1 FROM chat_messages WHERE conversation_id = ? AND status = 'streaming' LIMIT 1").get(id);
   }
 
+  runningDelegationsOnNode(nodeId: string) {
+    return this.db
+      .prepare("SELECT id FROM delegations WHERE status = 'running' AND (to_node_id = ? OR from_node_id = ?)")
+      .all(nodeId, nodeId)
+      .map(row => String(row.id));
+  }
+
   hasRunningPeer(id: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM delegations WHERE conversation_id = ? AND status = 'running' AND prompt NOT LIKE '[SSH] %' LIMIT 1").get(id);
   }

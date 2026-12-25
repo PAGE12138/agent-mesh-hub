@@ -17,6 +17,8 @@ const MAX_IDLE_DETACHED_MS = 12 * 60 * 60 * 1000;
 const TERMINAL_GC_INTERVAL_MS = 5 * 60 * 1000;
 
 interface LiveTerminalSession {
+  generation: number;
+  cancelCd?: () => void;
   id: string;
   nodeId: string;
   nodeName: string;
@@ -139,6 +141,8 @@ export class TerminalManager {
   }
 
   private async attachRemoteShell(s: LiveTerminalSession, node: NodeRecord) {
+    const generation = ++s.generation;
+    s.cancelCd?.();
     if (s.closeSsh) {
       try {
         s.closeSsh();
@@ -162,7 +166,7 @@ export class TerminalManager {
       });
 
       // Session might have been deleted while connecting
-      if (!this.sessions.has(s.id)) {
+      if (s.generation !== generation || !this.sessions.has(s.id)) {
         close();
         return;
       }
@@ -174,9 +178,10 @@ export class TerminalManager {
       this.broadcast(s, { type: 'status', session: this.toSummary(s) });
 
       let sentInitialCd = false;
-      const cdCmd = buildInitialCdCommand(s.cwd, winNode);
+      const initialDir = s.cwd;
+      const cdCmd = buildInitialCdCommand(initialDir, winNode);
       const triggerCdOnce = () => {
-        if (sentInitialCd || !cdCmd || s.stream !== stream) return;
+        if (sentInitialCd || !cdCmd || s.stream !== stream || s.cancelCd || s.cwd !== initialDir) return;
         sentInitialCd = true;
         try {
           stream.write(cdCmd);
@@ -214,6 +219,7 @@ export class TerminalManager {
       stream.on('close', () => {
         if (cdTimer) clearTimeout(cdTimer);
         if (s.stream !== stream) return;
+        s.cancelCd?.();
         const tail = s.decoder.end();
         if (tail) {
           this.appendScrollback(s, tail);
@@ -229,14 +235,16 @@ export class TerminalManager {
       stream.on('error', (err: Error) => {
         if (cdTimer) clearTimeout(cdTimer);
         if (s.stream !== stream) return;
+        s.cancelCd?.();
         s.error = err.message || 'SSH 终端连接异常';
         s.status = 'error';
         s.stream = null;
         s.closeSsh = null;
+        close();
         this.broadcast(s, { type: 'status', session: this.toSummary(s) });
       });
     } catch (err) {
-      if (!this.sessions.has(s.id)) return;
+      if (s.generation !== generation || !this.sessions.has(s.id)) return;
       s.status = 'error';
       s.error = err instanceof Error ? err.message : String(err);
       const errLine = `\r\n\x1b[31m[终端连接失败] ${s.error}\x1b[0m\r\n`;
@@ -266,6 +274,7 @@ export class TerminalManager {
     const now = Date.now();
 
     const session: LiveTerminalSession = {
+      generation: 0,
       id,
       nodeId: node.id,
       nodeName: node.name,
@@ -326,21 +335,45 @@ export class TerminalManager {
     }
   }
 
-  cd(id: string, cwd: string): TerminalSessionSummary {
+  async cd(id: string, cwd: string): Promise<TerminalSessionSummary> {
     const s = this.sessions.get(id);
     if (!s) throw new Error('终端会话不存在');
     const node = this.store.getNode(s.nodeId);
     const winNode = node ? isWindowsNode(node) : false;
     const clean = String(cwd || '~').trim() || '~';
     const shortDir = clean === '~' ? '~' : clean.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || clean;
+    const stream = s.stream;
+    if (!stream || s.status !== 'running') throw new Error('终端尚未连接');
+    if (s.cancelCd) throw new Error('正在切换目录');
+    const marker = 'ovis-cd-' + randomBytes(8).toString('hex');
+    const command = buildSyncCdCommand(clean, winNode).trimEnd();
+    const line = winNode
+      ? command + ' && echo ' + marker + '\r'
+      : command + " && printf '\\n%s\\n' " + shellQuote(marker) + '\n';
+    await new Promise<void>((resolve, reject) => {
+      let output = '';
+      const finish = (err?: Error) => {
+        clearTimeout(timer);
+        stream.off('data', onData);
+        s.cancelCd = undefined;
+        if (err) reject(err);
+        else resolve();
+      };
+      const onData = (buf: Buffer) => {
+        output += buf.toString('utf8');
+        // Match a standalone acknowledgement, never the echoed command.
+        if (output.replace(/\r/g, '').split('\n').slice(0, -1).includes(marker)) finish();
+        output = output.slice(-256);
+      };
+      const timer = setTimeout(() => finish(new Error('终端未确认目录切换')), 5000);
+      s.cancelCd = () => finish(new Error('终端连接已变更'));
+      stream.on('data', onData);
+      try { stream.write(line); } catch { finish(new Error('终端写入失败')); }
+    });
+    if (s.stream !== stream || !this.sessions.has(id)) throw new Error('终端连接已变更');
     s.cwd = clean;
     s.title = shortDir;
     s.lastActiveAt = Date.now();
-    if (s.stream && s.status === 'running') {
-      try {
-        s.stream.write(buildSyncCdCommand(clean, winNode));
-      } catch {}
-    }
     const summary = this.toSummary(s);
     this.broadcast(s, { type: 'status', session: summary });
     return summary;
@@ -360,6 +393,7 @@ export class TerminalManager {
     const s = this.sessions.get(id);
     if (!s) return false;
     this.sessions.delete(id);
+    s.cancelCd?.();
     if (s.closeSsh) {
       try {
         s.closeSsh();

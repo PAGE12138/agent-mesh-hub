@@ -253,7 +253,7 @@ export function registerApiRoutes(
     const { id } = request.params as { id: string };
     const q = request.query as { agent?: string; refresh?: string };
     const agent = (q.agent || 'agy') as AgentType;
-    const forceRefresh = q.refresh === '1' || q.refresh === 'true';
+    const forceRefresh = q.refresh === '1';
     const node = store.getNode(id);
     if (!node) return reply.code(404).send({ error: 'Node not found' });
 
@@ -263,6 +263,7 @@ export function registerApiRoutes(
       if (cached) {
         return { models: cached.models, live: cached.live, cached: true, updatedAt: cached.updatedAt };
       }
+      return { models: Object.hasOwn(PRESET_MODELS, agent) ? PRESET_MODELS[agent] : [], live: false, cached: false };
     }
 
     const saveAndReturn = (models: ModelOption[], live: boolean) => {
@@ -440,6 +441,7 @@ export function registerApiRoutes(
         stopConversationRuns(conv.id, '节点已删除');
       }
     }
+    for (const peerId of store.runningDelegationsOnNode(id)) runRegistry.abortDelegation(peerId);
     for (const k of slashCommandsCache.keys()) {
       if (k.startsWith(`${id}:`)) slashCommandsCache.delete(k);
     }
@@ -1300,7 +1302,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
         {
           id: 'init',
           kind: 'info',
-          title: `已通过 SSH 连接至 ${node.name} (${activeConv.agent}${activeConv.model ? ` · ${activeConv.model}` : ''})`,
+          title: `等待设备 ${node.name} (${activeConv.agent}${activeConv.model ? ` · ${activeConv.model}` : ''})`,
           status: 'running',
           ts: Date.now(),
         },

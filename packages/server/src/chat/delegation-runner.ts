@@ -97,7 +97,11 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
 
   const completion: Promise<PeerDelegationCompletion> = (async () => {
     try {
+      if (fromNodeId !== '__user__' && delegationSessionLocks.has(lockKey)) {
+        throw new Error('此协同会话正在运行，请在完成后重试');
+      }
       const result = await withDelegationSessionLock(lockKey, async () => {
+        subCtrl.signal.throwIfAborted();
         if (newSession) {
           store.clearDelegationSession(conversationId, targetNode.id, targetAgent);
         }
@@ -150,6 +154,7 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
             store,
             pools,
             node: targetNode,
+            nested: fromNodeId !== '__user__',
             agent: targetAgent,
             model: effectiveModel,
             cwd: effectiveCwd,
@@ -163,6 +168,7 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
             signal: subCtrl.signal,
             callbacks: {
               onSessionId: (remoteSid) => {
+                if (subCtrl.signal.aborted) return;
                 store.setDelegationSession(
                   conversationId,
                   targetNode.id,

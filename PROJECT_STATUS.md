@@ -456,3 +456,13 @@ agent-mesh-hub/
 - Updated server DB schema/store, API and skill routes, remote history, agent runner, hub skills, shared project config, web app/store/API, chat page and history/rules dialogs. Added chat lifecycle and rule tests.
 - Existing history now syncs by verified overlap with a detached-copy option. Queue sends are deduplicated. Explicit stops invalidate delayed handoffs. Rule conflicts retain drafts and writes use temporary files.
 - Full build and 10 tests passed. Chromium with simulated SSH/SFTP verified queue recovery, failed sends, reconnect, load retry, conflicting edits, focus, selection, scrolling and both mobile themes. Live devices and deployment were untouched. Resource limits and long-chat performance follow.
+
+### 2026-12-25 | Codex (GPT-6) | harden node capacity, SSH stream reuse and terminal lifecycle
+- **Changes**:
+  - Added per-node headless Agent capacity scheduling shared by primary runs and peer delegations, with cancellable queue entries and nested delegation saturation protection.
+  - Reused in-flight SSH stream connection setup, guarded stale generations during reconnect and node removal, drained poisoned stream slots without disrupting active channels, and made terminal reconnect/CWD synchronization generation-safe.
+  - Invalidated running delegations when a source or target node is deleted, rejected invalid project directories instead of silently falling back to home, limited model refresh to explicit `refresh=1`, and kept health probes on one-line POSIX commands.
+- **Verification**:
+  - `npm run build` passed for shared, server and web. `node --test packages/server/test/*.test.mjs` passed 10/10. `git diff --check` passed.
+- **Notes / Next**:
+  - No live devices or deployment touched. Long-chat message pagination and render virtualization remain open.

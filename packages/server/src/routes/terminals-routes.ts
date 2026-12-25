@@ -49,7 +49,7 @@ export function registerTerminalRoutes(app: FastifyInstance, terminals?: Termina
     const b = (request.body || {}) as { cwd?: string };
     const cwd = String(b.cwd || '').trim() || '~';
     try {
-      const terminal = terminals.cd(id, cwd);
+      const terminal = await terminals.cd(id, cwd);
       return { terminal };
     } catch (err) {
       return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });

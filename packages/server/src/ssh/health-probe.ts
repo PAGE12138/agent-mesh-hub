@@ -14,8 +14,8 @@ MEM_AVAIL=\${MEM_AVAIL:-$MEM_TOTAL}
 LOAD=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || echo "0 0 0")
 HAS_TMUX=0
 command -v tmux >/dev/null 2>&1 && HAS_TMUX=1
-printf 'AGENTHUB_JSON:{"memTotalMb":%s,"memAvailMb":%s,"load":"%s","hasTmux":%s}\n' "$MEM_TOTAL" "$MEM_AVAIL" "$LOAD" "$HAS_TMUX"
-`;
+printf 'AGENTHUB_JSON:{"memTotalMb":%s,"memAvailMb":%s,"load":"%s","hasTmux":%s}\\n' "$MEM_TOTAL" "$MEM_AVAIL" "$LOAD" "$HAS_TMUX"
+`.trim().split('\n').join('; ');
 
 interface ProbePayload {
   memTotalMb: number;

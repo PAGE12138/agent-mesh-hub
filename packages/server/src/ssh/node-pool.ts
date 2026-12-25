@@ -48,7 +48,8 @@ export class SshNodeConnection {
   private controlClient: Client | null = null;
   private controlConnecting: Promise<Client> | null = null;
   private configGen = 0;
-  private streamClients: { client: Client; activeChannels: number; lastUsedAt: number }[] = [];
+  private streamConnecting: Promise<void> | null = null;
+  private streamClients: { client: Client; activeChannels: number; lastUsedAt: number; draining?: boolean }[] = [];
   private idleReaper: ReturnType<typeof setInterval> | null = null;
   private activeExecs = 0;
   private readonly maxConcurrentExecs = 4;
@@ -225,6 +226,7 @@ export class SshNodeConnection {
   private async drainQueue() {
     if (this.activeExecs >= this.maxConcurrentExecs || this.execQueue.length === 0) return;
     const job = this.execQueue.shift()!;
+    const generation = this.configGen;
     this.activeExecs++;
     try {
       let res: { stdout: string; stderr: string; code: number };
@@ -232,7 +234,7 @@ export class SshNodeConnection {
       try {
         res = await this.runExecOnClient(client, job);
       } catch (firstErr) {
-        if (isRecoverableChannelOrSocketError(firstErr)) {
+        if (generation === this.configGen && isRecoverableChannelOrSocketError(firstErr)) {
           if (this.controlClient === client) {
             try {
               client.end();
@@ -272,9 +274,16 @@ export class SshNodeConnection {
       const idleSlots = this.streamClients
         .filter((p) => p.activeChannels === 0)
         .sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+      for (const slot of idleSlots.filter((p) => p.draining)) {
+        this.streamClients = this.streamClients.filter((p) => p !== slot);
+        try {
+          slot.client.end();
+        } catch {}
+      }
+      const warmIdleSlots = idleSlots.filter((p) => !p.draining && this.streamClients.includes(p));
       // Keep at most 1 warm idle stream connection; reap surplus connections idle > 90s
-      for (let i = 1; i < idleSlots.length; i++) {
-        const slot = idleSlots[i];
+      for (let i = 1; i < warmIdleSlots.length; i++) {
+        const slot = warmIdleSlots[i];
         if (now - slot.lastUsedAt > 90_000) {
           this.streamClients = this.streamClients.filter((p) => p !== slot);
           try {
@@ -290,6 +299,50 @@ export class SshNodeConnection {
     this.idleReaper.unref?.();
   }
 
+  private async acquireStream() {
+    const generation = this.configGen;
+    while (generation === this.configGen) {
+      const available = this.streamClients.find(slot => !slot.draining && slot.activeChannels < 5);
+      if (available) {
+        available.activeChannels++;
+        available.lastUsedAt = Date.now();
+        return available;
+      }
+      if (!this.streamConnecting) {
+        this.streamConnecting = this.connectNewClient().then(client => {
+          if (generation !== this.configGen) {
+            client.end();
+            throw new Error('SSH connection changed during connect');
+          }
+          const slot = { client, activeChannels: 0, lastUsedAt: Date.now(), draining: false };
+          this.streamClients.push(slot);
+          this.ensureIdleReaper();
+          const remove = () => {
+            this.streamClients = this.streamClients.filter(item => item !== slot);
+          };
+          client.on('close', remove);
+          client.on('end', remove);
+          client.on('error', remove);
+        }).finally(() => {
+          if (generation === this.configGen) this.streamConnecting = null;
+        });
+      }
+      await this.streamConnecting;
+    }
+    throw new Error('SSH connection changed during connect');
+  }
+
+  private releaseStreamSlot(slot: { client: Client; activeChannels: number; lastUsedAt: number; draining?: boolean }) {
+    slot.activeChannels = Math.max(0, slot.activeChannels - 1);
+    slot.lastUsedAt = Date.now();
+    if (slot.draining && slot.activeChannels === 0) {
+      this.streamClients = this.streamClients.filter((item) => item !== slot);
+      try {
+        slot.client.end();
+      } catch {}
+    }
+  }
+
   public async execStream(
     cmd: string,
     opts: {
@@ -303,35 +356,18 @@ export class SshNodeConnection {
     if (opts.signal?.aborted) {
       return { code: 130, stderr: 'Aborted by user' };
     }
-    let slot = this.streamClients.find((p) => p.activeChannels < 5);
-    if (!slot) {
-      const client = await this.connectNewClient();
-      if (opts.signal?.aborted) {
-        try {
-          client.end();
-        } catch {}
-        return { code: 130, stderr: 'Aborted by user' };
-      }
-      slot = { client, activeChannels: 0, lastUsedAt: Date.now() };
-      this.streamClients.push(slot);
-      this.ensureIdleReaper();
-      const remove = () => {
-        this.streamClients = this.streamClients.filter((p) => p.client !== client);
-      };
-      client.on('close', remove);
-      client.on('end', remove);
-      client.on('error', remove);
+    const generation = this.configGen;
+    const targetSlot = await this.acquireStream();
+    if (opts.signal?.aborted || generation !== this.configGen) {
+      this.releaseStreamSlot(targetSlot);
+      return { code: 130, stderr: 'Aborted by user' };
     }
-    slot.activeChannels++;
-    slot.lastUsedAt = Date.now();
-    const targetSlot = slot;
 
     try {
       return await new Promise((resolve, reject) => {
         targetSlot.client.exec(cmd, (err, stream: ClientChannel) => {
           if (err) {
-            targetSlot.activeChannels = Math.max(0, targetSlot.activeChannels - 1);
-            targetSlot.lastUsedAt = Date.now();
+            this.releaseStreamSlot(targetSlot);
             return reject(err);
           }
 
@@ -345,8 +381,7 @@ export class SshNodeConnection {
           const cleanup = () => {
             if (finished) return;
             finished = true;
-            targetSlot.activeChannels = Math.max(0, targetSlot.activeChannels - 1);
-            targetSlot.lastUsedAt = Date.now();
+            this.releaseStreamSlot(targetSlot);
             if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
           };
 
@@ -424,10 +459,11 @@ export class SshNodeConnection {
       });
     });
     } catch (err) {
-      if (attempt === 0 && !opts.signal?.aborted && isRecoverableChannelOrSocketError(err)) {
-        this.streamClients = this.streamClients.filter((p) => p.client !== targetSlot.client);
+      if (generation === this.configGen && attempt === 0 && !opts.signal?.aborted && isRecoverableChannelOrSocketError(err)) {
+        targetSlot.draining = true;
+        if (!targetSlot.activeChannels) this.streamClients = this.streamClients.filter((p) => p !== targetSlot);
         try {
-          targetSlot.client.end();
+          if (!targetSlot.activeChannels) targetSlot.client.end();
         } catch {}
         return this.execStream(cmd, opts, 1);
       }
@@ -440,37 +476,22 @@ export class SshNodeConnection {
    * (e.g. multi-hundred-MB archives) and inline images never block control execQueue probes.
    */
   public async openSftp(attempt = 0): Promise<{ sftp: SFTPWrapper; release: () => void }> {
-    let slot = this.streamClients.find((p) => p.activeChannels < 5);
-    if (!slot) {
-      const client = await this.connectNewClient();
-      slot = { client, activeChannels: 0, lastUsedAt: Date.now() };
-      this.streamClients.push(slot);
-      this.ensureIdleReaper();
-      const remove = () => {
-        this.streamClients = this.streamClients.filter((p) => p.client !== client);
-      };
-      client.on('close', remove);
-      client.on('end', remove);
-      client.on('error', remove);
-    }
-    slot.activeChannels++;
-    slot.lastUsedAt = Date.now();
-    const targetSlot = slot;
+    const generation = this.configGen;
+    const targetSlot = await this.acquireStream();
+    if (generation !== this.configGen) throw new Error('SSH connection changed during connect');
     let released = false;
 
     try {
       return await new Promise((resolve, reject) => {
         targetSlot.client.sftp((err, sftp) => {
           if (err) {
-            targetSlot.activeChannels = Math.max(0, targetSlot.activeChannels - 1);
-            targetSlot.lastUsedAt = Date.now();
+            this.releaseStreamSlot(targetSlot);
             return reject(err);
           }
           const release = () => {
             if (released) return;
             released = true;
-            targetSlot.activeChannels = Math.max(0, targetSlot.activeChannels - 1);
-            targetSlot.lastUsedAt = Date.now();
+            this.releaseStreamSlot(targetSlot);
             try {
               sftp.end();
             } catch {}
@@ -479,10 +500,11 @@ export class SshNodeConnection {
         });
       });
     } catch (err) {
-      if (attempt === 0 && isRecoverableChannelOrSocketError(err)) {
-        this.streamClients = this.streamClients.filter((p) => p.client !== targetSlot.client);
+      if (generation === this.configGen && attempt === 0 && isRecoverableChannelOrSocketError(err)) {
+        targetSlot.draining = true;
+        if (!targetSlot.activeChannels) this.streamClients = this.streamClients.filter((p) => p !== targetSlot);
         try {
-          targetSlot.client.end();
+          if (!targetSlot.activeChannels) targetSlot.client.end();
         } catch {}
         return this.openSftp(1);
       }
@@ -499,10 +521,12 @@ export class SshNodeConnection {
     rows: number;
     term?: string;
   }): Promise<{ stream: ClientChannel; close: () => void }> {
+    const generation = this.configGen;
     const client = await this.connectNewClient();
     const cols = Math.max(20, Math.min(400, Math.floor(opts.cols) || 100));
     const rows = Math.max(8, Math.min(160, Math.floor(opts.rows) || 28));
     try {
+      if (generation !== this.configGen) throw new Error('SSH connection removed');
       const stream = await new Promise<ClientChannel>((resolve, reject) => {
         client.shell(
           {
@@ -518,6 +542,7 @@ export class SshNodeConnection {
           },
         );
       });
+      if (generation !== this.configGen) throw new Error('SSH connection removed');
       let closed = false;
       const close = () => {
         if (closed) return;
@@ -550,6 +575,8 @@ export class SshNodeConnection {
 
   public closeAll() {
     this.configGen++;
+    this.streamConnecting = null;
+    for (const job of this.execQueue.splice(0)) job.reject(new Error('SSH connection removed'));
     this.controlConnecting = null;
     if (this.idleReaper) {
       clearInterval(this.idleReaper);
