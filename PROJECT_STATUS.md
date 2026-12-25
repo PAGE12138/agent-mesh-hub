@@ -476,3 +476,8 @@ agent-mesh-hub/
   - `npm run build` passed for shared, server and web. `node --test packages/server/test/*.test.mjs` passed 12/12. `git diff --check` passed.
 - **Notes / Next**:
   - The initial view is bounded to the newest page. Full virtualization remains a future enhancement for users who load many older pages.
+
+### 2026-12-25 | Codex (GPT-6) | Restore the missing session handoff
+- Added `HANDOFF.md` and updated `PROJECT_STATUS.md`. Mapped the 12 review findings to application changes through `6f6b302` and recorded the remaining checks. Preserved the local `AGENTS.md` edits.
+- Confirmed the application commit on GitHub. Re-ran `node --test packages/server/test/*.test.mjs` with 12/12 passing and verified Git whitespace checks. No rebuild, browser run, or deployment for this documentation update.
+- Resume with browser checks for pagination, then review periodic upload cleanup and finish the outstanding regression checks.

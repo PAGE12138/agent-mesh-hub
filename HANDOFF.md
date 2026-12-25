@@ -1,0 +1,46 @@
+# Ovis 开发交接（2026-12-25）
+
+## 1. 当前总目标与验收标准
+
+逐项处理 `7141eb4` 前后端检查报告的 12 组问题，以历史和草稿无损、运行与回传可控、设备并发受限、连接及时回收、长对话切换无位移且有性能复测、构建与回归通过并推送 GitHub 为验收标准。
+
+## 2. 已完成改动清单
+
+交接前 `main` 与 GitHub `refs/heads/main` 均为 `6f6b302`。原始报告在开发容器的 `/workspace/Ovis-review-7141eb4.md`，对应修复前的版本。以下路径相对仓库根目录。
+
+**第 1–7 项，提交 `959ac5e`**
+
+- `packages/server/src/ssh/remote-history.ts` 的 `sftpReadSlice` 在读取中断时返回空结果。`packages/server/src/db/store.ts` 的 `importRemoteSession` 核对重叠区间后追加历史，保留原消息和关联。`packages/web/src/components/RemoteHistoryModal.tsx` 的 `handleImport` 支持独立副本。
+- `packages/server/src/db/schema.sql` 的 `message_requests` 与 `packages/server/src/db/store.ts` 的 `findMessageRequest`、`rememberMessageRequest` 实现请求去重。`packages/server/src/routes/api.ts` 拒绝打断运行中的回复，先验证回滚目标，用 `primaryHandoffTimers`、`handoffGuards` 和 `sessionWriters` 防止停止后重启或旧任务写回。`packages/server/src/chat/agent-runner.ts` 保留失败前输出并标记失败。
+- `packages/shared/src/index.ts` 增加 `rulesVersion`。`packages/server/src/skills/hub-skills.ts` 的 `writeProjectAgentsMd`、`replaceRule` 串行校验版本并通过临时文件替换。`packages/server/src/routes/skills-routes.ts` 返回冲突，`packages/web/src/components/ProjectConfigModal.tsx` 保留草稿并显示远端内容。
+- `packages/web/src/App.tsx` 调整 SSE 重连顺序。`packages/web/src/store.ts` 的 `refreshAll`、`mergeRecent` 处理过期响应及实时消息。`packages/web/src/pages/ChatPage.tsx` 用 `canDispatch`、`dispatchingQueueRef` 约束队列，保护发送期间的新草稿并提供加载重试。`packages/web/src/api.ts` 传递请求编号、导入选项和规则版本。
+
+**第 8–10 项，提交 `b3bbb08`**
+
+- `packages/server/src/chat/node-scheduler.ts` 的 `withNodeCapacity` 供 `packages/server/src/chat/agent-runner.ts` 和 `packages/server/src/chat/delegation-runner.ts` 共用。排队可取消，嵌套派发遇满载返回忙碌，显式无效目录会阻止启动。
+- `packages/server/src/ssh/node-pool.ts` 的 `acquireStream`、`releaseStreamSlot` 复用建连并回收失效连接。`packages/server/src/terminal/terminal-manager.ts` 按 `generation` 丢弃过期连接，`cd` 等待终端确认。`packages/server/src/routes/terminals-routes.ts` 等待结果，`packages/web/src/components/TerminalPanel.tsx` 在连接中禁用重连。
+- `packages/server/src/db/store.ts` 的 `runningDelegationsOnNode` 与 `packages/server/src/routes/api.ts` 处理节点删除。模型发现只在 `refresh=1` 时主动查询。`packages/server/src/ssh/health-probe.ts` 使用单行 POSIX 探测。
+
+**第 11–12 项，部分完成，提交 `959ac5e`、`c0bf3e9`、`6f6b302`**
+
+- `packages/server/src/db/store.ts` 的 `listMessagesPage` 提供稳定游标，`hasStreamingMessage`、`hasRunningPeer` 直接查询运行状态。`packages/server/src/routes/api.ts` 接入分页及 `referencedAttachmentUrls`，批量检查回滚、编辑、删除等操作产生的候选附件。
+- `packages/web/src/api.ts` 的 `getChatMessages` 传递分页参数，`packages/web/src/store.ts` 的 `loadOlderMessages` 按页合并，`packages/web/src/pages/ChatPage.tsx` 的 `handleLoadOlderMessages` 补偿滚动高度。首屏取最近 120 条。
+- `packages/server/test/chat-lifecycle.test.mjs` 覆盖历史、分页、调度、幂等、回滚、失败状态、会话归属和回传。`packages/server/test/project-rules.test.mjs` 增加并发保存与写入中断场景。各批结果见 `PROJECT_STATUS.md`。本次仅补写 `HANDOFF.md` 与该日志。
+
+## 3. 已运行验证与真实结果
+
+- 上轮日志记录 `npm run build` 全量通过。第一批在 Chromium 配合模拟 SSH/SFTP 验证了队列、草稿、重连、重试、规则冲突及移动端双主题。分页后的浏览器性能尚未复测。
+- 本次在 Node 22.24.0 上重跑 `node --test packages/server/test/*.test.mjs`，12/12 通过，0 失败。仅有 `ExperimentalWarning: SQLite is an experimental feature and might change at any time`。本次未重跑构建或浏览器测试。
+- `git diff df52c67..HEAD --check` 和 `git diff --check` 通过。`git ls-remote origin refs/heads/main` 核对到 `6f6b3021104ee2f317575a823aaa3f59bf3e04cd`，上轮推送超时已恢复。以上提交号不含本次文档提交。未部署或重启服务。
+
+## 4. 未完成事项与下一步第一条指令
+
+1. **先复测第 11 项分页。** 读完本文件、`AGENTS.md`、`PROJECT_STATUS.md`、原报告及相关源码后，在隔离环境用 400 条消息和跨页相同时间戳的样本测试 `loadOlderMessages`。核对三页以上的 ID 顺序、滚动锚点、重连与回滚期间迟到的分页响应、流式更新、导航和切换时 0px 位移。比较修复前的 16,376 个 DOM 元素和 795–857 ms 最长主线程任务。尚未实现长列表虚拟滚动和非活动对话缓存上限。
+2. **补齐第 12 项。** `packages/server/src/index.ts` 的 `cleanupOrphanUploads` 启动及定时清理仍逐文件调用 `countAttachmentRefs`。验证分支共享、未发送草稿、长期排队和清理期间新增引用，再优化批处理。测量长输出的数据库写入和 SSE 传输开销。
+3. **逐条对照报告收尾。** 补测 SSH 冷启动并发、终端重连与目录确认、跨标签页队列及取消排队。逐项记录实测与剩余风险。后续改动在 Hub 构建并跑回归，更新工作日志后按批提交、推送并核对远端。
+
+## 5. 关键约束与已排雷结论
+
+- 本地 `AGENTS.md` 有用户已有的未提交交接规则，保留原样，单独暂存本次涉及的文件。每次会话主动跟踪轮次和输入量，达到 78–80 轮或估计接近 180K–200K 输入 tokens，任一先到就更新本文件并停止。开发日志不能替代五节交接。
+- 只在 Hub 构建，低内存节点不安装守护进程。测试用内存 SQLite 和模拟连接，保护 `data/agenthub.db`。不擅自部署、重启或中断活动任务。GitHub 推送使用官方远端。
+- SSH 探测保持单行 POSIX，避免 GPU 队列包装器阻塞。模型读取走缓存。不得用截断的远端预览替换本地历史。分页仅限制初次加载，加载全部旧页后仍会挂载更多消息。保留双主题、独立草稿和同步滚动定位。
