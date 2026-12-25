@@ -597,3 +597,6 @@ agent-mesh-hub/
 
 ### 2026-12-25 | Codex | Include server changes for GitHub publication
 - Included the SQLite Engine changes and server regression file listed above alongside frontend commit `1ee167d`. Updated both handoff documents. Server no-emit and serial source tests passed (56/56). No deployment or restart; combined Hub build and browser queue retest remain pending.
+
+### 2026-12-25 | Codex | Remember collapsed workspaces on refresh
+- Updated `packages/web/src/App.tsx` and handoff notes. Restore collapsed workspace IDs from local storage, persist changes and expose aria-expanded. Web no-emit passed. Chromium verified two workspaces over three reloads, including collapsing the active workspace and reopening only one. Included the fix and both handoff documents for GitHub main. Git whitespace check passed. No deployment.

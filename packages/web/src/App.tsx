@@ -115,7 +115,21 @@ export function App() {
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyTarget, setHistoryTarget] = useState<{ nodeId?: string; agent?: AgentType }>({});
-  const [collapsedWs, setCollapsedWs] = useState<Record<string, boolean>>({});
+  const [collapsedWs, setCollapsedWs] = useState<Record<string, boolean>>(() => {
+    try {
+      const ids: unknown = JSON.parse(localStorage.getItem('ovis_collapsed_workspaces') || '[]');
+      if (Array.isArray(ids)) {
+        return Object.fromEntries(ids.filter(id => typeof id === 'string').map(id => [id, true]));
+      }
+    } catch {}
+    return {};
+  });
+  useEffect(() => {
+    try {
+      const ids = Object.keys(collapsedWs).filter(id => collapsedWs[id]);
+      localStorage.setItem('ovis_collapsed_workspaces', JSON.stringify(ids));
+    } catch {}
+  }, [collapsedWs]);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null);
@@ -800,6 +814,7 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => setCollapsedWs((s) => ({ ...s, [ws.id]: !s[ws.id] }))}
+                          aria-expanded={!collapsed}
                           className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
                         >
                           {collapsed ? (

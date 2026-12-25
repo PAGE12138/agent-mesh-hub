@@ -6,6 +6,10 @@
 
 ## 2. 已完成改动清单
 
+**工作区折叠状态修复（基于已推送的 `95e028c`）**
+
+- `packages/web/src/App.tsx` 的 collapsedWs 从 localStorage 的 `ovis_collapsed_workspaces` 初始化，状态变化后只保存折叠的工作区 ID，按钮增加 aria-expanded。更新本文件与 `PROJECT_STATUS.md`。验收标准：刷新后各工作区保留独立折叠状态。
+
 **第二轮第 3 项，跨标签页队列。**
 
 - `packages/web/src/store.ts` 的 readQueues、writeQueueKey、removeQueueItem、writePause、syncQueues、watchQueues 改为按对话与消息 ID 独立保存，暂停按对话保存。兼容旧队列，旧消息移除标记在最后一条消费后清理。更新 `packages/web/test/chat-queues.test.mjs` 及两份交接文档。未改动并行开发的数据库文件（详见 PROJECT_STATUS.md 的 SQLite Engine 条目）。
@@ -67,6 +71,8 @@
 
 ## 3. 已运行验证与真实结果
 
+- 工作区折叠：`node_modules/.bin/tsc --noEmit -p .git/ovis-history/web.json` 通过。Chromium、内存 SQLite、两个工作区，首次定位器同时匹配侧栏和工具栏（strict mode violation），改用精确按钮名后连续刷新三次，单独折叠、全部折叠、再展开一个均通过，检查了按钮状态和实际对话可见性。未构建或部署该修复。
+
 - 第 3 项：双 store 交错写入，修前追加、撤回、暂停冲突 3 项失败，修后队列 7/7。前端源码映射类型检查通过，`TMPDIR="$PWD/.git/ovis-history" node --experimental-transform-types --import ./.git/ovis-history/source.mjs --test --test-concurrency=1 --test-reporter=spec packages/{server,web}/test/*.test.mjs` 含并行数据库用例 56/56 通过。未做本批真实浏览器双页复测或生产构建。独立键防止不相干写入互相覆盖，并非多键事务；同一暂停开关最后写入生效，存储失败只保留在本页内存。
 
 - 第二轮：`node_modules/.bin/tsc --noEmit -p .git/ovis-history/web.json` 通过。源码回归 47/47，并行时有 `WebSocket server error: Port 24678 is already in use`，加 `--test-concurrency=1` 串行复跑 47/47 无端口提示。1,200 条同时间戳消息测试中缓存缩到 480 条，新增流式消息后为 481。Chromium 双主题各 6 次跨页跳转，含已淘汰页回读，切换 0px，复制 1,200 条顺序完整。最初浏览器脚本在异步复制结束前读到空串；等待复制完成后通过，浅色主题 /export 下载与复制内容一致。未构建、部署或推送本批。
@@ -95,6 +101,8 @@
 - `git diff df52c67..HEAD --check` 和 `git diff --check` 通过。`git ls-remote origin refs/heads/main` 核对到 `6f6b3021104ee2f317575a823aaa3f59bf3e04cd`，上轮推送超时已恢复。以上提交号不含本次文档提交。未部署或重启服务。
 
 ## 4. 未完成事项与下一步第一条指令
+
+先执行 `git status -sb`，工作区折叠修复已随本次文档一起提交，无需重复处理。此前前后端至 `95e028c` 均已推送并核对。折叠偏好仅适用于当前浏览器和站点，禁用存储时只在本页有效。
 
 1. **在隔离容器执行 `git status -sb && git log -3 --oneline`，前端第 1–3 项为 `1ee167d`，并行后端 SQLite 优化与回归已一起纳入本批提交。** 接下来检查 `packages/server/src/db/store.ts` 的 listEarlierPages 及消息 GET 路由，量化旧轮次索引开销后优化。先读最新 SQLite Engine 日志，避免重复实现并行的流式写入优化。后续检查附件生命周期和前端分块。发布前复测双标签页新队列，确认新改动已纳入待验收版本。
 2. 在 Hub 独立工作目录使用 Node >=22.13 执行 `npm run build && node --test packages/{server,web}/test/*.test.mjs && git diff 88a70c2..HEAD --check`。标准构建必须先更新 shared，再构建 server、web。确认生产产物通过全部回归。不要部署、重启或操作运行库。
