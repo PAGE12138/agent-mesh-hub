@@ -26,6 +26,8 @@ import { listHubSkills } from '../skills/hub-skills.js';
 import { registerProfileRoutes } from './profiles-routes.js';
 import { registerSkillRoutes } from './skills-routes.js';
 import { registerTerminalRoutes } from './terminals-routes.js';
+import { registerGitRoutes } from './git-routes.js';
+import { registerDeployRoutes } from './deploy-routes.js';
 import { estimateTokens, runHeadlessAgent } from '../chat/agent-runner.js';
 import { startPeerDelegation } from '../chat/delegation-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
@@ -110,10 +112,14 @@ export function registerApiRoutes(
   registerTerminalRoutes(app, terminals);
   registerProfileRoutes(app, store, pools);
   registerSkillRoutes(app, store, pools);
+  registerGitRoutes(app, store, pools);
+  registerDeployRoutes(app, store);
 
   app.get('/api/health', async () => ({
     ok: true,
     publicUrl: config.publicUrl,
+    port: config.port,
+    isPreviewInstance: config.isPreviewInstance,
     dataDir: config.dataDir,
     now: Date.now(),
   }));
@@ -703,7 +709,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
           ? `"$HOME/${reqPath.slice(2).replace(/(["\\$`])/g, '\\$1')}"`
           : shellQuote(reqPath);
     // Single-line POSIX shell command (no heredoc / no python startup overhead; compatible with gpu-queue wrappers)
-    const cmd = `TARGET=${targetExpr}; [ -d "$TARGET" ] || TARGET="$HOME"; REAL=$(cd "$TARGET" 2>/dev/null && pwd || echo "$HOME"); printf 'CUR:%s\\n' "$REAL"; ls -1Ap "$REAL" 2>/dev/null | grep '/$' | grep -v '^\\.' | head -n 120 || true`;
+    const cmd = `TARGET=${targetExpr}; [ -d "$TARGET" ] || TARGET="$HOME"; REAL=$(cd "$TARGET" 2>/dev/null && pwd || echo "$HOME"); printf 'CUR:%s\\n' "$REAL"; ls -1ApL "$REAL" 2>/dev/null | grep '/$' | grep -v '^\\.' | head -n 120 || true`;
     try {
       const res = await pools.get(node).exec(cmd, { timeoutMs: 8000 });
       const lines = res.stdout.split('\n').map((l) => l.trim()).filter(Boolean);

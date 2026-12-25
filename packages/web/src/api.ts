@@ -10,6 +10,10 @@ import type {
   ChatMessageRecord,
   ConversationRecord,
   DelegationRecord,
+  GitDiffSummary,
+  GitWorktreeInfo,
+  GitWorktreeListResponse,
+  HubDeployOverview,
   HubSkillRecord,
   HubSkillSummary,
   MentionRef,
@@ -424,4 +428,71 @@ export const api = {
       `/api/chats/${encodeURIComponent(chatId)}/delegations/${encodeURIComponent(delegationId)}/handoff`,
       { method: 'POST', body: JSON.stringify({}) },
     ),
+
+  // Git Worktree & Diff (per node / cwd)
+  listGitWorktrees: (nodeId: string, cwd = '~') =>
+    req<GitWorktreeListResponse>(
+      `/api/nodes/${encodeURIComponent(nodeId)}/git/worktrees?cwd=${encodeURIComponent(cwd || '~')}`,
+    ),
+  createGitWorktree: (
+    nodeId: string,
+    body: {
+      cwd: string;
+      branch: string;
+      baseRef?: string;
+      targetPath?: string;
+      useExistingBranch?: boolean;
+    },
+  ) =>
+    req<{ created: GitWorktreeInfo; state: GitWorktreeListResponse }>(
+      `/api/nodes/${encodeURIComponent(nodeId)}/git/worktrees`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  removeGitWorktree: (
+    nodeId: string,
+    body: {
+      cwd: string;
+      worktreePath: string;
+      force?: boolean;
+      deleteBranch?: boolean;
+    },
+  ) =>
+    req<{ state: GitWorktreeListResponse }>(
+      `/api/nodes/${encodeURIComponent(nodeId)}/git/worktrees`,
+      { method: 'DELETE', body: JSON.stringify(body) },
+    ),
+  getGitDiff: (nodeId: string, cwd = '~') =>
+    req<GitDiffSummary>(
+      `/api/nodes/${encodeURIComponent(nodeId)}/git/diff?cwd=${encodeURIComponent(cwd || '~')}`,
+    ),
+
+  // Preview (:8788) & Safe Live Deploy (:8787)
+  getHubHealth: () =>
+    req<{ ok: boolean; publicUrl: string; port?: number; isPreviewInstance?: boolean; now: number }>('/api/health'),
+  getDeployStatus: () => req<HubDeployOverview>('/api/hub/deploy/status'),
+  startPreview: (body?: { sourceDir?: string; build?: boolean; gitPull?: boolean; resetDb?: boolean }) =>
+    req<HubDeployOverview>('/api/hub/preview/start', {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  stopPreview: () =>
+    req<HubDeployOverview>('/api/hub/preview/stop', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  deployLive: (body?: { sourceDir?: string; gitPull?: boolean }) =>
+    req<HubDeployOverview>('/api/hub/deploy', {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  cancelDeployWait: () =>
+    req<HubDeployOverview>('/api/hub/deploy/cancel-wait', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  rollbackDeploy: () =>
+    req<HubDeployOverview>('/api/hub/deploy/rollback', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
 };

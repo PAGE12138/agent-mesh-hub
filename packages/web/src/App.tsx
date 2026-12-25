@@ -51,6 +51,7 @@ const NAV_ITEMS: { key: NavTab; label: string; icon: typeof MessageSquare }[] = 
 
 export function App() {
   const {
+    isPreviewInstance,
     tab,
     setTab,
     setConfigSubTab,
@@ -585,6 +586,11 @@ export function App() {
               <div className="flex items-center gap-2">
                 <SheepLogo className="h-7 w-7 shrink-0 text-zinc-100" />
                 <span className="text-[15.5px] font-semibold tracking-[-0.025em] text-zinc-100">Ovis</span>
+                {isPreviewInstance && (
+                  <span className="rounded-md bg-amber-400/15 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-300">
+                    预览
+                  </span>
+                )}
                 {!sseConnected && (
                   <span
                     className="h-2 w-2 rounded-full bg-amber-400 animate-pulse"

@@ -31,11 +31,18 @@ mkdirSync(dataDir, { recursive: true });
 mkdirSync(path.join(dataDir, 'repos'), { recursive: true });
 mkdirSync(path.join(dataDir, 'logs'), { recursive: true });
 
+const previewPort = Number(process.env.HUB_PREVIEW_PORT || String(port + 1));
+const isPreviewInstance = process.env.HUB_IS_PREVIEW === '1' || process.env.HUB_IS_PREVIEW === 'true';
+
 export const config = {
   host,
   port,
+  previewPort,
+  isPreviewInstance,
   publicHost,
   publicUrl: process.env.HUB_PUBLIC_URL || `http://${publicHost}:${port}`,
+  previewPublicUrl: process.env.HUB_PREVIEW_PUBLIC_URL || `http://${publicHost}:${previewPort}`,
+  devRepoDir: process.env.HUB_DEV_REPO_DIR || '',
   dataDir,
   dbPath: path.join(dataDir, 'agenthub.db'),
   reposDir: path.join(dataDir, 'repos'),

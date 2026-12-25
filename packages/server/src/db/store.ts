@@ -189,6 +189,11 @@ export class HubStore {
     );
   }
 
+  exportSnapshotTo(destPath: string) {
+    const escaped = destPath.replace(/'/g, "''");
+    this.db.exec(`VACUUM INTO '${escaped}'`);
+  }
+
   close() {
     this.db.close();
   }

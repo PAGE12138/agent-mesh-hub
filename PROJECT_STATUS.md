@@ -97,7 +97,7 @@ agent-mesh-hub/
 ## 5. Active Backlog / Future Ideas
 
 - [x] Per-agent `/` slash command autocomplete palette (`agy`, `claude`, `codex`, `penguin` native commands, remote custom commands/prompts/skills, and Ovis built-ins).
-- [ ] Git Diff review drawer & Git Worktree isolation per conversation.
+- [x] Git Diff review and Git Worktree management from chat.
 - [ ] Live Token usage & context window meter in chat header.
 - [ ] Optional per-conversation Codex reasoning effort override (`low` / `medium` / `high` / `xhigh`) in the chat toolbar.
 - [ ] Optional `HUB_ADMIN_TOKEN` login gate UI for public-facing deployments.
@@ -505,3 +505,7 @@ agent-mesh-hub/
 ### 2026-12-25 | Codex (GPT-6) | Verify integration of chat and runtime improvements
 - Confirmed that local and GitHub main matched at `688e57f` and included `dbc104e` and `49df9f4`. Package sources matched the tested runtime commit. The committed whitespace check passed.
 - Updated only `PROJECT_STATUS.md`. No duplicate merge, rebuild or deployment. Separate local deployment and worktree changes remain uncommitted.
+
+### 2026-12-25 | Codex (GPT-6) | Integrate pending worktree and deployment changes
+- Integrated the pending AGENTS.md rules, server configuration, snapshot export, deployment manager, SSH Git helpers and routes, shared contracts, web API, store, chat and fleet controls, deployment and worktree panels, and xterm Vite alias. Updated HANDOFF.md. Canonicalized deployment sources and moved in-place backups before builds.
+- Isolated full build passed with a 515.32 kB terminal chunk warning. Rebuilt the server after the backup fix and passed 21/21 Node tests. Temporary fixtures verified worktree creation, diff, main worktree protection, removal, deployment status, SQLite snapshot and backup order through a symlink. No live deployment, restart, Windows or real SSH test.

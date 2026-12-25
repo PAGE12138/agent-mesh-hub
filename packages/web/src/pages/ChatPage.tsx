@@ -7,6 +7,7 @@ import {
   ChevronDown,
   FileCode2,
   FileText,
+  GitBranch,
   Loader2,
   Network,
   PanelLeftOpen,
@@ -46,6 +47,9 @@ const ArtifactPreviewModal = lazy(() =>
 );
 const ProjectConfigModal = lazy(() =>
   import('../components/ProjectConfigModal').then((m) => ({ default: m.ProjectConfigModal })),
+);
+const WorktreeModal = lazy(() =>
+  import('../components/WorktreeModal').then((m) => ({ default: m.WorktreeModal })),
 );
 import { ChatTurnNavigator, type ChatTurnItem } from '../components/ChatTurnNavigator';
 import { MentionCascadeMenu, type MentionSelection } from '../components/MentionCascadeMenu';
@@ -266,6 +270,7 @@ export function ChatPage({
   const [draftReasoningEffort, setDraftReasoningEffort] = useState<string>('');
   const [previewArtifact, setPreviewArtifact] = useState<PreviewArtifact | null>(null);
   const [projectConfigOpen, setProjectConfigOpen] = useState(false);
+  const [worktreeOpen, setWorktreeOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [runningTerminals, setRunningTerminals] = useState(0);
 
@@ -1395,6 +1400,19 @@ export function ChatPage({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {selectedNodeId && (
+            <button
+              type="button"
+              aria-label="Worktree 与 Diff"
+              onClick={() => setWorktreeOpen(true)}
+              title="管理 Git Worktree 并行分支与查看 Diff"
+              className="ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs text-zinc-300 hover:text-zinc-100 cursor-pointer"
+            >
+              <GitBranch className="h-3.5 w-3.5 text-sky-400" />
+              <span className="hidden sm:inline">Worktree</span>
+            </button>
+          )}
+
           {canEditProject && (
             <button
               type="button"
@@ -2128,6 +2146,35 @@ export function ChatPage({
             }}
             onClose={() => setProjectConfigOpen(false)}
             onOpenSkillLibrary={() => onOpenSkills?.()}
+          />
+        )}
+        {worktreeOpen && (
+          <WorktreeModal
+            open={worktreeOpen}
+            node={nodes.find((n) => n.id === selectedNodeId) || null}
+            cwd={selectedCwd}
+            onClose={() => setWorktreeOpen(false)}
+            onSwitchCwd={(nextCwd) => void handleSaveCwd(nextCwd)}
+            onOpenNewChat={async (targetCwd, branchLabel) => {
+              await createNewChat({
+                nodeId: selectedNodeId,
+                agent: selectedAgent,
+                model: selectedModel,
+                cwd: targetCwd,
+                workspaceId: null,
+                permissionMode: selectedPermissionMode,
+                reasoningEffort: selectedReasoningEffort,
+              });
+              if (branchLabel) {
+                const latest = useAppStore.getState().activeChatId;
+                if (latest) {
+                  try {
+                    const { conversation } = await api.updateChat(latest, { title: `[${branchLabel}] 新对话` });
+                    upsertConversationLocal(conversation);
+                  } catch {}
+                }
+              }
+            }}
           />
         )}
       </Suspense>

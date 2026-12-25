@@ -34,7 +34,7 @@ export interface QueuedMessage {
 }
 
 export type NavTab = 'chat' | 'fleet';
-export type ConfigSubTab = 'nodes' | 'skills';
+export type ConfigSubTab = 'nodes' | 'skills' | 'deploy';
 export type ThemeMode = 'dark' | 'light';
 
 export interface CachedModelsEntry {
@@ -239,6 +239,7 @@ function limitHistoryCache(
 
 interface AppState {
   bootstrapped: boolean;
+  isPreviewInstance: boolean;
   loadingChat: boolean;
   loadFailed: boolean;
   tab: NavTab;
@@ -326,6 +327,7 @@ interface AppState {
 
 export const useAppStore = create<AppState>((set, get) => ({
   bootstrapped: false,
+  isPreviewInstance: false,
   loadingChat: false,
   loadFailed: false,
   tab: 'chat',
@@ -605,9 +607,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const before = get().messagesByChat;
     set({ loadingChat: true, loadFailed: false });
     try {
-      const [{ nodes }, { workspaces }, { conversations, runningChatIds }, { delegations }, { approvals }, prefetched] =
+      const [{ nodes }, { workspaces }, { conversations, runningChatIds }, { delegations }, { approvals }, health, prefetched] =
         await Promise.all([
           api.listNodes(), api.listWorkspaces(), api.listChats(), api.listDelegations(), api.listApprovals(),
+          api.getHubHealth().catch(() => null),
           hint ? api.getChatMessages(hint, { limit: CHAT_PAGE_SIZE }).catch(() => null) : Promise.resolve(null),
         ]);
       if (seq !== refreshAllReqSeq || selection !== activeChatReqSeq) return;
@@ -626,7 +629,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         const local = new Map(s.conversations.map(c => [c.id, c]));
         return {
-          bootstrapped: true, loadingChat: false, loadFailed: !!id && !result,
+          bootstrapped: true, isPreviewInstance: Boolean(health?.isPreviewInstance), loadingChat: false, loadFailed: !!id && !result,
           nodes, workspaces, delegations, approvals, activeChatId: id, unreadChatIds: unread,
           conversations: conversations.map(c => {
             const recent = local.get(c.id);

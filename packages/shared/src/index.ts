@@ -356,3 +356,89 @@ export interface TerminalSessionSummary {
   createdAt: number;
   lastActiveAt: number;
 }
+
+export interface GitWorktreeInfo {
+  path: string;
+  head: string;
+  branch: string | null;
+  detached: boolean;
+  isMain: boolean;
+  isBare: boolean;
+  locked: boolean;
+  prunable: boolean;
+  dirtyCount: number;
+}
+
+export interface GitWorktreeListResponse {
+  nodeId: string;
+  cwd: string;
+  isGitRepo: boolean;
+  repoRoot: string;
+  mainRepoRoot: string;
+  currentBranch: string | null;
+  currentPath: string;
+  defaultWorktreeBase: string;
+  branches: string[];
+  worktrees: GitWorktreeInfo[];
+}
+
+export interface GitDiffSummary {
+  nodeId: string;
+  cwd: string;
+  isGitRepo: boolean;
+  branch: string | null;
+  stagedCount: number;
+  unstagedCount: number;
+  untrackedCount: number;
+  statusLines: string[];
+  statText: string;
+  diffText: string;
+  truncated: boolean;
+}
+
+export interface DeploySourceCandidate {
+  label: string;
+  path: string;
+  branch: string | null;
+  commit: string | null;
+  dirtyCount: number;
+  isWorktree?: boolean;
+}
+
+export interface PreviewInstanceStatus {
+  running: boolean;
+  pid: number | null;
+  port: number;
+  url: string;
+  sourceDir: string;
+  branch: string | null;
+  commit: string | null;
+  startedAt: number | null;
+  healthy: boolean;
+}
+
+export interface DeployJobState {
+  status: 'idle' | 'building' | 'syncing' | 'restarting' | 'waiting_idle' | 'done' | 'error';
+  action: 'preview' | 'deploy' | 'rollback' | null;
+  sourceDir: string;
+  startedAt: number | null;
+  finishedAt: number | null;
+  logs: string[];
+  error: string | null;
+  frontendOnly?: boolean;
+  needsRefresh?: boolean;
+  canRollback: boolean;
+  backupMeta: { createdAt: number; commit: string | null } | null;
+}
+
+export interface HubDeployOverview {
+  hubRoot: string;
+  currentPort: number;
+  isPreviewInstance: boolean;
+  defaultSourceDir: string;
+  sourceCandidates: DeploySourceCandidate[];
+  liveCommit: string | null;
+  activeRuns: { streamingMessages: number; runningDelegations: number };
+  preview: PreviewInstanceStatus;
+  job: DeployJobState;
+}

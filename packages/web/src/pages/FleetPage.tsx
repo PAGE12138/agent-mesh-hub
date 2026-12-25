@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, Cpu, PanelLeftOpen, Pencil, PlugZap, Radar, RefreshCw, Server, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
+import { Check, Cpu, PanelLeftOpen, Pencil, PlugZap, Radar, RefreshCw, Rocket, Server, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
 import type { AgentType, NodeRecord } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
@@ -9,6 +9,7 @@ import { AgentIcon } from '../components/AgentIcon';
 import { Button, EmptyState } from '../components/ui/primitives';
 
 const SkillsPage = lazy(() => import('./SkillsPage').then((m) => ({ default: m.SkillsPage })));
+const DeployPanel = lazy(() => import('../components/DeployPanel').then((m) => ({ default: m.DeployPanel })));
 
 const ALL_AGENTS: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
 
@@ -149,6 +150,18 @@ export function FleetPage({
               <Sparkles className="h-3.5 w-3.5" />
               <span>Skill 库</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setConfigSubTab('deploy')}
+              className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer ${
+                configSubTab === 'deploy'
+                  ? 'ovis-active-chip font-medium'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Rocket className="h-3.5 w-3.5" />
+              <span>预览与发布</span>
+            </button>
           </div>
         </div>
 
@@ -165,6 +178,10 @@ export function FleetPage({
             <SkillsPage embedded />
           </Suspense>
         </div>
+      ) : configSubTab === 'deploy' ? (
+        <Suspense fallback={null}>
+          <DeployPanel />
+        </Suspense>
       ) : (
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-6xl space-y-6 px-4 py-5 sm:px-6 sm:py-6">
