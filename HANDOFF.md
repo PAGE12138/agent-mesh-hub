@@ -49,7 +49,20 @@
 
 - packages/server/src/{config.ts,index.ts,db/schema.sql,db/store.ts,chat/agent-runner.ts,mcp/server.ts,routes/api.ts,terminal/terminal-manager.ts}、packages/shared/src/index.ts、packages/web/src/{api.ts,pages/FleetPage.tsx} 增加 isolated 开关、MCP 限制及 HUB_BLOCKED_CLIENT_SUBNETS 网段过滤。
 
+**第 11 项，跨页导航与动态高度虚拟化，提交 `d3e47ad`**
+
+- 本批从干净的 `88a70c2` 开始。修改 `packages/shared/src/index.ts` 的 `ChatHistoryPage`、`chatTurnLabel`，`packages/server/src/db/store.ts` 的 `listEarlierPages` 和 `packages/server/src/routes/api.ts` 的消息 GET 路由。首屏请求可选 `index=1`，附带旧页的首条 ID、分页游标以及用户提问的 ID 和短标题。旧页不返回助手正文或步骤。
+- `packages/web/src/api.ts` 和 `packages/web/src/store.ts` 的 `initialPage`、`loadOlderMessages` 支持直接取目标页、按位置插入、继续补页和拒绝过期响应。切换后清掉非活动对话的旧页索引。
+- 在 `packages/web/src/pages/ChatPage.tsx` 接入新组件 `packages/web/src/components/ChatTimeline.tsx`。其中 `historyGaps`、`timeline`、`rowAt`、`measure` 和 `jump` 负责合并空缺页、按实测高度定位、仅渲染视口附近消息并保留正在编辑的行。修改 `packages/web/src/components/ChatTurnNavigator.tsx` 和 `ChatMessageBlocks.tsx`，移除对全部已挂载元素的依赖，标记当前轮次并跟踪编辑状态。远距离跳转直接定位。
+- 在 `packages/server/test/chat-lifecycle.test.mjs` 和 `packages/web/test/chat-pages.test.mjs` 增加 4 项回归。本次另更新 `HANDOFF.md` 和 `PROJECT_STATUS.md`。
+
 ## 3. 已运行验证与真实结果
+
+- 当前为隔离容器，Node 22.24.0，未连接 Hub、其他设备或 GitHub。使用临时路径映射让三包 `tsc --noEmit` 检查本次 shared 源码，全部通过。用 `node --experimental-transform-types --import ./.git/ovis-history/source.mjs --test packages/{server,web}/test/*.test.mjs` 将测试中的 dist 引用转到本次源码，45/45 通过。只有 Node 实验特性警告。Git 空白检查通过。没有执行生产构建、部署或重启。
+- `bash .git/ovis-history/bench.sh` 在本容器用 Chromium 1440×900、Vite 中间件、内存 SQLite、模拟设备和 400 条同时间戳消息，对照 `88a70c2` 与本次源码。两种主题各 3 次切换，最长任务从 254–362ms 降至 54–120ms，首屏主区 DOM 从 4,980 降至 583，加载四页后从 16,181 降至 748。连续滚动遍历 400 条，顺序正确，主区峰值 795，导航浮层关闭。切换 0px，补页偏差约 0.17px，行高变化及阅读旧消息期间的 SSE 追加均为 0px。
+- 两种主题均验证了从尾页跳到第 12 号消息只发 1 个旧页请求、返回 290 再跳到 100、补齐全部页、切换草稿、编辑中滚出视口再返回、底部流式跟随、界面分支与回滚。最初连续跳转出现 `locator.evaluate: Timeout 5500ms exceeded`，已修复补页滚动事件覆盖定位的问题。另一次高度变化断言失败，改用 ResizeObserver 的 border-box 后通过。临时测试工具仅在本地 `.git/ovis-history/`，未入库，其他环境请使用下节标准命令。
+- 2,000 条合成消息，每条 800 字符，助手每条 5 个步骤。未压缩全量 JSON 5,788,014 字节，最近 120 条 347,337 字节，附加旧页索引共 447,030 字节。索引查询仍随历史长度增长，10 次耗时 9.9–19.2ms。
+- 以下为之前批次的历史记录。
 
 - 隔离功能提交前三个包 tsc --noEmit 通过，已有构建产物回归 41/41，内存 SQLite 隔离开关及 IPv4 网段匹配测试通过。本次未重新构建或部署。
 
@@ -69,12 +82,13 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
-1. **继续第 11 项。** 先检查 git status 和最新提交。并行开发的设备隔离、终端和运行器修改已纳入 main，无需重复合并。阅读 packages/web/src/pages/ChatPage.tsx 的 turnItems、handleJumpToTurn、handleLoadOlderMessages 和 packages/web/src/components/ChatTurnNavigator.tsx。
-2. 先设计未加载轮次的轻量索引及按目标加载，减少对已挂载 messageRefs 的依赖，再按动态高度虚拟化列表。用相同 400 条样本复测双主题、流式追加、导航、分支、回滚与滚动锚点。
-3. 在 Hub 隔离构建并跑回归，更新日志后按批提交、推送并核对远端。未部署或重启。
+1. **先在有 Hub 权限的环境核对 `git status -sb && git log -3 --oneline`。** 确保包含 `d3e47ad` 和随后的交接文档提交。本次已完成第 11 项源码和隔离测试，无需重新实现。仍在隔离容器时不要访问宿主、远端或跨设备 MCP。
+2. 在 Hub 独立工作目录使用 Node >=22.13 执行 `npm run build && node --test packages/{server,web}/test/*.test.mjs && git diff 88a70c2..HEAD --check`。标准构建必须先更新 shared，再构建 server、web。确认生产产物通过全部回归。不要部署、重启或操作运行库。
+3. 在允许访问 GitHub 的环境核对官方远端当前提交，处理可能出现的并行改动，然后正常非强制推送两次本地提交，核对 `git ls-remote origin refs/heads/main` 与本地 SHA，更新开发日志。当前只确认本地跟踪分支 `origin/main` 为 `88a70c2`。
 
 ## 5. 关键约束与已排雷结论
 
 - 本地 `AGENTS.md` 和部署、Git 工作树相关文件已按用户要求合入 main。每次会话主动跟踪轮次和输入量，达到 78–80 轮或估计接近 180K–200K 输入 tokens，任一先到就更新本文件并停止。开发日志不能替代五节交接。
 - 只在 Hub 构建，低内存节点不安装守护进程。测试用内存 SQLite 和模拟连接，保护 `data/agenthub.db`。不擅自部署、重启或中断活动任务。GitHub 推送使用官方远端。
-- SSH 探测保持单行 POSIX，避免 GPU 队列包装器阻塞。模型读取走缓存。不得用截断的远端预览替换本地历史。分页仅限制初次加载，加载全部旧页后仍会挂载更多消息。保留双主题、独立草稿和同步滚动定位。
+- SSH 探测保持单行 POSIX，避免 GPU 队列包装器阻塞。模型读取走缓存。不得用截断的远端预览替换本地历史。保留双主题、独立草稿和同步滚动定位。当前只限制挂载的消息行，已加载正文仍保存在活动对话内存中。复制及导出延续只处理已加载消息的行为，跨页跳转后可能有未加载的区间。
+- 不要把程序补偿后的滚动事件当成用户滚动。动态行按 border-box 测量，避免漏掉间距变化。未提供轮次索引的旧版服务仍可顺序翻页。
