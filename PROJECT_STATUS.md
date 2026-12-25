@@ -534,3 +534,8 @@ agent-mesh-hub/
 - **Changes**: Restored the prior sidebar, Fleet and Skill page labels from the over-aggressive pass. Kept the compact chat header. Removed redundant visible labels beside composer command, collaboration and attachment icons, compacted permission, stop and queue actions, and made compact model and reasoning controls icon-only. Connection and node-status actions now use icons with titles.
 - **Verification**: `npm run build -w packages/web` passed after fixing one duplicate JSX label introduced during the pass. `git diff --check` passed. The existing 515.32 kB terminal chunk warning remains.
 - **Notes / Next**: Popover option names and data-identifying content remain visible so selections stay understandable. No backend changes were made.
+
+### 2026-12-25 | Codex (GPT-6) | Add terminal lifecycle regression coverage
+- **Changes**: Added `packages/server/test/terminal-lifecycle.test.mjs` with a simulated SSH shell. It covers reconnecting while the first shell is still connecting, discarding the stale generation, waiting for `cd` acknowledgement, exit state updates and `closeForNode` cleanup.
+- **Verification**: `npm run build -w packages/server` passed. The new terminal test passed. `node --test packages/server/test/*.test.mjs` passed 17/17. `git diff --check` passed.
+- **Notes / Next**: This is isolated simulated SSH coverage. Real-device reconnect, Windows PTY behavior and 10-way cold-start timing remain untested.
