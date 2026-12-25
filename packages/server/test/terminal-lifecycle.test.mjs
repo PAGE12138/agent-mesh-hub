@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
+import { setImmediate as tick } from 'node:timers/promises';
+import Fastify from 'fastify';
+import { registerTerminalRoutes } from '../dist/routes/terminals-routes.js';
 import { TerminalManager } from '../dist/terminal/terminal-manager.js';
 
 class FakeStream extends EventEmitter {
@@ -13,11 +16,13 @@ class FakeStream extends EventEmitter {
 
   write(data) {
     this.writes.push(String(data));
-    if (String(data).includes('ovis-cd-')) {
-      const marker = String(data).match(/ovis-cd-[a-f0-9]+/)?.[0];
-      queueMicrotask(() => this.emit('data', Buffer.from(`\n${marker}\n`)));
-    }
     return true;
+  }
+
+  acknowledge() {
+    const marker = this.writes.at(-1).match(/ovis-cd-[a-f0-9]+/)[0];
+    this.emit('data', Buffer.from('\r\n' + marker.slice(0, 10)));
+    this.emit('data', Buffer.from(marker.slice(10) + '\r\n'));
   }
 
   setWindow() {}
@@ -39,9 +44,8 @@ const node = {
   status: 'online',
 };
 
-function setup() {
+function setup(t, tags = []) {
   const pending = [];
-  const streams = [];
   const closes = [];
   const pool = {
     get() {
@@ -50,17 +54,16 @@ function setup() {
       };
     },
   };
-  const store = { getNode: (id) => (id === node.id ? node : null) };
+  const store = { getNode: (id) => (id === node.id ? { ...node, tags } : null) };
   const manager = new TerminalManager(store, pool);
+  t.after(() => manager.closeAll());
   return {
     manager,
     pending,
-    streams,
     closes,
-    resolveNext() {
+    resolveNext(index = 0) {
       const stream = new FakeStream();
-      streams.push(stream);
-      const request = pending.shift();
+      const [request] = pending.splice(index, 1);
       assert.ok(request, 'expected a pending shell connection');
       request.resolve({ stream, close: () => { closes.push(stream); stream.close(); } });
       return stream;
@@ -68,30 +71,89 @@ function setup() {
   };
 }
 
-test('terminal reconnect discards stale shell and confirms directory changes', async (t) => {
-  const fixture = setup();
-  t.after(() => fixture.manager.closeAll());
+test('terminal reconnect discards a stale shell arriving after its replacement', async t => {
+  const fixture = setup(t);
 
   const first = await fixture.manager.create({ nodeId: node.id, cwd: '/srv/old' });
-  await new Promise((resolve) => setImmediate(resolve));
-  const reconnect = fixture.manager.reconnect(first.id);
-  await new Promise((resolve) => setImmediate(resolve));
+  await fixture.manager.reconnect(first.id);
   assert.equal(fixture.pending.length, 2);
 
+  const current = fixture.resolveNext(1);
+  await tick();
   const stale = fixture.resolveNext();
-  const current = fixture.resolveNext();
-  await reconnect;
-  await new Promise((resolve) => setImmediate(resolve));
+  await tick();
 
   assert.equal(stale.closed, true);
   assert.equal(fixture.manager.get(first.id)?.status, 'running');
 
-  const changed = await fixture.manager.cd(first.id, '/srv/new');
-  assert.equal(changed.cwd, '/srv/new');
-  assert.ok(current.writes.some((line) => line.includes('cd')));
-
-  current.emit('close');
-  assert.equal(fixture.manager.get(first.id)?.status, 'exited');
   assert.equal(fixture.manager.closeForNode(node.id), 1);
+  assert.deepEqual(fixture.closes, [stale, current]);
   assert.equal(fixture.manager.get(first.id), null);
+});
+
+for (const windows of [false, true]) {
+  test('cd waits for a standalone acknowledgement, windows=' + windows, async t => {
+    const fixture = setup(t, windows ? ['windows'] : []);
+    const { manager } = fixture;
+    const { id } = await manager.create({ nodeId: node.id });
+    const stream = fixture.resolveNext();
+    await tick();
+    const cwd = windows ? 'C:/project/new' : '/project/new';
+    const pending = manager.cd(id, cwd);
+    stream.emit('data', Buffer.from(stream.writes.at(-1) + '\r\n'));
+    await tick();
+    assert.equal(manager.get(id).cwd, '~');
+    await assert.rejects(manager.cd(id, '/other'), /正在切换目录/);
+    stream.acknowledge();
+    const changed = await pending;
+    assert.equal(changed.cwd, cwd);
+    assert.equal(changed.title, 'new');
+  });
+}
+
+test('reconnect cancels pending cd and ignores late acknowledgements from the old shell', async t => {
+  const fixture = setup(t);
+  const { manager } = fixture;
+  const { id } = await manager.create({ nodeId: node.id });
+  const old = fixture.resolveNext();
+  await tick();
+  const pending = manager.cd(id, '/old');
+  await manager.reconnect(id);
+  await assert.rejects(pending, /连接已变更/);
+  const current = fixture.resolveNext();
+  await tick();
+  const fresh = manager.cd(id, '/new');
+  old.acknowledge();
+  await tick();
+  assert.equal(manager.get(id).cwd, '~');
+  current.acknowledge();
+  assert.equal((await fresh).cwd, '/new');
+});
+
+test('exit cancels pending cd and rejects HTTP sync before and after channel close', async t => {
+  const fixture = setup(t);
+  const { manager } = fixture;
+  const app = Fastify();
+  registerTerminalRoutes(app, manager);
+  t.after(() => app.close());
+  const { id } = await manager.create({ nodeId: node.id });
+  const stream = fixture.resolveNext();
+  await tick();
+  const pending = manager.cd(id, '/late');
+  stream.emit('exit', 7);
+  stream.acknowledge();
+  await assert.rejects(pending, /连接已变更/);
+  for (const closed of [false, true]) {
+    if (closed) stream.close();
+    const response = await app.inject({
+      method: 'POST', url: '/api/terminals/' + id + '/cd', payload: { cwd: '/ignored' },
+    });
+    assert.ok(response.statusCode >= 400 && response.statusCode < 500);
+    assert.match(response.json().error, /未连接/);
+    assert.equal(manager.get(id).status, 'exited');
+    assert.equal(manager.get(id).exitCode, 7);
+    assert.equal(manager.get(id).cwd, '~');
+    assert.equal(manager.get(id).title, '~');
+  }
+  assert.equal(stream.writes.length, 1);
 });

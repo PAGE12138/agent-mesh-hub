@@ -27,6 +27,13 @@ interface QueuedExec {
   reject: (err: Error) => void;
 }
 
+interface StreamSlot {
+  client: Client;
+  activeChannels: number;
+  lastUsedAt: number;
+  draining: boolean;
+}
+
 function resolvePrivateKey(explicitPath: string): Buffer {
   const expand = (p: string) => (p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
   const candidates = explicitPath
@@ -49,7 +56,7 @@ export class SshNodeConnection {
   private controlConnecting: Promise<Client> | null = null;
   private configGen = 0;
   private streamConnecting: Promise<void> | null = null;
-  private streamClients: { client: Client; activeChannels: number; lastUsedAt: number; draining?: boolean }[] = [];
+  private streamClients: StreamSlot[] = [];
   private idleReaper: ReturnType<typeof setInterval> | null = null;
   private activeExecs = 0;
   private readonly maxConcurrentExecs = 4;
@@ -89,8 +96,16 @@ export class SshNodeConnection {
       }
       const client = new Client();
       let settled = false;
+      const disconnected = () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('SSH connection closed before ready'));
+        }
+      };
       client
-        .on('ready', () => {
+        .once('end', disconnected)
+        .once('close', disconnected)
+        .once('ready', () => {
           settled = true;
           resolve(client);
         })
@@ -148,7 +163,8 @@ export class SshNodeConnection {
     });
   }
 
-  private runExecOnClient(client: Client, job: QueuedExec) {
+  private runExecOnClient(client: Client, job: QueuedExec, generation: number) {
+    if (generation !== this.configGen) throw new Error('SSH connection removed');
     return new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) => {
       let settled = false;
       let stdout = '';
@@ -166,6 +182,13 @@ export class SshNodeConnection {
             this.controlClient = null;
           }
           return reject(err);
+        }
+        if (generation !== this.configGen) {
+          try {
+            stream.close();
+            stream.destroy();
+          } catch {}
+          return reject(new Error('SSH connection removed'));
         }
         const timer = setTimeout(() => {
           if (!settled) {
@@ -227,12 +250,13 @@ export class SshNodeConnection {
     if (this.activeExecs >= this.maxConcurrentExecs || this.execQueue.length === 0) return;
     const job = this.execQueue.shift()!;
     const generation = this.configGen;
+    let client: Client | undefined;
     this.activeExecs++;
     try {
       let res: { stdout: string; stderr: string; code: number };
-      const client = await this.ensureControl();
+      client = await this.ensureControl();
       try {
-        res = await this.runExecOnClient(client, job);
+        res = await this.runExecOnClient(client, job, generation);
       } catch (firstErr) {
         if (generation === this.configGen && isRecoverableChannelOrSocketError(firstErr)) {
           if (this.controlClient === client) {
@@ -241,8 +265,8 @@ export class SshNodeConnection {
             } catch {}
             this.controlClient = null;
           }
-          const freshClient = await this.ensureControl();
-          res = await this.runExecOnClient(freshClient, job);
+          client = await this.ensureControl();
+          res = await this.runExecOnClient(client, job, generation);
         } else {
           throw firstErr;
         }
@@ -250,9 +274,9 @@ export class SshNodeConnection {
       job.resolve(res);
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : String(e);
-      if (!errMsg.startsWith('SSH exec timeout') && this.controlClient && isRecoverableChannelOrSocketError(e)) {
+      if (client && this.controlClient === client && isRecoverableChannelOrSocketError(e)) {
         try {
-          this.controlClient.end();
+          client.end();
         } catch {}
         this.controlClient = null;
       }
@@ -332,10 +356,10 @@ export class SshNodeConnection {
     throw new Error('SSH connection changed during connect');
   }
 
-  private releaseStreamSlot(slot: { client: Client; activeChannels: number; lastUsedAt: number; draining?: boolean }) {
+  private releaseStreamSlot(slot: StreamSlot) {
     slot.activeChannels = Math.max(0, slot.activeChannels - 1);
     slot.lastUsedAt = Date.now();
-    if (slot.draining && slot.activeChannels === 0) {
+    if (slot.draining && slot.activeChannels === 0 && this.streamClients.includes(slot)) {
       this.streamClients = this.streamClients.filter((item) => item !== slot);
       try {
         slot.client.end();
@@ -366,10 +390,7 @@ export class SshNodeConnection {
     try {
       return await new Promise((resolve, reject) => {
         targetSlot.client.exec(cmd, (err, stream: ClientChannel) => {
-          if (err) {
-            this.releaseStreamSlot(targetSlot);
-            return reject(err);
-          }
+          if (err) return reject(err);
 
           let buf = '';
           let stderr = '';
@@ -381,93 +402,96 @@ export class SshNodeConnection {
           const cleanup = () => {
             if (finished) return;
             finished = true;
-            this.releaseStreamSlot(targetSlot);
             if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
           };
 
-        const emitSafeLine = (line: string) => {
-          try {
-            opts.onStdoutLine(line);
-          } catch {
-            // Never let a parser callback exception leak the SSH slot
-          }
-        };
+          const emitSafeLine = (line: string) => {
+            if (finished || generation !== this.configGen) return;
+            try {
+              opts.onStdoutLine(line);
+            } catch {
+              // Never let a parser callback exception leak the SSH slot
+            }
+          };
 
-        const onAbort = () => {
-          try {
-            stream.signal('INT');
-            stream.close();
-            stream.destroy();
-          } catch {}
-          cleanup();
-          resolve({ code: 130, stderr: stderr || 'Aborted by user' });
-        };
+          const onAbort = () => {
+            cleanup();
+            try {
+              stream.signal('INT');
+            } catch {}
+            try {
+              stream.close();
+              stream.destroy();
+            } catch {}
+            resolve({ code: 130, stderr: stderr || 'Aborted by user' });
+          };
 
-        if (opts.signal) {
-          if (opts.signal.aborted) {
+          stream.on('error', (sErr: Error) => {
+            if (finished) return;
+            cleanup();
+            resolve({ code: -1, stderr: stderr || sErr.message });
+          });
+          stream.stderr.on('error', () => {});
+
+          if (opts.signal?.aborted || generation !== this.configGen) {
             onAbort();
             return;
           }
-          opts.signal.addEventListener('abort', onAbort);
-        }
+          opts.signal?.addEventListener('abort', onAbort);
 
-        stream.on('error', (sErr: Error) => {
-          cleanup();
-          resolve({ code: -1, stderr: stderr || sErr.message });
-        });
-        stream.stderr.on('error', () => {});
+          stream.on('data', (d: Buffer) => {
+            if (finished || generation !== this.configGen) return;
+            buf += outDec.write(d);
+            let nl = buf.indexOf('\n');
+            while (nl !== -1) {
+              const line = buf.slice(0, nl).replace(/\r$/, '');
+              buf = buf.slice(nl + 1);
+              if (line.trim()) emitSafeLine(line);
+              nl = buf.indexOf('\n');
+            }
+            if (buf.length > MAX_LINE_BUFFER_BYTES) {
+              buf = buf.slice(-65_536);
+            }
+          });
 
-        stream.on('data', (d: Buffer) => {
-          buf += outDec.write(d);
-          let nl = buf.indexOf('\n');
-          while (nl !== -1) {
-            const line = buf.slice(0, nl).replace(/\r$/, '');
-            buf = buf.slice(nl + 1);
-            if (line.trim()) emitSafeLine(line);
-            nl = buf.indexOf('\n');
+          stream.stderr.on('data', (d: Buffer) => {
+            if (finished || generation !== this.configGen) return;
+            const text = errDec.write(d);
+            if (errBytes < MAX_EXEC_BUFFER_BYTES) {
+              stderr += text;
+              errBytes += d.length;
+            }
+            opts.onStderrChunk?.(text);
+          });
+
+          stream.on('close', (code: number | null) => {
+            if (finished) return;
+            buf += outDec.end();
+            stderr += errDec.end();
+            if (buf.trim()) emitSafeLine(buf.trim());
+            cleanup();
+            try {
+              stream.destroy();
+            } catch {}
+            resolve({ code: code ?? -1, stderr });
+          });
+
+          if (opts.stdin !== undefined) {
+            try {
+              stream.end(opts.stdin);
+            } catch {}
           }
-          if (buf.length > MAX_LINE_BUFFER_BYTES) {
-            buf = buf.slice(-65_536);
-          }
         });
-
-        stream.stderr.on('data', (d: Buffer) => {
-          const text = errDec.write(d);
-          if (errBytes < MAX_EXEC_BUFFER_BYTES) {
-            stderr += text;
-            errBytes += d.length;
-          }
-          opts.onStderrChunk?.(text);
-        });
-
-        stream.on('close', (code: number | null) => {
-          buf += outDec.end();
-          stderr += errDec.end();
-          if (buf.trim()) emitSafeLine(buf.trim());
-          cleanup();
-          try {
-            stream.destroy();
-          } catch {}
-          resolve({ code: code ?? -1, stderr });
-        });
-
-        if (opts.stdin !== undefined) {
-          try {
-            stream.end(opts.stdin);
-          } catch {}
-        }
       });
-    });
     } catch (err) {
-      if (generation === this.configGen && attempt === 0 && !opts.signal?.aborted && isRecoverableChannelOrSocketError(err)) {
+      if (generation === this.configGen && isRecoverableChannelOrSocketError(err)) {
         targetSlot.draining = true;
-        if (!targetSlot.activeChannels) this.streamClients = this.streamClients.filter((p) => p !== targetSlot);
-        try {
-          if (!targetSlot.activeChannels) targetSlot.client.end();
-        } catch {}
-        return this.execStream(cmd, opts, 1);
+        if (attempt === 0 && !opts.signal?.aborted) return this.execStream(cmd, opts, 1);
       }
       throw err;
+    } finally {
+      // ssh2 can also throw synchronously before invoking its channel callback.
+      this.releaseStreamSlot(targetSlot);
     }
   }
 
@@ -478,36 +502,32 @@ export class SshNodeConnection {
   public async openSftp(attempt = 0): Promise<{ sftp: SFTPWrapper; release: () => void }> {
     const generation = this.configGen;
     const targetSlot = await this.acquireStream();
-    if (generation !== this.configGen) throw new Error('SSH connection changed during connect');
-    let released = false;
-
     try {
-      return await new Promise((resolve, reject) => {
-        targetSlot.client.sftp((err, sftp) => {
-          if (err) {
-            this.releaseStreamSlot(targetSlot);
-            return reject(err);
-          }
-          const release = () => {
-            if (released) return;
-            released = true;
-            this.releaseStreamSlot(targetSlot);
-            try {
-              sftp.end();
-            } catch {}
-          };
-          resolve({ sftp, release });
-        });
+      if (generation !== this.configGen) throw new Error('SSH connection changed during connect');
+      const sftp = await new Promise<SFTPWrapper>((resolve, reject) => {
+        targetSlot.client.sftp((err, handle) => err ? reject(err) : resolve(handle));
       });
-    } catch (err) {
-      if (generation === this.configGen && attempt === 0 && isRecoverableChannelOrSocketError(err)) {
-        targetSlot.draining = true;
-        if (!targetSlot.activeChannels) this.streamClients = this.streamClients.filter((p) => p !== targetSlot);
+      if (generation !== this.configGen) {
         try {
-          if (!targetSlot.activeChannels) targetSlot.client.end();
+          sftp.end();
         } catch {}
-        return this.openSftp(1);
+        throw new Error('SSH connection changed during connect');
       }
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        try {
+          sftp.end();
+        } catch {}
+        this.releaseStreamSlot(targetSlot);
+      };
+      return { sftp, release };
+    } catch (err) {
+      const recoverable = generation === this.configGen && isRecoverableChannelOrSocketError(err);
+      if (recoverable) targetSlot.draining = true;
+      this.releaseStreamSlot(targetSlot);
+      if (recoverable && attempt === 0) return this.openSftp(1);
       throw err;
     }
   }

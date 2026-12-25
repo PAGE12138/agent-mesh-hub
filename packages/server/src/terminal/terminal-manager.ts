@@ -144,11 +144,12 @@ export class TerminalManager {
     const generation = ++s.generation;
     s.cancelCd?.();
     if (s.closeSsh) {
-      try {
-        s.closeSsh();
-      } catch {}
+      const close = s.closeSsh;
       s.closeSsh = null;
       s.stream = null;
+      try {
+        close();
+      } catch {}
     }
 
     s.status = 'connecting';
@@ -181,7 +182,7 @@ export class TerminalManager {
       const initialDir = s.cwd;
       const cdCmd = buildInitialCdCommand(initialDir, winNode);
       const triggerCdOnce = () => {
-        if (sentInitialCd || !cdCmd || s.stream !== stream || s.cancelCd || s.cwd !== initialDir) return;
+        if (sentInitialCd || !cdCmd || s.stream !== stream || s.status !== 'running' || s.cancelCd || s.cwd !== initialDir) return;
         sentInitialCd = true;
         try {
           stream.write(cdCmd);
@@ -213,7 +214,11 @@ export class TerminalManager {
 
       stream.on('exit', (code?: number | null) => {
         if (s.stream !== stream) return;
+        // SSH can deliver buffered output between process exit and channel close.
+        s.cancelCd?.();
+        s.status = 'exited';
         s.exitCode = typeof code === 'number' ? code : 0;
+        this.broadcast(s, { type: 'status', session: this.toSummary(s) });
       });
 
       stream.on('close', () => {
@@ -370,7 +375,7 @@ export class TerminalManager {
       stream.on('data', onData);
       try { stream.write(line); } catch { finish(new Error('终端写入失败')); }
     });
-    if (s.stream !== stream || !this.sessions.has(id)) throw new Error('终端连接已变更');
+    if (s.stream !== stream || s.status !== 'running' || !this.sessions.has(id)) throw new Error('终端连接已变更');
     s.cwd = clean;
     s.title = shortDir;
     s.lastActiveAt = Date.now();

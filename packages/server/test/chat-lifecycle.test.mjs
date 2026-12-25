@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as tick, setTimeout as delay } from 'node:timers/promises';
 import Fastify from 'fastify';
 import { HubStore } from '../dist/db/store.js';
 
@@ -102,6 +102,77 @@ test('node scheduler enforces capacity and rejects nested saturation', async () 
   );
   nestedGate.resolve();
   await running;
+});
+
+test('queued chats and peer runs can be stopped independently while a second node runs', async t => {
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let calls = 0;
+  const { db, app, node, props, post } = fixture(t, async () => {
+    if (++calls === 1) {
+      started.resolve();
+      await gate.promise;
+      throw new Error('fixture disconnect');
+    }
+    return { code: 0, stderr: '' };
+  });
+  db.patchNode(node.id, { maxConcurrency: 1, lowMemoryMode: true });
+  const waiting = db.createConversation(props);
+  const peer = prompt => post('delegations/message', {
+    targetNodeId: node.id, targetAgent: 'codex', prompt, notifyPrimary: false,
+  });
+  const send = (url, payload) => app.inject({ method: 'POST', url, payload });
+  const first = await post('messages', { content: 'occupy' });
+  assert.equal(first.statusCode, 200);
+  await started.promise;
+  await send('/api/chats/' + waiting.id + '/messages', { content: 'cancel this chat' });
+  const canceled = (await peer('cancel this peer')).json().delegation;
+  await tick();
+  assert.equal(db.hasStreamingMessage(waiting.id), true);
+  assert.equal(db.getDelegation(canceled.id).status, 'running');
+  assert.equal(calls, 1);
+  const other = db.upsertNode({ ...node, id: 'other' });
+  await withNodeCapacity(db, other.id, undefined, false, async () => {
+    assert.equal((await send('/api/chats/' + waiting.id + '/abort')).json().stoppedMessages, 1);
+    assert.equal((await send('/api/delegations/' + canceled.id + '/stop')).statusCode, 200);
+  });
+  const next = (await peer('keep this peer')).json().delegation;
+  await tick();
+  assert.equal(calls, 1);
+  gate.resolve();
+  await withNodeCapacity(db, node.id, undefined, false, async () => {});
+  await tick();
+  assert.equal(calls, 2);
+  assert.equal(db.listMessages(waiting.id).at(-1).status, 'error');
+  assert.equal(db.getDelegation(canceled.id).status, 'error');
+  assert.equal(db.getDelegation(next.id).status, 'done');
+  assert.match(db.getMessage(first.json().assistantMessage.id).error, /fixture disconnect/);
+});
+
+test('only explicit refresh contacts SSH for models and the POSIX probe is a single line', async t => {
+  const { app, conn } = fixture(t);
+  const commands = [];
+  conn.exec = async cmd => {
+    commands.push(cmd);
+    const stdout = cmd.includes('agy models')
+      ? 'fixture-model\tFixture\n'
+      : '[gpu-queue] wrapper\nAGENTHUB_JSON:{"memTotalMb":891,"memAvailMb":300,"load":"0 0 0","hasTmux":1}\n';
+    return { stdout, stderr: '[gpu-queue] wrapper', code: 0 };
+  };
+  const models = async (suffix = '') => (await app.inject('/api/nodes/test/models?agent=agy' + suffix)).json();
+  assert.equal((await models()).cached, false);
+  assert.equal((await models('&refresh=0')).live, false);
+  assert.equal(commands.length, 0);
+  const refreshed = await models('&refresh=1');
+  assert.deepEqual(refreshed.models, [{ id: 'fixture-model', label: 'Fixture' }]);
+  const cached = await models();
+  assert.equal(cached.cached, true);
+  assert.deepEqual(cached.models, refreshed.models);
+  assert.equal(commands.length, 1);
+  const probe = await app.inject({ method: 'POST', url: '/api/nodes/test/probe' });
+  assert.equal(probe.json().node.memTotalMb, 891);
+  assert.equal(commands.length, 2);
+  for (const cmd of commands) assert.doesNotMatch(cmd, /[\r\n]|python3/);
 });
 
 test('a queued request is idempotent and invalid rollback cannot stop a live turn', async t => {

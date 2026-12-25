@@ -36,7 +36,14 @@
 - `packages/server/src/upload-cleanup.ts`、`index.ts` 每批检查 128 个目录项。`db/schema.sql`、`db/store.ts`、`routes/api.ts` 支持附件续期、发送时检查和部分字段更新。`packages/shared/src/message-stream.ts`、`index.ts` 及 `packages/web/src/App.tsx`、`api.ts` 支持可选增量 SSE 与附件续期。回归文件为 `packages/server/test/upload-stream.test.mjs`。
 - 草稿和队列附件从最后一次续期起保护 30 天，网页每 6 小时续期。离线超期可能被清理。SQLite 仍保存完整正文。
 
+**第 8–10 项复测与补修**
+
+- `packages/server/src/ssh/node-pool.ts` 的 `connectNewClient`、`drainQueue`、`runExecOnClient`、`execStream`、`openSftp` 和 `releaseStreamSlot` 处理握手中断、迟到的通道、同步抛错及重试回收。旧连接的错误不会关闭新控制连接。`packages/server/src/terminal/terminal-manager.ts` 的 `attachRemoteShell` 和 `cd` 在退出时立即取消目录确认。
+- 补充 `packages/server/test/{ssh-pool,terminal-lifecycle,chat-lifecycle}.test.mjs`，覆盖冷启动、重连、退出、主对话与协同任务取消排队、跨设备隔离、模型缓存和探测。保留了交接后已有的聊天界面、终端测试及 `/goal` 提交。
+
 ## 3. 已运行验证与真实结果
+
+- 第 8–10 项在 Hub 的开发工作区通过全量构建与前后端回归 38/38。模拟 10 个并发冷启动 SFTP 通道只建 2 条连接，每条 5 个通道。已复现并修复握手中断悬挂、迟到回调、同步异常回收及终端退出后目录误确认。未在真实设备上启动终端或 Agent。以下为历史记录。
 
 - 第 12 项隔离全量构建及前后端测试 21/21 通过。Chromium 验证续期、流式追加及改写。256 次更新的 SSE 从 34.83 MB 降为 1.56 MB，500 个 URL 引用检查从 89.5ms 降为 1.6ms。详细条件见 PROJECT_STATUS.md。上一批提交已推送并核对至 a14d144，以下为历史记录。
 
@@ -49,9 +56,9 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
-1. **先补测连接和终端。** 用模拟 SSH 复测 10 个并发冷启动、建连期间关闭、终端重连代次及退出状态下的目录确认。保留现有工作区未提交内容。
+1. **用 Chromium 双标签页补测队列。** 复测两个页面共享队列、撤回、停止和重连时是否重复发送或丢失其他消息。
 2. 第 11 项完整虚拟滚动和未加载消息导航仍待评估。第 12 项已完成本轮优化。
-3. 补测跨标签页队列及取消排队。逐项记录实测与剩余风险。后续改动在 Hub 构建并跑回归，更新工作日志后按批提交、推送并核对远端。
+3. 逐项记录实测与剩余风险。后续改动在 Hub 构建并跑回归，更新工作日志后按批提交、推送并核对远端。
 
 ## 5. 关键约束与已排雷结论
 

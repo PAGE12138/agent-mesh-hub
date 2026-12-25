@@ -544,3 +544,8 @@ agent-mesh-hub/
 - **Changes**: Added the Ovis `/goal <目标>` command to `packages/server/src/ssh/remote-commands.ts`. `ChatPage` converts it to an explicit `Goal: ...` prompt before dispatch, rejects an empty goal, and leaves other slash commands unchanged.
 - **Verification**: Full `npm run build` passed. Server tests passed 17/17. Web tests passed 5/5. `git diff --check` passed.
 - **Notes / Next**: The goal text is sent to the selected Agent as part of the user prompt. No separate database field was added, so it remains part of the conversation history naturally.
+
+### 2026-12-25 | Codex (GPT-6) | SSH channel cleanup, terminal exit and queued run cancellation
+- Updated `packages/server/src/ssh/node-pool.ts` and `packages/server/src/terminal/terminal-manager.ts`. Disconnects before SSH readiness reject waiters. Late channels cannot send input or return stale SFTP handles. Synchronous open failures release capacity, and old control errors leave replacement clients alone. Process exit immediately cancels pending directory changes.
+- Added `packages/server/test/ssh-pool.test.mjs` and expanded `terminal-lifecycle.test.mjs` and `chat-lifecycle.test.mjs`. Ten concurrent cold SFTP requests used two connections with five channels each. Covered cancellation of queued chat and peer runs, release after failure, other-node progress, explicit model refresh and the single-line POSIX probe.
+- Hub Node 22.22.1 passed `npm run build` and 38/38 server and web tests. Git whitespace checks passed. Vite still warns about a chunk over 500 kB. SSH, POSIX and Windows shell responses were simulated. No live device sessions, deployment or restart. Follow up on cross-tab queues and long history navigation.
