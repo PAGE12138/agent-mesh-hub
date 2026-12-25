@@ -10,7 +10,8 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null },
 });
 after(() => vite.close());
-const { useAppStore: store } = await vite.ssrLoadModule('/src/store.ts');
+const { useAppStore: store, compactHistory } = await vite.ssrLoadModule('/src/store.ts');
+const { conversationMarkdown } = await vite.ssrLoadModule('/src/lib/conversation-markdown.ts');
 const { api } = await vite.ssrLoadModule('/src/api.ts');
 const chat = { id: 'a' };
 const message = id => ({ id, createdAt: 1, conversationId: chat.id, role: 'assistant', status: 'done' });
@@ -30,6 +31,50 @@ function pendingPage() {
   const done = state().loadOlderMessages(chat.id);
   return { ...pending, done };
 }
+
+function longHistory() {
+  const records = Array.from({ length: 1200 }, (_, index) => ({
+    ...message(String(index)), role: index % 2 ? 'assistant' : 'user', content: 'row-' + index, agent: 'codex',
+  }));
+  api.getChatMessages = async (_, { limit, before }) => {
+    const end = before ? Number(before) : records.length;
+    const start = Math.max(0, end - limit);
+    return { messages: records.slice(start, end), hasMore: start > 0, nextBefore: start ? String(start) : null };
+  };
+  return records;
+}
+
+test('active history evicts distant pages, retains editors and live tail, and reloads evicted turns', async () => {
+  const records = longHistory();
+  state().setMessagesLocal('a', records);
+  compactHistory('a', new Set(['2']));
+  assert.equal(state().messagesByChat.a.length, 480);
+  assert.equal(state().messagesByChat.a[2].id, '2');
+  assert.equal(state().messagePagesByChat.a.earlierPages[1].turns[0].label, 'row-120');
+  state().upsertMessageLocal({ ...message('live'), status: 'streaming' });
+  for (const cursor of [240, 600, 840, 360, 240]) {
+    assert.equal(await state().loadOlderMessages('a', String(cursor)), true);
+    compactHistory('a', new Set(['2']));
+    const current = state().messagesByChat.a;
+    assert.equal(current.length, 481);
+    assert.equal(current.at(-1).id, 'live');
+    assert.equal(current[2].id, '2');
+    assert.ok(current.includes(records[cursor - 120]));
+    assert.deepEqual(current.slice(-121, -1), records.slice(-120));
+    assert.deepEqual(current.slice(0, -1), records.filter(record => current.includes(record)));
+  }
+});
+
+test('Markdown reads every page in order without repopulating the cache or accepting missing history', async () => {
+  const records = longHistory();
+  const cached = state().messagesByChat.a;
+  const markdown = await conversationMarkdown({ ...chat, title: 'Chat', agent: 'codex', cwd: '/' }, 'Device');
+  assert.deepEqual(markdown.match(/row-\d+/g), records.map(record => record.content));
+  assert.equal(state().messagesByChat.a, cached);
+  const getPage = api.getChatMessages;
+  api.getChatMessages = (id, opts) => opts.before ? snapshot([], false) : getPage(id, opts);
+  await assert.rejects(conversationMarkdown(chat, 'Device'), /对话已变化/);
+});
 
 test('four pages preserve SQLite tie order and streaming updates', async () => {
   const ids = Array.from({ length: 400 }, (_, i) => String(i));

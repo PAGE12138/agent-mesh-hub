@@ -571,3 +571,14 @@ agent-mesh-hub/
 
 ### 2026-12-25 | Codex | Publish long-chat changes to GitHub
 - With user approval, pushed `88a70c2..1eca2ef` to GitHub main without force. Verified the remote SHA via `git ls-remote`. Updated `HANDOFF.md` and `PROJECT_STATUS.md`; whitespace checks passed. Hub build and compiled regressions remain pending. No deployment or restart.
+
+### 2026-12-25 | Codex | Bound active history and read complete Markdown
+- Updated web `src/{store.ts,components/ChatTimeline.tsx,pages/ChatPage.tsx,lib/conversation-markdown.ts}`, `test/chat-pages.test.mjs`, and both handoff documents. Reclaim distant indexed pages without losing active editors or the tail. Copy and export read paginated history independently.
+- Web no-emit and 47/47 source tests passed serially. 1,200 tied messages reduced to 480 cached records in the fixture. Chromium dark/light verified six jumps each, 0px switch drift, complete ordered copy and a matching light-theme download. No production build or deployment. Next: concurrent queue writes.
+
+### 2026-12-25 | Codex | Isolate concurrent browser queue writes
+- Updated `packages/web/src/store.ts`, `packages/web/test/chat-queues.test.mjs`, `HANDOFF.md` and this log. Per-message keys and per-chat pauses replace shared snapshot writes. Retained legacy reads, storage event sync and in-memory fallback. Concurrent changes to one pause flag are last-write-wins.
+- Three interleaved write cases failed before the fix. Queue tests now pass 7/7, web no-emit and serial source regressions 56/56 pass including parallel DB work. No production build, browser retest, push or deployment. Next: measure the turn index.
+
+### 2026-12-25 | Codex | Local frontend commit
+- Grouped the web history, Markdown and queue changes, both web test files and handoff notes. Serial web tests passed 17/17. Parallel server work and its log remain outside this commit. Browser queue retest and Hub verification remain pending.

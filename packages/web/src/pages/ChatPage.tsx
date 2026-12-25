@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, PastedTextBlock, PermissionMode, SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
+import { conversationMarkdown } from '../lib/conversation-markdown';
 import { EMPTY_DRAFT, syncQueues, useAppStore } from '../store';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
 import { ModelPickerPopover } from '../components/ModelPickerPopover';
@@ -575,26 +576,24 @@ export function ChatPage({
     }
   };
 
+  const readMarkdown = async () => {
+    if (!activeConv) return;
+    try {
+      const device = nodes.find(node => node.id === activeConv.nodeId)?.name || activeConv.nodeId;
+      return await conversationMarkdown(activeConv, device);
+    } catch (error) {
+      showToast(`读取完整对话失败: ${(error as Error).message}`);
+    }
+  };
+
   const copyConversationMarkdown = async () => {
     if (!activeConv || messages.length === 0) {
       showToast('当前对话暂无可复制的消息');
       return;
     }
-    const lines: string[] = [
-      `# ${activeConv.title}`,
-      '',
-      `- 设备：${nodes.find((n) => n.id === activeConv.nodeId)?.name || activeConv.nodeId}`,
-      `- Agent：${activeConv.agent}${activeConv.model ? ` (${activeConv.model})` : ''}`,
-      `- 目录：${activeConv.cwd}`,
-      '',
-      '---',
-      '',
-    ];
-    for (const message of messages) {
-      const who = message.role === 'user' ? 'User' : `Assistant (${message.agent})`;
-      lines.push(`### ${who}`, '', message.content, '');
-    }
-    const ok = await copyToClipboard(lines.join('\n'));
+    const markdown = await readMarkdown();
+    if (!markdown) return;
+    const ok = await copyToClipboard(markdown);
     showToast(ok ? '已复制当前对话 Markdown' : '复制失败，请手动选中复制');
   };
 
@@ -667,21 +666,9 @@ export function ChatPage({
         showToast('当前对话暂无可导出的消息');
         return true;
       }
-      const lines: string[] = [
-        `# ${activeConv.title}`,
-        '',
-        `- 设备：${nodes.find((n) => n.id === activeConv.nodeId)?.name || activeConv.nodeId}`,
-        `- Agent：${activeConv.agent}${activeConv.model ? ` (${activeConv.model})` : ''}`,
-        `- 目录：${activeConv.cwd}`,
-        '',
-        '---',
-        '',
-      ];
-      for (const message of messages) {
-        const who = message.role === 'user' ? 'User' : `Assistant (${message.agent})`;
-        lines.push(`### ${who}`, '', message.content, '');
-      }
-      const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+      const markdown = await readMarkdown();
+      if (!markdown) return true;
+      const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;

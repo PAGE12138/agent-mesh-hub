@@ -17,6 +17,9 @@ const pause = 'ovis_queue_paused_by_chat';
 const save = (key, value) => data.set(key, JSON.stringify(value));
 const read = key => JSON.parse(data.get(key));
 globalThis.localStorage = {
+  get length() { return data.size; },
+  key: index => [...data.keys()][index] ?? null,
+  removeItem: key => data.delete(key),
   getItem: key => data.get(key) ?? null,
   setItem: (key, value) => data.set(key, value),
 };
@@ -26,20 +29,23 @@ after(() => {
   delete globalThis.window;
 });
 const { useAppStore: store, syncQueues, watchQueues } = await vite.ssrLoadModule('/src/store.ts');
-const item = id => ({ id, content: id, attachments: [] });
+const item = id => ({ id, content: id, attachments: [], createdAt: ({ one: 1, two: 2, three: 3 })[id] ?? 4 });
+const reload = async name => (await vite.ssrLoadModule('/src/store.ts?tab=' + name)).useAppStore.getState();
 const state = store.getState;
 
-test('edits re-read other tabs before storage events and late responses remove only the sent ID', () => {
+test('edits re-read other tabs before storage events and late responses remove only the sent ID', async () => {
+  data.clear();
   save(queue, { a: [item('one')], b: [item('other')] });
   state().enqueueMessage('a', item('two'));
-  assert.deepEqual(read(queue).a, [item('one'), item('two')]);
+  assert.deepEqual((await reload('merged')).queuedByChat.a, [item('one'), item('two')]);
   save(queue, { ...read(queue), a: [item('two'), item('three')] });
   state().removeQueuedMessage('a', 'one');
   assert.deepEqual(state().queuedByChat, { a: [item('two'), item('three')], b: [item('other')] });
-  assert.deepEqual(read(queue), state().queuedByChat);
+  assert.deepEqual((await reload('sent')).queuedByChat, state().queuedByChat);
 });
 
-test('cross-tab pause and removal sync without changing drafts or reapplying stale event data', t => {
+test('cross-tab pause and removal sync without changing drafts or reapplying stale event data', async t => {
+  data.clear();
   const drafts = { a: { text: 'local', attachments: [], pastedBlocks: [] } };
   store.setState({ draftsByChat: drafts });
   t.after(watchQueues());
@@ -51,11 +57,59 @@ test('cross-tab pause and removal sync without changing drafts or reapplying sta
   assert.equal(state().draftsByChat, drafts);
   save(pause, { a: true, b: true });
   state().setQueuePaused('a', false);
-  assert.deepEqual(read(pause), { b: true });
+  assert.deepEqual((await reload('resumed')).queuePausedByChat, { b: true });
   data.clear();
   assert.deepEqual(syncQueues().queuedByChat, {});
   assert.deepEqual(state().queuePausedByChat, {});
 });
+
+test('legacy withdrawal survives reload and new storage events re-read the actual key', async t => {
+  data.clear();
+  save(queue, { a: [item('one')], b: [item('two')] });
+  t.after(watchQueues());
+  state().removeQueuedMessage('a', 'one');
+  const other = await reload('withdrawn');
+  assert.deepEqual(other.queuedByChat, { b: [item('two')] });
+  other.enqueueMessage('a', item('three'));
+  const key = [...data.keys()].find(name => name.includes('three'));
+  assert.ok(key);
+  window.dispatchEvent(Object.assign(new Event('storage'), { key, newValue: null }));
+  assert.deepEqual(state().queuedByChat.a, [item('three')]);
+  other.setQueuePaused('b', true);
+  window.dispatchEvent(Object.assign(new Event('storage'), { key: 'ovis_queue_pause:b' }));
+  assert.equal(state().queuePausedByChat.b, true);
+  state().removeQueuedMessage('b', 'two');
+  assert.equal(data.has(queue), false);
+  assert.deepEqual((await reload('cleaned')).queuedByChat, { a: [item('three')] });
+});
+
+for (const operation of ['append', 'withdraw', 'pause']) {
+  test('concurrent queue edits survive an interleaved ' + operation, async t => {
+    data.clear();
+    syncQueues();
+    const other = (await vite.ssrLoadModule('/src/store.ts?tab=' + operation)).useAppStore;
+    if (operation === 'withdraw') state().enqueueMessage('a', item('old'));
+    let pending = true;
+    t.mock.method(localStorage, 'setItem', (key, value) => {
+      if (pending) {
+        pending = false;
+        const tab = other.getState();
+        if (operation === 'withdraw') tab.removeQueuedMessage('a', 'old');
+        if (operation === 'append') tab.enqueueMessage('a', item('first'));
+        if (operation === 'pause') tab.setQueuePaused('b', true);
+      }
+      data.set(key, value);
+    });
+    if (operation === 'pause') {
+      state().setQueuePaused('a', true);
+      assert.deepEqual(syncQueues().queuePausedByChat, { a: true, b: true });
+    } else {
+      state().enqueueMessage('a', item('second'));
+      const expected = operation === 'append' ? ['first', 'second'] : ['second'];
+      assert.deepEqual(syncQueues().queuedByChat.a.map(entry => entry.id), expected);
+    }
+  });
+}
 
 test('failed persistence keeps a queued message available in memory', t => {
   data.clear();

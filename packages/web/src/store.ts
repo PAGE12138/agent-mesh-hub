@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { chatTurnLabel } from '@agenthub/shared';
 import type {
   AgentConfigData,
   AgentConfigProfileView,
@@ -75,6 +76,7 @@ export interface MessagePage {
   nextBefore: string | null;
   loading: boolean;
   earlierPages?: (ChatHistoryPage & { loaded?: boolean })[];
+  lastLoaded?: string;
 }
 
 function initialPage(result: Awaited<ReturnType<typeof api.getChatMessages>>): MessagePage {
@@ -123,43 +125,97 @@ function saveDrafts(map: Record<string, ChatDraft>) {
   } catch {}
 }
 
-// Storage events can arrive after a click, a fetch response or the final SSE
-// frame. Read the latest snapshot before each edit and before dispatch.
-function queueStorage<T>(key: string) {
-  let current: Record<string, T> = {};
-  let previous: string | null = null;
-  return {
-    read() {
-      try {
-        const raw = localStorage.getItem(key);
-        if (raw !== previous) {
-          const parsed = raw ? JSON.parse(raw) : {};
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) current = parsed;
-          previous = raw;
-        }
-      } catch {}
-      return current;
-    },
-    save(next: Record<string, T>) {
-      // Keep this tab's in-memory edits if storage is blocked or full.
-      current = next;
-      try {
-        const raw = JSON.stringify(next);
-        localStorage.setItem(key, raw);
-        previous = raw;
-      } catch {}
-    },
-  };
+const ITEM_PREFIX = 'ovis_queue_item:';
+const PAUSE_PREFIX = 'ovis_queue_pause:';
+const itemKey = (chatId: string, id: string) => ITEM_PREFIX + JSON.stringify([chatId, id]);
+const unsaved = new Map<string, string | null>();
+
+function writeQueueKey(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    unsaved.delete(key);
+  } catch {
+    unsaved.set(key, value);
+  }
 }
 
-const queues = queueStorage<QueuedMessage[]>(QUEUE_STORAGE_KEY);
-const pauses = queueStorage<boolean>(QUEUE_PAUSED_STORAGE_KEY);
+function legacyRecord<Value>(key: string): Record<string, Value> {
+  try {
+    const record = JSON.parse(localStorage.getItem(key) || '{}');
+    if (record && typeof record === 'object' && !Array.isArray(record)) return record;
+  } catch {}
+  return {};
+}
+
+function removeQueueItem(chatId: string, id: string) {
+  const legacy = legacyRecord<QueuedMessage[]>(QUEUE_STORAGE_KEY);
+  if (!legacy[chatId]?.some(item => item.id === id)) {
+    writeQueueKey(itemKey(chatId, id), null);
+    return;
+  }
+  writeQueueKey(itemKey(chatId, id), 'null');
+  const keys = Object.entries(legacy).flatMap(([chat, items]) => items.map(item => itemKey(chat, item.id)));
+  try {
+    if (keys.every(key => localStorage.getItem(key) === 'null')) {
+      localStorage.removeItem(QUEUE_STORAGE_KEY);
+      for (const key of keys) localStorage.removeItem(key);
+    }
+  } catch {}
+}
+
+function writePause(chatId: string, paused: boolean) {
+  const legacy = legacyRecord<boolean>(QUEUE_PAUSED_STORAGE_KEY)[chatId];
+  writeQueueKey(PAUSE_PREFIX + chatId, paused ? 'true' : legacy ? 'false' : null);
+}
+
+function readQueues() {
+  const queuedByChat = legacyRecord<QueuedMessage[]>(QUEUE_STORAGE_KEY);
+  const queuePausedByChat = legacyRecord<boolean>(QUEUE_PAUSED_STORAGE_KEY);
+  const records = new Map<string, string>();
+  try {
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith(ITEM_PREFIX) && !key?.startsWith(PAUSE_PREFIX)) continue;
+      const value = localStorage.getItem(key);
+      if (value !== null) records.set(key, value);
+    }
+  } catch {}
+  for (const [key, value] of unsaved) {
+    if (value === null) records.delete(key);
+    else records.set(key, value);
+  }
+  const byChat = new Map(Object.entries(queuedByChat).map(([chat, items]) =>
+    [chat, new Map(items.map(item => [item.id, item]))]));
+  for (const [key, value] of records) {
+    if (key.startsWith(PAUSE_PREFIX)) {
+      const chatId = key.slice(PAUSE_PREFIX.length);
+      if (value === 'true') queuePausedByChat[chatId] = true;
+      else delete queuePausedByChat[chatId];
+      continue;
+    }
+    try {
+      const [chatId, id] = JSON.parse(key.slice(ITEM_PREFIX.length));
+      const item = JSON.parse(value);
+      const items = byChat.get(chatId) ?? new Map<string, QueuedMessage>();
+      if (item && item.id === id) items.set(id, item);
+      else items.delete(id);
+      byChat.set(chatId, items);
+    } catch {}
+  }
+  for (const [chat, items] of byChat) {
+    if (!items.size) delete queuedByChat[chat];
+    else queuedByChat[chat] = [...items.values()].sort((left, right) =>
+      left.createdAt - right.createdAt || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  }
+  return { queuedByChat, queuePausedByChat };
+}
 
 export function syncQueues() {
-  const queuedByChat = queues.read();
-  const queuePausedByChat = pauses.read();
+  const { queuedByChat, queuePausedByChat } = readQueues();
   const state = useAppStore.getState();
-  if (queuedByChat !== state.queuedByChat || queuePausedByChat !== state.queuePausedByChat) {
+  if (JSON.stringify(queuedByChat) !== JSON.stringify(state.queuedByChat) ||
+      JSON.stringify(queuePausedByChat) !== JSON.stringify(state.queuePausedByChat)) {
     useAppStore.setState({ queuedByChat, queuePausedByChat });
   }
   return useAppStore.getState();
@@ -167,7 +223,8 @@ export function syncQueues() {
 
 export function watchQueues() {
   const onStorage = (event: StorageEvent) => {
-    if (!event.key || event.key === QUEUE_STORAGE_KEY || event.key === QUEUE_PAUSED_STORAGE_KEY) syncQueues();
+    if (!event.key || event.key === QUEUE_STORAGE_KEY || event.key === QUEUE_PAUSED_STORAGE_KEY ||
+        event.key.startsWith(ITEM_PREFIX) || event.key.startsWith(PAUSE_PREFIX)) syncQueues();
   };
   window.addEventListener('storage', onStorage);
   syncQueues();
@@ -244,7 +301,61 @@ function mergeRecent(snapshot: ChatMessageRecord[], before?: ChatMessageRecord[]
   return [...merged.values()].sort((a, b) => a.createdAt - b.createdAt);
 }
 
-// Only trim inactive history. Drafts, queues and running state live independently.
+const MAX_HISTORY_PAGES = 3;
+
+export function compactHistory(chatId: string, visible: Set<string>) {
+  const state = useAppStore.getState();
+  const messages = state.messagesByChat[chatId];
+  const page = state.messagePagesByChat[chatId];
+  if (state.activeChatId !== chatId || state.loadingChat || page?.loading ||
+      !messages || messages.length <= (MAX_HISTORY_PAGES + 1) * CHAT_PAGE_SIZE ||
+      (page?.hasMore && !page.earlierPages)) return;
+
+  const directory = [...(page?.earlierPages ?? [])];
+  const positions = new Map(messages.map((message, index) => [message.id, index]));
+  const tail = directory.at(-1)?.before;
+  let start = tail ? positions.get(tail) : 0;
+  if (start === undefined) return;
+  while (messages.length - start >= 2 * CHAT_PAGE_SIZE) {
+    const chunk = messages.slice(start, start + CHAT_PAGE_SIZE);
+    start += CHAT_PAGE_SIZE;
+    directory.push({
+      firstId: chunk[0].id, before: messages[start].id, loaded: true,
+      turns: chunk.filter(message => message.role === 'user').map(message => ({
+        id: message.id, label: chatTurnLabel(message.content, message.attachments?.[0]),
+      })),
+    });
+  }
+
+  const loaded = directory.filter(entry => entry.loaded);
+  let excess = loaded.length - MAX_HISTORY_PAGES;
+  if (excess <= 0) return;
+  const focus = loaded.findIndex(entry => entry.before === page?.lastLoaded);
+  const candidates = loaded.map((entry, index) => ({
+    entry, offset: positions.get(entry.firstId),
+    end: index + 1 < loaded.length ? positions.get(loaded[index + 1].firstId) : start,
+    distance: Math.abs(index - (focus < 0 ? loaded.length : focus)),
+  })).sort((left, right) => right.distance - left.distance);
+  const removed = new Set<string>();
+  for (const { entry, offset, end } of candidates) {
+    if (!excess) break;
+    if (entry.before === page?.lastLoaded || offset === undefined || end === undefined) continue;
+    const chunk = messages.slice(offset, end);
+    if (chunk.some(message => visible.has(message.id) || message.status === 'streaming')) continue;
+    for (const message of chunk) removed.add(message.id);
+    directory[directory.indexOf(entry)] = { ...entry, loaded: false };
+    excess--;
+  }
+  if (!removed.size) return;
+  const nextBefore = [...directory].reverse().find(entry => !entry.loaded)!.before;
+  useAppStore.setState({
+    messagesByChat: { ...state.messagesByChat, [chatId]: messages.filter(message => !removed.has(message.id)) },
+    messagePagesByChat: { ...state.messagePagesByChat, [chatId]: {
+      ...page, earlierPages: directory, hasMore: true, nextBefore, loading: false,
+    } },
+  });
+}
+
 const MAX_INACTIVE_CHATS = 6;
 function limitHistoryCache(
   active: string | null,
@@ -374,8 +485,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeChatId: readInitialActiveChatId(),
   messagesByChat: {},
   messagePagesByChat: {},
-  queuedByChat: queues.read(),
-  queuePausedByChat: pauses.read(),
+  ...readQueues(),
   draftsByChat: readInitialDrafts(),
   runningChatIds: {},
   unreadChatIds: readInitialUnreadChats(),
@@ -624,7 +734,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (insertAt < 0 || result.messages[0]?.id !== target.firstId) throw new Error('stale cursor');
         const earlierPages = directory.map(p => p === target ? { ...p, loaded: true } : p);
         const remaining = [...earlierPages].reverse().find(p => !p.loaded);
-        nextPage = { earlierPages, loading: false, hasMore: !!remaining, nextBefore: remaining?.before ?? null };
+        nextPage = { earlierPages, lastLoaded: before, loading: false, hasMore: !!remaining, nextBefore: remaining?.before ?? null };
       }
       const live = new Set(messages.map(m => m.id));
       const added = result.messages.filter(m => !live.has(m.id));
@@ -810,11 +920,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       const next = s.conversations.filter((c) => c.id !== id);
       const { [id]: _m, ...restMsgs } = s.messagesByChat;
       const { [id]: _page, ...restPages } = s.messagePagesByChat;
-      const { [id]: _q, ...restQueued } = queues.read();
-      const { [id]: _p, ...restPaused } = pauses.read();
+      const { queuedByChat, queuePausedByChat } = readQueues();
+      const { [id]: removed, ...restQueued } = queuedByChat;
+      const { [id]: _p, ...restPaused } = queuePausedByChat;
       const { [id]: _d, ...restDrafts } = s.draftsByChat;
-      queues.save(restQueued);
-      pauses.save(restPaused);
+      for (const item of removed || []) removeQueueItem(id, item.id);
+      writePause(id, false);
       saveDrafts(restDrafts);
       const nextRunning = { ...s.runningChatIds };
       delete nextRunning[id];
@@ -941,44 +1052,26 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  enqueueMessage: (chatId, item) =>
-    set(() => {
-      const latest = queues.read();
-      const next = {
-        ...latest,
-        [chatId]: [...(latest[chatId] || []), item],
-      };
-      queues.save(next);
-      return { queuedByChat: next };
-    }),
+  enqueueMessage: (chatId, item) => {
+    writeQueueKey(itemKey(chatId, item.id), JSON.stringify(item));
+    syncQueues();
+  },
 
   shiftQueuedMessage: (chatId) => {
-    const head = queues.read()[chatId]?.[0];
+    const head = readQueues().queuedByChat[chatId]?.[0];
     if (head) get().removeQueuedMessage(chatId, head.id);
     return head ?? null;
   },
 
-  removeQueuedMessage: (chatId, itemId) =>
-    set(() => {
-      const latest = queues.read();
-      const items = latest[chatId] || [];
-      const rest = items.filter((x) => x.id !== itemId);
-      if (rest.length === items.length) return { queuedByChat: latest };
-      const next = { ...latest };
-      if (rest.length === 0) delete next[chatId];
-      else next[chatId] = rest;
-      queues.save(next);
-      return { queuedByChat: next };
-    }),
+  removeQueuedMessage: (chatId, itemId) => {
+    removeQueueItem(chatId, itemId);
+    syncQueues();
+  },
 
-  setQueuePaused: (chatId, paused) =>
-    set(() => {
-      const next = { ...pauses.read() };
-      if (paused) next[chatId] = true;
-      else delete next[chatId];
-      pauses.save(next);
-      return { queuePausedByChat: next };
-    }),
+  setQueuePaused: (chatId, paused) => {
+    writePause(chatId, paused);
+    syncQueues();
+  },
 
   setChatDraft: (chatKey, updater) =>
     set((s) => {

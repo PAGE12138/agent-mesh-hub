@@ -6,6 +6,15 @@
 
 ## 2. 已完成改动清单
 
+**第二轮第 3 项，跨标签页队列。**
+
+- `packages/web/src/store.ts` 的 readQueues、writeQueueKey、removeQueueItem、writePause、syncQueues、watchQueues 改为按对话与消息 ID 独立保存，暂停按对话保存。兼容旧队列，旧消息移除标记在最后一条消费后清理。更新 `packages/web/test/chat-queues.test.mjs` 及两份交接文档。未改动并行开发的数据库文件（详见 PROJECT_STATUS.md 的 SQLite Engine 条目）。
+
+**第二轮第 1–2 项，基于已推送的 `8937c62`。**
+
+- `packages/web/src/store.ts` 的 `compactHistory` 和 `packages/web/src/components/ChatTimeline.tsx` 在时间线挂载时保留近期尾页、通常 3 个旧页和受保护的可视、编辑、跳转或流式页。已淘汰页可按索引重取。完整结果与持续增长的尾部也能拆页。
+- 新增 `packages/web/src/lib/conversation-markdown.ts` 的 `conversationMarkdown`，`packages/web/src/pages/ChatPage.tsx` 的复制与 /export 共用逐页读取，按时间顺序拼接，不填充聊天缓存。增加 `packages/web/test/chat-pages.test.mjs` 两项测试，并更新本文件及 `PROJECT_STATUS.md`。
+
 首次交接前 `main` 与 GitHub `refs/heads/main` 均为 `6f6b302`。原始报告在开发容器的 `/workspace/Ovis-review-7141eb4.md`，对应修复前的版本。以下路径相对仓库根目录。
 
 **第 1–7 项，提交 `959ac5e`**
@@ -58,6 +67,10 @@
 
 ## 3. 已运行验证与真实结果
 
+- 第 3 项：双 store 交错写入，修前追加、撤回、暂停冲突 3 项失败，修后队列 7/7。前端源码映射类型检查通过，`TMPDIR="$PWD/.git/ovis-history" node --experimental-transform-types --import ./.git/ovis-history/source.mjs --test --test-concurrency=1 --test-reporter=spec packages/{server,web}/test/*.test.mjs` 含并行数据库用例 56/56 通过。未做本批真实浏览器双页复测或生产构建。独立键防止不相干写入互相覆盖，并非多键事务；同一暂停开关最后写入生效，存储失败只保留在本页内存。
+
+- 第二轮：`node_modules/.bin/tsc --noEmit -p .git/ovis-history/web.json` 通过。源码回归 47/47，并行时有 `WebSocket server error: Port 24678 is already in use`，加 `--test-concurrency=1` 串行复跑 47/47 无端口提示。1,200 条同时间戳消息测试中缓存缩到 480 条，新增流式消息后为 481。Chromium 双主题各 6 次跨页跳转，含已淘汰页回读，切换 0px，复制 1,200 条顺序完整。最初浏览器脚本在异步复制结束前读到空串；等待复制完成后通过，浅色主题 /export 下载与复制内容一致。未构建、部署或推送本批。
+
 - 隔离容器续接：确认本地 `main` 为 `1eca2ef`，比本地跟踪的 `origin/main`（`88a70c2`）多 `d3e47ad`、`1eca2ef` 两次提交。复跑三包 `tsc --noEmit`、源码回归 45/45 和 `git diff 88a70c2..HEAD --check` 均通过。仅含这两次提交的增量包已在只有基线历史的临时本地仓库中导入，`git fsck`、提交与文件树比对均通过。包不含本轮未提交的文档更新。未访问 Hub 或 GitHub。
 - 当前为隔离容器，Node 22.24.0，未连接 Hub、其他设备或 GitHub。使用临时路径映射让三包 `tsc --noEmit` 检查本次 shared 源码，全部通过。用 `node --experimental-transform-types --import ./.git/ovis-history/source.mjs --test packages/{server,web}/test/*.test.mjs` 将测试中的 dist 引用转到本次源码，45/45 通过。只有 Node 实验特性警告。Git 空白检查通过。没有执行生产构建、部署或重启。
 - `bash .git/ovis-history/bench.sh` 在本容器用 Chromium 1440×900、Vite 中间件、内存 SQLite、模拟设备和 400 条同时间戳消息，对照 `88a70c2` 与本次源码。两种主题各 3 次切换，最长任务从 254–362ms 降至 54–120ms，首屏主区 DOM 从 4,980 降至 583，加载四页后从 16,181 降至 748。连续滚动遍历 400 条，顺序正确，主区峰值 795，导航浮层关闭。切换 0px，补页偏差约 0.17px，行高变化及阅读旧消息期间的 SSE 追加均为 0px。
@@ -83,7 +96,7 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
-1. **在 Hub 独立工作目录核对 `git status -sb && git log -3 --oneline`。** 用户授权后已非强制推送 `d3e47ad` 和 `1eca2ef` 至 GitHub main，并核对远端 SHA。确认 Hub 已包含这两次提交再继续；若有并行改动，不覆盖现有工作。无需再导入离线包或重复推送。
+1. **在隔离容器执行 `git status -sb && git log -3 --oneline`，前端第 1–3 项已本地提交，保留并行后端未提交改动。** 接下来检查 `packages/server/src/db/store.ts` 的 listEarlierPages 及消息 GET 路由，量化旧轮次索引开销后优化。先读最新 SQLite Engine 日志，避免重复实现并行的流式写入优化。后续检查附件生命周期和前端分块。发布前复测双标签页新队列，确认新改动已纳入待验收版本。
 2. 在 Hub 独立工作目录使用 Node >=22.13 执行 `npm run build && node --test packages/{server,web}/test/*.test.mjs && git diff 88a70c2..HEAD --check`。标准构建必须先更新 shared，再构建 server、web。确认生产产物通过全部回归。不要部署、重启或操作运行库。
 3. 将 Hub 构建及回归结果追加到 `PROJECT_STATUS.md`，更新交接状态。
 
@@ -91,5 +104,5 @@
 
 - 本地 `AGENTS.md` 和部署、Git 工作树相关文件已按用户要求合入 main。每次会话主动跟踪轮次和输入量，达到 78–80 轮或估计接近 180K–200K 输入 tokens，任一先到就更新本文件并停止。开发日志不能替代五节交接。
 - 只在 Hub 构建，低内存节点不安装守护进程。测试用内存 SQLite 和模拟连接，保护 `data/agenthub.db`。不擅自部署、重启或中断活动任务。GitHub 推送使用官方远端。
-- SSH 探测保持单行 POSIX，避免 GPU 队列包装器阻塞。模型读取走缓存。不得用截断的远端预览替换本地历史。保留双主题、独立草稿和同步滚动定位。当前只限制挂载的消息行，已加载正文仍保存在活动对话内存中。复制及导出延续只处理已加载消息的行为，跨页跳转后可能有未加载的区间。
+- SSH 探测保持单行 POSIX，避免 GPU 队列包装器阻塞。模型读取走缓存。不得用截断的远端预览替换本地历史。保留双主题、独立草稿和同步滚动定位。新缓存按页控制，并非固定字节上限；旧服务未提供索引时不淘汰仍需顺序翻页的正文。整段 Markdown 需要网络和临时内存。
 - 不要把程序补偿后的滚动事件当成用户滚动。动态行按 border-box 测量，避免漏掉间距变化。未提供轮次索引的旧版服务仍可顺序翻页。

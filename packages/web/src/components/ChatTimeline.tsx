@@ -3,7 +3,7 @@ import {
   type ReactNode, type Ref,
 } from 'react';
 import { chatTurnLabel, type ChatMessageRecord } from '@agenthub/shared';
-import type { MessagePage } from '../store';
+import { compactHistory, type MessagePage } from '../store';
 import { ChatTurnNavigator, type ChatTurnItem } from './ChatTurnNavigator';
 
 type Row = {
@@ -143,6 +143,11 @@ export function ChatTimeline({ ref, chatId, messages, page, loading, loadPage, o
 
   // Keep observers attached across streaming updates to the same rows.
   const visibleIds = visible.map(i => rows[i].id).join('|');
+  useEffect(() => {
+    const protectedIds = new Set(visibleIds.split('|'));
+    if (anchor) protectedIds.add(anchor.id);
+    compactHistory(chatId, protectedIds);
+  }, [chatId, visibleIds, anchor?.id, messages.length, loading, page]);
   useLayoutEffect(measure, [measure, visibleIds, messages]);
   useLayoutEffect(() => {
     const observer = new ResizeObserver(measure);
