@@ -379,6 +379,14 @@ export class HubStore {
     return rows.map(rowToConv);
   }
 
+  hasStreamingMessage(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM chat_messages WHERE conversation_id = ? AND status = 'streaming' LIMIT 1").get(id);
+  }
+
+  hasRunningPeer(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM delegations WHERE conversation_id = ? AND status = 'running' AND prompt NOT LIKE '[SSH] %' LIMIT 1").get(id);
+  }
+
   listRunningConversationIds(): string[] {
     const rows = this.db
       .prepare("SELECT DISTINCT conversation_id FROM chat_messages WHERE status = 'streaming'")
@@ -521,6 +529,18 @@ export class HubStore {
   getMessage(id: string): ChatMessageRecord | null {
     const row = this.db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? rowToMsg(row) : null;
+  }
+
+  findMessageRequest(chatId: string, requestId: string) {
+    const row = this.db.prepare('SELECT user_id, assistant_id FROM message_requests WHERE conversation_id = ? AND request_id = ?')
+      .get(chatId, requestId);
+    if (!row) return null;
+    return { userMessage: this.getMessage(String(row.user_id))!, assistantMessage: this.getMessage(String(row.assistant_id))! };
+  }
+
+  rememberMessageRequest(chatId: string, requestId: string, userId: string, assistantId: string) {
+    this.db.prepare('INSERT INTO message_requests (conversation_id, request_id, user_id, assistant_id) VALUES (?, ?, ?, ?)')
+      .run(chatId, requestId, userId, assistantId);
   }
 
   createMessage(input: {
@@ -685,7 +705,8 @@ export class HubStore {
     const stopSteps = (steps: ChatStep[]): ChatStep[] =>
       steps.map((st) => (st.status === 'running' ? { ...st, status: 'error' } : st));
 
-    const msgs = this.listMessages(conversationId).filter((m) => m.status === 'streaming');
+    const msgs = this.db.prepare("SELECT * FROM chat_messages WHERE conversation_id = ? AND status = 'streaming'")
+      .all(conversationId).map(rowToMsg);
     const updatedMsgs: ChatMessageRecord[] = [];
     for (const m of msgs) {
       const u = this.updateMessage(m.id, {
@@ -831,35 +852,43 @@ export class HubStore {
     cwd: string;
     model?: string;
     messages: RemoteSessionMessage[];
+    asCopy?: boolean;
   }): { conversation: ConversationRecord; messages: ChatMessageRecord[]; syncedExisting: boolean } {
     return this.runInTx(() => {
-      const existing = this.findConversationByRemoteSession(input.nodeId, input.agent, input.remoteSessionId);
+      if (!input.messages.length) throw new Error('远端历史为空，已保留原对话');
+      const existing = input.asCopy ? null : this.findConversationByRemoteSession(input.nodeId, input.agent, input.remoteSessionId);
       const now = Date.now();
       const cleanTitle = (input.title || '').trim() || `远端会话 ${input.remoteSessionId.slice(0, 8)}`;
       const cleanCwd = (input.cwd || '').trim() || '~';
       const cleanModel = (input.model || '').trim();
 
       let convId: string;
-      let syncedExisting = false;
+      const syncedExisting = !!existing;
+      let incoming = input.messages;
+      let lastTs = 0;
 
       if (existing) {
-        syncedExisting = true;
         convId = existing.id;
-        this.db
-          .prepare(
-            `UPDATE conversations
-             SET title = ?, cwd = ?, model = ?, remote_session_id = ?, updated_at = ?
-             WHERE id = ?`,
-          )
-          .run(
-            existing.title === '新对话' ? cleanTitle : existing.title,
-            cleanCwd || existing.cwd,
-            cleanModel || existing.model,
-            input.remoteSessionId,
-            now,
-            convId,
-          );
-        this.db.prepare('DELETE FROM chat_messages WHERE conversation_id = ?').run(convId);
+        if (this.hasStreamingMessage(convId) || this.hasRunningPeer(convId)) {
+          throw new Error('对话仍在运行，请在结束后同步');
+        }
+        // Remote CLIs expose bounded tails without shared message IDs. Append only
+        // after a matching local suffix. Never replace existing rows or their metadata.
+        const tail = this.db.prepare(
+          'SELECT role, content, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+        ).all(convId, incoming.length).reverse();
+        if (tail.length) {
+          lastTs = Number(tail.at(-1)!.created_at);
+          const matches = (n: number) => tail.slice(-n).every((m, i) =>
+            m.role === incoming[i].role && String(m.content).trim() === incoming[i].content.trim());
+          let overlap = tail.length;
+          while (overlap && !matches(overlap)) overlap--;
+          if (!overlap || (overlap < tail.length && overlap < incoming.length && overlap < 2)) {
+            throw new Error('历史记录无法对齐，原对话已保留，可导入副本');
+          }
+          incoming = incoming.slice(overlap);
+          if (!incoming.length) return { conversation: existing, messages: this.listMessages(convId), syncedExisting };
+        }
       } else {
         convId = `c-${randomBytes(6).toString('hex')}`;
         this.db
@@ -869,26 +898,25 @@ export class HubStore {
           )
           .run(
             convId,
-            cleanTitle,
+            input.asCopy ? cleanTitle + ' · 副本' : cleanTitle,
             input.nodeId,
             input.agent,
             cleanModel,
             cleanCwd,
-            input.remoteSessionId,
+            input.asCopy ? null : input.remoteSessionId,
             now,
             now,
           );
       }
 
-      const baseTime = now - Math.max(input.messages.length, 1) * 10;
+      const baseTime = now - Math.max(incoming.length, 1) * 10;
       const insertMsg = this.db.prepare(
         `INSERT INTO chat_messages (
           id, conversation_id, role, content, attachments_json, mentions_json, steps_json, status, node_id, agent, model, error, duration_ms, created_at
         ) VALUES (?, ?, ?, ?, '[]', '[]', '[]', 'done', ?, ?, ?, NULL, NULL, ?)`,
       );
-      let lastTs = 0;
-      for (let i = 0; i < input.messages.length; i++) {
-        const m = input.messages[i];
+      for (let i = 0; i < incoming.length; i++) {
+        const m = incoming[i];
         const msgId = `m-${randomBytes(6).toString('hex')}`;
         let ts = Number.isFinite(m.createdAt) && m.createdAt > 0 ? Math.floor(m.createdAt) : baseTime + i * 10;
         if (ts <= lastTs) ts = lastTs + 1;

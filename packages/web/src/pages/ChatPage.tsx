@@ -170,6 +170,7 @@ export function ChatPage({
 }) {
   const {
     bootstrapped,
+    loadingChat, loadFailed, sseConnected, runningChatIds, refreshAll,
     nodes,
     workspaces,
     conversations,
@@ -192,7 +193,6 @@ export function ChatPage({
     setMessagesLocal,
     upsertMessageLocal,
     enqueueMessage,
-    shiftQueuedMessage,
     removeQueuedMessage,
     setQueuePaused,
     upsertConversationLocal,
@@ -246,7 +246,8 @@ export function ChatPage({
   const chatQueue = activeChatId ? queuedByChat[activeChatId] || [] : [];
   const queuePaused = activeChatId ? Boolean(queuePausedByChat[activeChatId]) : false;
   const streamingMsg = messages.find((m) => m.status === 'streaming') || null;
-  const isStreaming = Boolean(streamingMsg);
+  const isStreaming = Boolean(streamingMsg || (activeChatId && runningChatIds[activeChatId]));
+  const canDispatch = !!activeConv && !loadingChat && !loadFailed && !isLoadingInitialView && sseConnected;
 
   const defaultNode =
     nodes.find((n) => n.status === 'online' && n.agents.includes('agy')) ||
@@ -295,7 +296,7 @@ export function ChatPage({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
   const lastSnappedChatRef = useRef<string | null>(null);
-  const dispatchingQueueRef = useRef(false);
+  const dispatchingQueueRef = useRef(new Set<string>());
 
   useEscapeKey(Boolean(lightboxImage), () => setLightboxImage(null));
 
@@ -870,16 +871,18 @@ export function ChatPage({
 
   // Auto-dispatch next queued follow-up message as soon as the active turn finishes
   useEffect(() => {
-    if (!activeChatId || isStreaming || queuePaused || chatQueue.length === 0 || dispatchingQueueRef.current) {
+    if (!activeChatId || !canDispatch || isStreaming || queuePaused || chatQueue.length === 0 || dispatchingQueueRef.current.has(activeChatId)) {
       return;
     }
     const head = chatQueue[0];
     if (!head) return;
-    dispatchingQueueRef.current = true;
+    dispatchingQueueRef.current.add(activeChatId);
     const composed = composeOutgoingContent(head.content, head.pastedBlocks);
     void api
       .sendMessage(activeChatId, {
         content: composed,
+        requestId: head.id,
+        reasoningEffort: head.reasoningEffort,
         attachments: head.attachments,
         mentions: head.mentions,
         nodeId: head.nodeId,
@@ -888,7 +891,7 @@ export function ChatPage({
         cwd: head.cwd,
       })
       .then((res) => {
-        shiftQueuedMessage(activeChatId);
+        removeQueuedMessage(activeChatId, head.id);
         upsertMessageLocal(res.userMessage);
         upsertMessageLocal(res.assistantMessage);
         stickToBottomRef.current = true;
@@ -898,20 +901,22 @@ export function ChatPage({
         showToast(`排队消息发送失败，已暂停队列: ${(err as Error).message}`);
       })
       .finally(() => {
-        dispatchingQueueRef.current = false;
+        dispatchingQueueRef.current.delete(activeChatId);
       });
   }, [
     activeChatId,
     isStreaming,
     queuePaused,
     chatQueue,
-    shiftQueuedMessage,
+    canDispatch,
+    removeQueuedMessage,
     upsertMessageLocal,
     setQueuePaused,
     showToast,
   ]);
 
   const handleSend = async () => {
+    if (loadingChat || !bootstrapped || loadFailed) return;
     const typedText = input.trim();
     const composedText = composeOutgoingContent(typedText, pastedBlocks);
     if ((!composedText && pendingAttachments.length === 0) || uploadingFiles) return;
@@ -966,7 +971,14 @@ export function ChatPage({
     }
 
     const originDraftKey = draftKey;
-    clearChatDraft(originDraftKey);
+    const draftUnchanged = () => useAppStore.getState().draftsByChat[originDraftKey] === activeDraft;
+    if (draftUnchanged()) clearChatDraft(originDraftKey);
+    const requestId = 'q-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+    const outgoing = {
+      id: requestId, content: typedText, attachments: attachmentsToSend, pastedBlocks: blocksToSend,
+      mentions, nodeId: selectedNodeId, agent: selectedAgent, model: selectedModel, cwd: selectedCwd,
+      reasoningEffort: selectedReasoningEffort, createdAt: Date.now(),
+    };
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     setMentionQuery(null);
     setQueuePaused(chatId, false);
@@ -974,24 +986,14 @@ export function ChatPage({
 
     // If Agent is currently running, append to per-conversation queue for automatic FIFO execution
     if (isStreaming) {
-      enqueueMessage(chatId, {
-        id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        content: typedText,
-        attachments: attachmentsToSend,
-        pastedBlocks: blocksToSend,
-        mentions,
-        nodeId: selectedNodeId,
-        agent: selectedAgent,
-        model: selectedModel,
-        cwd: selectedCwd,
-        createdAt: Date.now(),
-      });
+      enqueueMessage(chatId, outgoing);
       showToast('已加入发送队列，将在当前回复完成后自动执行');
       return;
     }
 
     try {
       const res = await api.sendMessage(chatId, {
+        requestId,
         content: composedText,
         attachments: attachmentsToSend,
         mentions,
@@ -1004,11 +1006,15 @@ export function ChatPage({
       upsertMessageLocal(res.userMessage);
       upsertMessageLocal(res.assistantMessage);
     } catch (err) {
-      setChatDraft(chatId, {
-        text: typedText,
-        attachments: attachmentsToSend,
-        pastedBlocks: blocksToSend,
-      });
+      const state = useAppStore.getState();
+      if (!state.conversations.some(c => c.id === chatId)) return;
+      if (state.draftsByChat[chatId]) {
+        setQueuePaused(chatId, true);
+        enqueueMessage(chatId, outgoing);
+        showToast('发送失败，原消息已保留在暂停队列');
+        return;
+      }
+      setChatDraft(chatId, { text: activeDraft.text, attachments: attachmentsToSend, pastedBlocks: blocksToSend });
       showToast(`发送失败: ${(err as Error).message}`);
     }
   };
@@ -1450,7 +1456,13 @@ export function ChatPage({
         className="flex-1 overflow-y-auto px-3.5 pt-6 pb-8 sm:px-6 sm:pt-8 sm:pb-10"
       >
         <div className="mx-auto max-w-[780px]">
-          {isLoadingInitialView ? (
+          {loadFailed && (
+            <button type="button" className="ovis-pill-surface mx-auto my-4 block shrink-0 whitespace-nowrap rounded-xl px-3 py-2 text-xs"
+              onClick={() => void (bootstrapped && activeChatId ? setActiveChatId(activeChatId) : refreshAll())}>
+              加载失败，点击重试
+            </button>
+          )}
+          {loadFailed && !messages.length ? null : isLoadingInitialView ? (
             <div className="flex items-center justify-center py-24 text-xs text-zinc-500">
               <Loader2 className="mr-2 h-4 w-4 animate-spin text-zinc-400" />
               <span>加载对话...</span>
@@ -1969,7 +1981,7 @@ export function ChatPage({
                     </Button>
                     <button
                       type="button"
-                      disabled={!hasOutgoingContent || uploadingFiles}
+                      disabled={!hasOutgoingContent || uploadingFiles || loadingChat || loadFailed || !bootstrapped}
                       onClick={() => void handleSend()}
                       title="追加到队列，当前回复完成后自动发送"
                       className="inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-zinc-100 px-2.5 text-xs font-medium text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
@@ -1981,7 +1993,7 @@ export function ChatPage({
                   <button
                     type="button"
                     aria-label="发送消息"
-                    disabled={!hasOutgoingContent || uploadingFiles}
+                    disabled={!hasOutgoingContent || uploadingFiles || loadingChat || loadFailed || !bootstrapped}
                     onClick={() => void handleSend()}
                     className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
                   >

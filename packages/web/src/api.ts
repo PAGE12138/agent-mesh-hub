@@ -37,7 +37,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+    throw Object.assign(new Error((data as { error?: string }).error || `HTTP ${res.status}`), { status: res.status });
   }
   return data as T;
 }
@@ -200,7 +200,7 @@ export const api = {
       cwd?: string;
       model?: string;
       sourcePath?: string;
-      messages?: RemoteSessionMessage[];
+      asCopy?: boolean;
     },
   ) =>
     req<{ conversation: ConversationRecord; messages: ChatMessageRecord[]; syncedExisting: boolean }>(
@@ -254,6 +254,7 @@ export const api = {
   sendMessage: (
     id: string,
     body: {
+      requestId?: string;
       content: string;
       attachments?: ChatAttachment[];
       mentions?: MentionRef[];
@@ -359,6 +360,7 @@ export const api = {
     nodeId: string;
     cwd: string;
     content: string;
+    version: string;
     filename?: 'AGENTS.md' | 'AGENT.md';
     syncClaudeMd?: boolean;
   }) =>

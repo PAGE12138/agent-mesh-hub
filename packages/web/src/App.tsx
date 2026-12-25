@@ -189,12 +189,12 @@ export function App() {
     };
 
     es.onopen = () => {
-      setSseConnected(true);
       if (hasConnectedOnceRef.current) {
         void refreshAll();
       } else {
         hasConnectedOnceRef.current = true;
       }
+      setSseConnected(true);
     };
     es.onerror = () => {
       setSseConnected(false);

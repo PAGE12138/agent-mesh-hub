@@ -41,7 +41,7 @@ function draftKey(chatId: string, config: ProjectConfigData) {
   return 'ovis_rules:' + JSON.stringify([chatId, config.nodeId, config.agentsMdPath]);
 }
 
-function readDraft(key: string): { text: string; syncClaudeMd: boolean } | null {
+function readDraft(key: string): { text: string; syncClaudeMd: boolean; version?: string } | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(key) || 'null');
     if (typeof value?.text === 'string' && typeof value.syncClaudeMd === 'boolean') {
@@ -86,6 +86,8 @@ export function ProjectConfigModal({
 
   // AGENTS.md editor state
   const [draft, setDraft] = useState('');
+  const [baseVersion, setBaseVersion] = useState('');
+  const [conflict, setConflict] = useState<ProjectConfigData | null>(null);
   const editVersion = useRef(0);
   const [confirmReload, setConfirmReload] = useState(false);
   const [syncClaudeMd, setSyncClaudeMd] = useState(false);
@@ -112,6 +114,9 @@ export function ProjectConfigModal({
         const key = draftKey(chatId, res.config);
         if (reloadRequest.discardKey) removeDraft(reloadRequest.discardKey);
         const cached = key === reloadRequest.discardKey ? null : readDraft(key);
+        const stale = cached && cached.version !== res.config.rulesVersion && cached.text !== res.config.agentsMdContent;
+        setBaseVersion(stale ? cached.version || '' : res.config.rulesVersion);
+        setConflict(stale ? res.config : null);
         setConfig(res.config);
         setSkills(res.skills);
         setDraft(cached?.text ?? res.config.agentsMdContent);
@@ -137,11 +142,11 @@ export function ProjectConfigModal({
     const key = draftKey(chatId, config);
     if (!isDirty) return removeDraft(key);
     try {
-      sessionStorage.setItem(key, JSON.stringify({ text: draft, syncClaudeMd }));
+      sessionStorage.setItem(key, JSON.stringify({ text: draft, syncClaudeMd, version: baseVersion }));
     } catch {
       // The in-memory editor still works if the tab's storage quota is exhausted.
     }
-  }, [chatId, config, isDirty, draft, syncClaudeMd]);
+  }, [chatId, config, isDirty, draft, syncClaudeMd, baseVersion]);
 
   const editDraft = (text: string, sync = syncClaudeMd) => {
     ++editVersion.current;
@@ -184,9 +189,12 @@ export function ProjectConfigModal({
         nodeId,
         cwd,
         content: draft,
+        version: baseVersion,
         filename,
         syncClaudeMd,
       });
+      setBaseVersion(res.config.rulesVersion);
+      setConflict(null);
       // A save may finish after closing the modal. Never clear a newer draft.
       const key = draftKey(chatId, config);
       const cached = readDraft(key);
@@ -202,6 +210,10 @@ export function ProjectConfigModal({
           : `已保存 ${res.config.agentsMdPath}`,
       );
     } catch (err) {
+      if ((err as { status?: number }).status === 409) {
+        const latest = await api.getProjectConfig(nodeId, cwd).catch(() => null);
+        if (latest) setConflict(latest.config);
+      }
       showToast(`保存失败: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSavingAgents(false);
@@ -437,6 +449,20 @@ export function ProjectConfigModal({
                   </div>
                 </div>
 
+                {conflict && (
+                  <div className="ovis-tonal-well max-h-[35%] overflow-auto rounded-xl p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-amber-400">远端已更新 · {conflict.agentsMdFile}</span>
+                      <Button size="sm" variant="secondary" disabled={busy || conflict.agentsMdFile !== config.agentsMdFile}
+                        onClick={() => {
+                          setConfig(conflict);
+                          setBaseVersion(conflict.rulesVersion);
+                          setConflict(null);
+                        }}>核对后保留草稿</Button>
+                    </div>
+                    <pre className="mt-2 whitespace-pre-wrap break-words text-xs text-zinc-300">{conflict.agentsMdContent}</pre>
+                  </div>
+                )}
                 <textarea
                   value={draft}
                   aria-label={config.agentsMdFile}
@@ -456,7 +482,7 @@ export function ProjectConfigModal({
                     <Button
                       variant="primary"
                       size="sm"
-                      disabled={busy || (!isDirty && config.agentsMdExists)}
+                      disabled={busy || !!conflict || (!isDirty && config.agentsMdExists)}
                       onClick={() => void handleSaveAgentsMd()}
                     >
                       {savingAgents ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}

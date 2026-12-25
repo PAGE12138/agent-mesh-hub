@@ -46,6 +46,12 @@ test('sidebar moves update cwd on the same device and never transfer paths betwe
 
 function remote(files, home = '/base') {
   const sftp = {
+    lstat(name, cb) { cb(files.has(name) ? null : Object.assign(Error('missing'), { code: 2 })); },
+    stat(name, cb) { cb(null, { mode: 0o640 }); },
+    realpath(name, cb) { cb(null, name); },
+    rename(from, to, cb) { files.set(to, files.get(from)); files.delete(from); cb(); },
+    ext_openssh_rename(from, to, cb) { this.rename(from, to, cb); },
+    unlink(name, cb) { files.delete(name); cb(); },
     readFile(name, done) {
       if (files.has(name)) done(null, Buffer.from(files.get(name)));
       else done(Object.assign(new Error('missing'), { code: 2 }));
@@ -96,4 +102,20 @@ test('SFTP paths handle home aliases, roots, spaces and Windows drive letters', 
   const cfg = await readProjectConfig(store, win, conn, 'C:\\work dir\\');
   assert.equal(cfg.agentsMdContent, 'windows');
   assert.equal((await readProjectConfig(store, win, conn, 'C:\\')).agentsMdPath, 'C:/AGENTS.md');
+});
+
+test('only the first concurrent save wins and an interrupted write preserves the file', async (t) => {
+  const { store, node } = fixture(t);
+  const files = new Map([['/project/AGENTS.md', 'original']]);
+  const conn = remote(files);
+  const cfg = await readProjectConfig(store, node, conn, '/project');
+  const save = (s, version = cfg.rulesVersion) =>
+    writeProjectAgentsMd(store, node, conn, '/project', s, { version });
+  const result = await Promise.allSettled([save('one'), save('two')]);
+  assert.deepEqual(result.map(r => r.status), ['fulfilled', 'rejected']);
+  assert.match(result[1].reason.message, /已更新/);
+  const { sftp } = await conn.openSftp();
+  sftp.ext_openssh_rename = (from, to, cb) => cb(Error('interrupted'));
+  await assert.rejects(save('three', result[0].value.rulesVersion), /interrupted/);
+  assert.deepEqual([...files], [['/project/AGENTS.md', 'one\n']]);
 });

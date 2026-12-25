@@ -451,3 +451,8 @@ agent-mesh-hub/
 - Updated only `PROJECT_STATUS.md`. No application changes or deployment. Full build, all 4 existing tests and whitespace checks passed.
 - Chromium, Fastify, in-memory SQLite and simulated remote streams reproduced destructive history resync, premature queue dispatch after refresh, delayed handoff after stop, draft overwrite on failed sends and stale chat responses. A 400-message fixture rendered 16,376 elements in the chat area.
 - Prioritize history preservation and run cancellation, then address concurrent rule saves, node concurrency, SSH and terminal cleanup, and history pagination. These findings remain open.
+
+### 2026-12-25 | Codex (GPT-6) | fix(chat): preserve history, drafts and running turns across sync, retries and reconnects
+- Updated server DB schema/store, API and skill routes, remote history, agent runner, hub skills, shared project config, web app/store/API, chat page and history/rules dialogs. Added chat lifecycle and rule tests.
+- Existing history now syncs by verified overlap with a detached-copy option. Queue sends are deduplicated. Explicit stops invalidate delayed handoffs. Rule conflicts retain drafts and writes use temporary files.
+- Full build and 10 tests passed. Chromium with simulated SSH/SFTP verified queue recovery, failed sends, reconnect, load retry, conflicting edits, focus, selection, scrolling and both mobile themes. Live devices and deployment were untouched. Resource limits and long-chat performance follow.

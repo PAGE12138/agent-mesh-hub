@@ -220,7 +220,7 @@ export function RemoteHistoryModal({
     );
   }, [sessions, query]);
 
-  const handleImport = async () => {
+  const handleImport = async (asCopy = false) => {
     const target = previewMeta || selectedSession;
     if (!target || !nodeId || importing) return;
     setImporting(true);
@@ -231,7 +231,7 @@ export function RemoteHistoryModal({
         cwd: target.cwd,
         model: target.model,
         sourcePath: target.sourcePath,
-        messages: previewMessages,
+        asCopy,
       });
       upsertConversationLocal(res.conversation);
       setMessagesLocal(res.conversation.id, res.messages);
@@ -493,7 +493,13 @@ export function RemoteHistoryModal({
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-2">
+                      <div className="flex flex-wrap justify-end gap-2">
+                        {activeMeta.importedConversationId && (
+                          <Button size="sm" variant="secondary" className="shrink-0 whitespace-nowrap"
+                            disabled={loadingDetail || importing} onClick={() => void handleImport(true)}>
+                            导入副本
+                          </Button>
+                        )}
                         {activeMeta.importedConversationId && (
                           <Button
                             size="sm"

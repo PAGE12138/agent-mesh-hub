@@ -69,6 +69,14 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS message_requests (
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  request_id TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  assistant_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  PRIMARY KEY (conversation_id, request_id)
+);
+
 CREATE TABLE IF NOT EXISTS delegations (
   id TEXT PRIMARY KEY,
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,

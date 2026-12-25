@@ -10,6 +10,7 @@ import {
   listHubSkills,
   patchHubSkill,
   readProjectConfig,
+  ProjectRuleConflict,
   resolveEffectiveProjectSkills,
   scanRemoteNodeSkills,
   syncSkillsToRemoteNode,
@@ -174,6 +175,7 @@ export function registerSkillRoutes(app: FastifyInstance, store: HubStore, pools
       nodeId: z.string().min(1),
       cwd: z.string().default('~'),
       content: z.string().max(400_000),
+      version: z.string().length(64),
       filename: z.enum(['AGENTS.md', 'AGENT.md']).optional(),
       syncClaudeMd: z.boolean().optional(),
     });
@@ -190,10 +192,11 @@ export function registerSkillRoutes(app: FastifyInstance, store: HubStore, pools
         pools.get(node),
         parsed.data.cwd,
         parsed.data.content,
-        { filename: parsed.data.filename, syncClaudeMd: parsed.data.syncClaudeMd },
+        { filename: parsed.data.filename, version: parsed.data.version, syncClaudeMd: parsed.data.syncClaudeMd },
       );
       return { config: cfg };
     } catch (err) {
+      if (err instanceof ProjectRuleConflict) return reply.code(409).send({ error: err.message });
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
   });

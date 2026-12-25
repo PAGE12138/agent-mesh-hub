@@ -707,6 +707,7 @@ export async function runHeadlessAgent(opts: {
   };
 
   let terminalReceived = false;
+  let terminalFailure: string | null = null;
   let graceTimer: NodeJS.Timeout | null = null;
   let claudeNativeCompacted = false;
   let codexToolMs = 0;
@@ -1838,6 +1839,7 @@ exit $LASTEXITCODE
         if (obj.type === 'turn.failed' || obj.type === 'error') {
           const errObj = (obj.error && typeof obj.error === 'object' ? obj.error : null) as Record<string, unknown> | null;
           const errMsg = String(errObj?.message || obj.message || '').trim();
+          if (obj.type === 'turn.failed') terminalFailure = errMsg || 'Codex 执行失败';
           if (errMsg) {
             steps.push({
               id: `cx-err-${steps.length}`,
@@ -2148,11 +2150,11 @@ exit $LASTEXITCODE
 
     const durationMs = Date.now() - startedAt;
     const cleanedErr = cleanStderr(res.stderr);
-    let err: string | null = null;
-    if (!terminalReceived) {
-      if (res.code === 130 && !content) {
+    let err: string | null = terminalFailure;
+    if (!err && !terminalReceived) {
+      if (res.code === 130) {
         err = '已手动停止生成（若长时间无响应，请检查该服务器 Codex/Claude 的 API 代理与模型配置）';
-      } else if (res.code !== 0 && !content) {
+      } else if (res.code !== 0) {
         err = `远端 Agent 退出码 ${res.code}${res.code === 137 ? ' (OOM 内存不足)' : ''}${cleanedErr ? `: ${cleanedErr.slice(0, 400)}` : ''}`;
       }
     }
@@ -2203,7 +2205,7 @@ exit $LASTEXITCODE
       usage,
       sessionId,
       durationMs: Date.now() - startedAt,
-      error: terminalReceived ? null : msg,
+      error: terminalFailure || (terminalReceived ? null : msg),
     };
   } finally {
     if (graceTimer) clearTimeout(graceTimer);

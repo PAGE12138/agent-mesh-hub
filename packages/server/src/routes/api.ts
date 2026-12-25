@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import type { AgentType, AgyQuotaGroup, AgyQuotaReport, ChatAttachment, DelegationRecord, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, RemoteSessionMessage, SlashCommandOption } from '@agenthub/shared';
+import type { AgentType, AgyQuotaGroup, AgyQuotaReport, ChatAttachment, DelegationRecord, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, SlashCommandOption } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import type { TerminalManager } from '../terminal/terminal-manager.js';
@@ -85,7 +85,18 @@ export function registerApiRoutes(
     },
   );
 
+  const pendingPrimaryHandoffs = new Map<string, DelegationRecord[]>();
+  const primaryHandoffTimers = new Map<string, NodeJS.Timeout>();
+  const handoffGuards = new Map<string, Set<AbortController>>();
+  const sessionWriters = new Map<string, AbortController>();
+
   const stopConversationRuns = (id: string, reason = '已手动停止运行') => {
+    sessionWriters.delete(id);
+    clearTimeout(primaryHandoffTimers.get(id));
+    primaryHandoffTimers.delete(id);
+    pendingPrimaryHandoffs.delete(id);
+    handoffGuards.get(id)?.forEach((ctrl) => ctrl.abort());
+    handoffGuards.delete(id);
     approvalRegistry.denyAllForConversation(id, reason);
     runRegistry.abortAll(id);
     const { messages, delegations } = store.abortConversationRunningState(id);
@@ -1044,31 +1055,19 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       cwd?: string;
       model?: string;
       sourcePath?: string;
-      messages?: RemoteSessionMessage[];
+      asCopy?: boolean;
     };
     const agent = (b.agent || node.agents[0] || 'agy') as AgentType;
     try {
-      let messages = Array.isArray(b.messages) ? b.messages : null;
-      let resolvedTitle = (b.title || '').trim();
-      let resolvedCwd = (b.cwd || '').trim();
-      let resolvedModel = (b.model || '').trim();
-
-      if (!messages || messages.length === 0) {
-        const detail = await readRemoteAgentSession(node, agent, sessionId, pools.get(node), b.sourcePath);
-        messages = detail.messages;
-        if (!resolvedTitle) resolvedTitle = detail.session.title;
-        if (!resolvedCwd || resolvedCwd === '~') resolvedCwd = detail.session.cwd;
-        if (!resolvedModel && detail.session.model) resolvedModel = detail.session.model;
-      }
-
+      // Fetch a fresh snapshot. The preview may be stale, incomplete or filtered.
+      const { session, messages } = await readRemoteAgentSession(node, agent, sessionId, pools.get(node), b.sourcePath);
       const imported = store.importRemoteSession({
-        nodeId: node.id,
-        agent,
-        remoteSessionId: sessionId,
-        title: resolvedTitle || `${agent} 会话 ${sessionId.slice(0, 8)}`,
-        cwd: resolvedCwd || '~',
-        model: resolvedModel,
+        nodeId: node.id, agent, remoteSessionId: sessionId,
+        title: b.title?.trim() || session.title,
+        cwd: session.cwd && session.cwd !== '~' ? session.cwd : b.cwd || '~',
+        model: session.model || b.model,
         messages,
+        asCopy: b.asCopy === true,
       });
       hubEvents.broadcast('conversation.updated', imported.conversation);
       return imported;
@@ -1156,6 +1155,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       reasoningEffort?: string;
       clearSession?: boolean;
     };
+    const before = store.getConversation(id);
     const updated = store.updateConversation(id, {
       ...(b.title !== undefined ? { title: b.title } : {}),
       ...(b.workspaceId !== undefined ? { workspaceId: b.workspaceId } : {}),
@@ -1169,6 +1169,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       ...(b.clearSession ? { remoteSessionId: null } : {}),
     });
     if (!updated) return reply.code(404).send({ error: 'Conversation not found' });
+    if (b.clearSession || before?.agent !== updated.agent || before.nodeId !== updated.nodeId ||
+        before.cwd !== updated.cwd || before.model !== updated.model) sessionWriters.delete(id);
     if (b.clearSession) {
       store.clearDelegationSessions(id);
     }
@@ -1288,7 +1290,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     // replay prior conversation turns concisely so the agent has complete memory!
     const effectivePrompt = activeConv.remoteSessionId ? expandedPrompt : buildReplayedPrompt();
 
-    stopConversationRuns(activeConv.id, '已开启新一轮运行');
+    // Ordinary sends must not cancel independent peer work or pending handoffs.
 
     const assistantMsg = store.createMessage({
       conversationId: activeConv.id,
@@ -1311,6 +1313,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     hubEvents.broadcast('message.updated', assistantMsg);
 
     const abortCtrl = new AbortController();
+    sessionWriters.set(activeConv.id, abortCtrl);
+    const ownsSession = () => !abortCtrl.signal.aborted && sessionWriters.get(activeConv.id) === abortCtrl;
     runRegistry.register(activeConv.id, abortCtrl);
 
     void (async () => {
@@ -1337,11 +1341,12 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
             signal: abortCtrl.signal,
             callbacks: {
               onSessionId: (sid) => {
-                if (compactHandled) return;
+                if (compactHandled || !ownsSession()) return;
                 const updatedConv = store.updateConversation(activeConv.id, { remoteSessionId: sid });
                 if (updatedConv) hubEvents.broadcast('conversation.updated', updatedConv);
               },
               onCompactComplete: () => {
+                if (!ownsSession()) return;
                 compactHandled = true;
                 const compactedConv = store.updateConversation(activeConv.id, { remoteSessionId: null });
                 if (compactedConv) hubEvents.broadcast('conversation.updated', compactedConv);
@@ -1424,7 +1429,7 @@ Start-Sleep -Milliseconds 600
           // - Claude native `/compact` compacts in place and reports exact `post_tokens` (keep remoteSessionId!).
           // - Codex / agy / penguin don't have headless native compact, so detach remoteSessionId and seed
           //   the next turn strictly from this concise summary, immediately dropping the context meter.
-          if (!compactHandled && isCompactCmd && !result.error && !result.nativeCompacted && result.content.trim()) {
+          if (ownsSession() && !compactHandled && isCompactCmd && !result.error && !result.nativeCompacted && result.content.trim()) {
             compactHandled = true;
             const compactedConv = store.updateConversation(activeConv.id, { remoteSessionId: null });
             if (compactedConv) hubEvents.broadcast('conversation.updated', compactedConv);
@@ -1459,6 +1464,7 @@ Start-Sleep -Milliseconds 600
           if (failed) hubEvents.broadcast('message.updated', failed);
         }
       } finally {
+        if (ownsSession()) sessionWriters.delete(activeConv.id);
         runRegistry.unregister(activeConv.id, abortCtrl);
       }
     })();
@@ -1474,6 +1480,9 @@ Start-Sleep -Milliseconds 600
     const conv = store.getConversation(id);
     if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
 
+    if (store.getMessage(b.messageId)?.conversationId !== id) {
+      return reply.code(404).send({ error: '回滚目标已失效' });
+    }
     stopConversationRuns(id, '已回滚对话');
     const priorUrls = collectUploadUrls(store.listMessages(id));
     const messages = store.rollbackToMessage(id, b.messageId, b.keepTarget !== false);
@@ -1567,6 +1576,7 @@ Start-Sleep -Milliseconds 600
     if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
 
     const b = (request.body || {}) as {
+      requestId?: string;
       content?: string;
       attachments?: ChatAttachment[];
       mentions?: MentionRef[];
@@ -1576,6 +1586,13 @@ Start-Sleep -Milliseconds 600
       cwd?: string;
       reasoningEffort?: string;
     };
+    const requestId = typeof b.requestId === 'string' ? b.requestId.trim() : '';
+    if (requestId.length > 120) return reply.code(400).send({ error: '无效请求编号' });
+    if (requestId) {
+      const previous = store.findMessageRequest(id, requestId);
+      if (previous) return previous;
+    }
+    if (store.hasStreamingMessage(id)) return reply.code(409).send({ error: '对话仍在运行，消息未发送' });
     const attachments = Array.isArray(b.attachments)
       ? b.attachments
           .filter((a) => a && typeof a.url === 'string' && a.url.startsWith('/api/uploads/'))
@@ -1632,6 +1649,7 @@ Start-Sleep -Milliseconds 600
     hubEvents.broadcast('message.updated', userMsg);
 
     const assistantMsg = startAssistantTurn(activeConv, userMsg.id, promptText, mentions, attachments);
+    if (requestId) store.rememberMessageRequest(id, requestId, userMsg.id, assistantMsg.id);
     return { userMessage: userMsg, assistantMessage: assistantMsg };
   });
 
@@ -1666,8 +1684,7 @@ Start-Sleep -Milliseconds 600
   });
 
   // Buffered auto-handoff queue: hands completed peer Agent results back to the Primary Agent once idle
-  const pendingPrimaryHandoffs = new Map<string, DelegationRecord[]>();
-  const primaryHandoffTimers = new Map<string, NodeJS.Timeout>();
+
 
   const dispatchPrimaryHandoffNow = (conversationId: string, batch: DelegationRecord[]) => {
     const freshConv = store.getConversation(conversationId);
@@ -1724,12 +1741,8 @@ Start-Sleep -Milliseconds 600
       const curQueue = pendingPrimaryHandoffs.get(conversationId);
       if (!curQueue || curQueue.length === 0) return;
 
-      const hasStreamingPrimary = store
-        .listMessages(conversationId)
-        .some((m) => m.status === 'streaming');
-      const hasRunningPeer = store
-        .listDelegationsByConversation(conversationId)
-        .some((d) => d.status === 'running' && !d.prompt.startsWith('[SSH] '));
+      const hasStreamingPrimary = store.hasStreamingMessage(conversationId);
+      const hasRunningPeer = store.hasRunningPeer(conversationId);
 
       if (hasStreamingPrimary || hasRunningPeer) {
         if (!primaryHandoffTimers.has(conversationId)) {
@@ -1832,8 +1845,14 @@ Start-Sleep -Milliseconds 600
     });
 
     if (notifyPrimary) {
+      const guard = new AbortController();
+      const guards = handoffGuards.get(id) ?? new Set<AbortController>();
+      handoffGuards.set(id, guards);
+      guards.add(guard);
       void completion.then((finished) => {
-        if (!finished.error && finished.resultText.trim()) {
+        guards.delete(guard);
+        if (!guards.size && handoffGuards.get(id) === guards) handoffGuards.delete(id);
+        if (!guard.signal.aborted && !finished.error && finished.resultText.trim()) {
           schedulePrimaryHandoff(id, finished.delegation);
         }
       });
@@ -1860,7 +1879,7 @@ Start-Sleep -Milliseconds 600
       return reply.code(400).send({ error: '该协同记录没有可回传的文本结果' });
     }
 
-    const hasStreamingPrimary = store.listMessages(id).some((m) => m.status === 'streaming');
+    const hasStreamingPrimary = store.hasStreamingMessage(id);
     if (hasStreamingPrimary) {
       schedulePrimaryHandoff(id, del);
       return { ok: true, queued: true };

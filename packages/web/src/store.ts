@@ -20,6 +20,7 @@ import type {
 import { api } from './api';
 
 export interface QueuedMessage {
+  reasoningEffort?: string;
   id: string;
   content: string;
   attachments: ChatAttachment[];
@@ -195,8 +196,23 @@ if (typeof document !== 'undefined') {
   document.documentElement.dataset.theme = initialTheme;
 }
 
+// Merge only events received after the request began. Cached messages removed
+// by rollback must not be resurrected. A completed reply never becomes streaming.
+function mergeRecent(snapshot: ChatMessageRecord[], before?: ChatMessageRecord[], current?: ChatMessageRecord[]) {
+  if (!current || current === before) return snapshot;
+  const prior = new Map(before?.map(m => [m.id, m]));
+  const merged = new Map(snapshot.map(m => [m.id, m]));
+  for (const m of current) {
+    const server = merged.get(m.id);
+    if (prior.get(m.id) !== m && !(server && server.status !== 'streaming' && m.status === 'streaming')) merged.set(m.id, m);
+  }
+  return [...merged.values()].sort((a, b) => a.createdAt - b.createdAt);
+}
+
 interface AppState {
   bootstrapped: boolean;
+  loadingChat: boolean;
+  loadFailed: boolean;
   tab: NavTab;
   configSubTab: ConfigSubTab;
   theme: ThemeMode;
@@ -280,6 +296,8 @@ interface AppState {
 
 export const useAppStore = create<AppState>((set, get) => ({
   bootstrapped: false,
+  loadingChat: false,
+  loadFailed: false,
   tab: 'chat',
   configSubTab: 'nodes',
   theme: initialTheme,
@@ -294,7 +312,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   draftsByChat: readInitialDrafts(),
   runningChatIds: {},
   unreadChatIds: readInitialUnreadChats(),
-  sseConnected: true,
+  sseConnected: false,
   delegations: [],
   approvals: [],
   selectedDelegationId: null,
@@ -477,6 +495,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setActiveChatId: async (id) => {
     const seq = ++activeChatReqSeq;
+    const before = id ? get().messagesByChat[id] : undefined;
+    set({ loadingChat: !!id, loadFailed: false });
     saveActiveChatId(id);
     set((s) => {
       if (id && s.unreadChatIds[id]) {
@@ -490,14 +510,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!id) return;
     try {
       const { conversation, messages } = await api.getChatMessages(id);
-      if (seq !== activeChatReqSeq && get().activeChatId !== id) return;
-      const isRunning = messages.some((m) => m.status === 'streaming');
+      if (seq !== activeChatReqSeq || get().activeChatId !== id) return;
+      const merged = mergeRecent(messages, before, get().messagesByChat[id]);
       set((s) => ({
-        conversations: s.conversations.map((c) => (c.id === conversation.id ? conversation : c)),
-        messagesByChat: { ...s.messagesByChat, [id]: messages },
-        runningChatIds: { ...s.runningChatIds, [id]: isRunning },
+        loadingChat: false,
+        conversations: s.conversations.map(c => c.id === id && c.updatedAt < conversation.updatedAt ? conversation : c),
+        messagesByChat: { ...s.messagesByChat, [id]: merged },
+        runningChatIds: { ...s.runningChatIds, [id]: merged.some(m => m.status === 'streaming') },
       }));
-    } catch {}
+    } catch {
+      if (seq === activeChatReqSeq && get().activeChatId === id) set({ loadFailed: true, loadingChat: false });
+    }
   },
 
   setSelectedDelegationId: (selectedDelegationId) => set({ selectedDelegationId }),
@@ -511,66 +534,45 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshAll: async () => {
     const seq = ++refreshAllReqSeq;
-    const hintActiveId = get().activeChatId;
-    const [
-      { nodes },
-      { workspaces },
-      { conversations, runningChatIds: runningList },
-      { delegations },
-      { approvals },
-      prefetched,
-    ] = await Promise.all([
-      api.listNodes(),
-      api.listWorkspaces(),
-      api.listChats(),
-      api.listDelegations(),
-      api.listApprovals(),
-      hintActiveId ? api.getChatMessages(hintActiveId).catch(() => null) : Promise.resolve(null),
-    ]);
-    if (seq !== refreshAllReqSeq) return;
-
-    let activeId = hintActiveId;
-    if (!activeId || !conversations.some((c) => c.id === activeId)) {
-      activeId = conversations[0]?.id || null;
+    const selection = ++activeChatReqSeq;
+    const hint = get().activeChatId;
+    const before = get().messagesByChat;
+    set({ loadingChat: true, loadFailed: false });
+    try {
+      const [{ nodes }, { workspaces }, { conversations, runningChatIds }, { delegations }, { approvals }, prefetched] =
+        await Promise.all([
+          api.listNodes(), api.listWorkspaces(), api.listChats(), api.listDelegations(), api.listApprovals(),
+          hint ? api.getChatMessages(hint).catch(() => null) : Promise.resolve(null),
+        ]);
+      if (seq !== refreshAllReqSeq || selection !== activeChatReqSeq) return;
+      const id = hint && conversations.some(c => c.id === hint) ? hint : conversations[0]?.id || null;
+      const result = id && id !== hint ? await api.getChatMessages(id).catch(() => null) : prefetched;
+      if (seq !== refreshAllReqSeq || selection !== activeChatReqSeq) return;
+      saveActiveChatId(id);
+      set(s => {
+        const running: Record<string, boolean> = Object.fromEntries((runningChatIds || []).map(cid => [cid, true]));
+        const merged = id && result ? mergeRecent(result.messages, before[id], s.messagesByChat[id]) : null;
+        if (id && merged) running[id] = merged.some(m => m.status === 'streaming');
+        const unread = { ...s.unreadChatIds };
+        if (id && s.tab === 'chat' && unread[id]) {
+          delete unread[id];
+          saveUnreadChats(unread);
+        }
+        const local = new Map(s.conversations.map(c => [c.id, c]));
+        return {
+          bootstrapped: true, loadingChat: false, loadFailed: !!id && !result,
+          nodes, workspaces, delegations, approvals, activeChatId: id, unreadChatIds: unread,
+          conversations: conversations.map(c => {
+            const recent = local.get(c.id);
+            return recent && recent.updatedAt > c.updatedAt ? recent : c;
+          }),
+          messagesByChat: id && merged ? { ...s.messagesByChat, [id]: merged } : s.messagesByChat,
+          runningChatIds: running,
+        };
+      });
+    } catch {
+      if (seq === refreshAllReqSeq && selection === activeChatReqSeq) set({ loadingChat: false, loadFailed: true });
     }
-    saveActiveChatId(activeId);
-
-    let initialMessages: ChatMessageRecord[] | null =
-      activeId && prefetched && activeId === hintActiveId ? prefetched.messages : null;
-    if (activeId && initialMessages === null) {
-      try {
-        const res = await api.getChatMessages(activeId);
-        if (seq !== refreshAllReqSeq) return;
-        initialMessages = res.messages;
-      } catch {}
-    }
-
-    const runningMap: Record<string, boolean> = {};
-    for (const cid of runningList || []) runningMap[cid] = true;
-    if (activeId && initialMessages) {
-      runningMap[activeId] = initialMessages.some((m) => m.status === 'streaming');
-    }
-    const nextUnread = { ...get().unreadChatIds };
-    if (activeId && get().tab === 'chat' && nextUnread[activeId]) {
-      delete nextUnread[activeId];
-      saveUnreadChats(nextUnread);
-    }
-
-    set((s) => ({
-      bootstrapped: true,
-      nodes,
-      workspaces,
-      conversations,
-      activeChatId: activeId,
-      messagesByChat:
-        activeId && initialMessages !== null
-          ? { ...s.messagesByChat, [activeId]: initialMessages }
-          : s.messagesByChat,
-      runningChatIds: runningMap,
-      unreadChatIds: nextUnread,
-      delegations,
-      approvals,
-    }));
   },
 
   createNewChat: async (opts) => {
@@ -597,6 +599,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       permissionMode: opts?.permissionMode,
       reasoningEffort: opts?.reasoningEffort,
     });
+    ++activeChatReqSeq;
     saveActiveChatId(conversation.id);
     set((s) => {
       const next = [conversation, ...s.conversations.filter((c) => c.id !== conversation.id)];
@@ -606,6 +609,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return {
         conversations: next,
         activeChatId: conversation.id,
+        loadingChat: false, loadFailed: false,
         messagesByChat: { ...s.messagesByChat, [conversation.id]: [] },
         tab: 'chat',
       };
@@ -672,7 +676,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const prevActive = get().activeChatId;
     const nextActive =
       prevActive === id ? get().conversations.filter((c) => c.id !== id)[0]?.id || null : prevActive;
-    if (prevActive === id) saveActiveChatId(nextActive);
+    if (prevActive === id) { ++activeChatReqSeq; saveActiveChatId(nextActive); }
     set((s) => {
       const next = s.conversations.filter((c) => c.id !== id);
       const { [id]: _m, ...restMsgs } = s.messagesByChat;
@@ -705,11 +709,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setMessagesLocal: (chatId, messages) =>
+  setMessagesLocal: (chatId, messages) => {
+    if (get().activeChatId === chatId) ++activeChatReqSeq;
     set((s) => ({
+      ...(s.activeChatId === chatId ? { loadingChat: false, loadFailed: false } : {}),
       messagesByChat: { ...s.messagesByChat, [chatId]: messages },
       runningChatIds: { ...s.runningChatIds, [chatId]: messages.some((m) => m.status === 'streaming') },
-    })),
+    }));
+  },
 
   upsertMessageLocal: (msg) => get().upsertMessagesBatchLocal([msg]),
 
@@ -727,10 +734,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         const cid = msg.conversationId;
         const list = nextMessagesByChat[cid] || [];
         const idx = list.findIndex((m) => m.id === msg.id);
+        if (idx !== -1 && msg.status === 'streaming' && list[idx].status !== 'streaming') continue;
         let nextList: ChatMessageRecord[];
         if (idx === -1) {
           nextList = [...list, msg];
-          nextList.sort((a, b) => (a.createdAt !== b.createdAt ? a.createdAt - b.createdAt : a.id.localeCompare(b.id)));
+          nextList.sort((a, b) => a.createdAt - b.createdAt);
         } else {
           nextList = list.slice();
           nextList[idx] = msg;

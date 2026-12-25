@@ -874,6 +874,7 @@ export async function readProjectConfig(
     agentsMdPath,
     agentsMdExists,
     agentsMdContent: agentsMdContent || '',
+    rulesVersion: createHash('sha256').update(JSON.stringify([agentsMdFile, agentsMdContent, claudeMdContent])).digest('hex'),
     claudeMdExists,
     claudeMdSynced,
     enabledSkills: skillCfg.enabledSkills,
@@ -882,30 +883,80 @@ export async function readProjectConfig(
   };
 }
 
+export class ProjectRuleConflict extends Error {}
+
+// Serialize the short read/check/replace sequence per node, including aliases and symlinks.
+const ruleWrites = new Map<string, Promise<void>>();
+
+type RuleSftp = Awaited<ReturnType<SshNodeConnection['openSftp']>>['sftp'];
+
+async function replaceRule(sftp: RuleSftp, name: string, data: Buffer, isWin: boolean, written: Set<string>) {
+  const target = toSftpPath(name, isWin);
+  const existing = await new Promise<boolean>((resolve, reject) => {
+    sftp.lstat(target, (err) => {
+      if (!err) return resolve(true);
+      if (Number((err as NodeJS.ErrnoException).code) === 2) return resolve(false);
+      reject(err);
+    });
+  });
+  const dest = existing ? await new Promise<string>((resolve, reject) => {
+    sftp.realpath(target, (err, actual) => err ? reject(err) : resolve(toSftpPath(actual, isWin)));
+  }) : target;
+  if (written.has(dest)) return;
+  const mode = existing && !isWin ? await new Promise<number>((resolve, reject) => {
+    sftp.stat(dest, (err, st) => err ? reject(err) : resolve(st.mode & 0o777));
+  }) : 0o644;
+  const temp = dest + '.ovis-' + randomBytes(8).toString('hex');
+  try {
+    await sftpWriteBuffer(sftp, temp, data, isWin, mode);
+    await new Promise<void>((resolve, reject) => {
+      const done = (err?: Error | null) => err ? reject(err) : resolve();
+      if (!existing) return sftp.rename(temp, dest, done);
+      // Never unlink the original first. Some SFTP servers lack POSIX rename.
+      try { sftp.ext_openssh_rename(temp, dest, done); }
+      catch { sftp.rename(temp, dest, done); }
+    });
+    written.add(dest);
+  } catch (err) {
+    try { sftp.unlink(temp, () => {}); } catch {}
+    throw err;
+  }
+}
+
 export async function writeProjectAgentsMd(
   store: HubStore,
   node: NodeRecord,
   conn: SshNodeConnection,
   cwd: string,
   content: string,
-  opts?: { filename?: string; syncClaudeMd?: boolean },
+  opts?: { filename?: string; syncClaudeMd?: boolean; version?: string },
 ): Promise<ProjectConfigData> {
-  const isWin = isWindowsNode(node);
-  const resolvedCwd = await resolveRemoteProjectCwd(conn, cwd, isWin);
-  const filename = opts?.filename === 'AGENT.md' ? 'AGENT.md' : 'AGENTS.md';
-  const targetPath = projectFilePath(resolvedCwd, filename);
-  const normalized = content.endsWith('\n') || content.length === 0 ? content : `${content}\n`;
-
-  await ensureRemoteDirs(conn, [resolvedCwd], isWin);
-  const { sftp, release } = await conn.openSftp();
+  const prior = ruleWrites.get(node.id);
+  let releaseLock!: () => void;
+  const lock = new Promise<void>(resolve => { releaseLock = resolve; });
+  ruleWrites.set(node.id, lock);
+  await prior;
   try {
-    await sftpWriteBuffer(sftp, targetPath, Buffer.from(normalized, 'utf8'), isWin, 0o644);
-    if (opts?.syncClaudeMd) {
-      await sftpWriteBuffer(sftp, projectFilePath(resolvedCwd, 'CLAUDE.md'), Buffer.from(normalized, 'utf8'), isWin, 0o644);
+    const current = await readProjectConfig(store, node, conn, cwd);
+    if ((opts?.version && current.rulesVersion !== opts.version) ||
+        (opts?.filename && current.agentsMdFile !== opts.filename)) {
+      throw new ProjectRuleConflict('项目规则已更新，请核对远端版本');
     }
+    const isWin = isWindowsNode(node);
+    const { resolvedCwd, agentsMdPath: targetPath } = current;
+    const data = Buffer.from(content && !content.endsWith('\n') ? content + '\n' : content);
+    await ensureRemoteDirs(conn, [resolvedCwd], isWin);
+    const { sftp, release } = await conn.openSftp();
+    try {
+      const written = new Set<string>();
+      await replaceRule(sftp, targetPath, data, isWin, written);
+      if (opts?.syncClaudeMd) await replaceRule(sftp, projectFilePath(resolvedCwd, 'CLAUDE.md'), data, isWin, written);
+    } finally {
+      release();
+    }
+    return await readProjectConfig(store, node, conn, cwd);
   } finally {
-    release();
+    releaseLock();
+    if (ruleWrites.get(node.id) === lock) ruleWrites.delete(node.id);
   }
-
-  return readProjectConfig(store, node, conn, cwd);
 }

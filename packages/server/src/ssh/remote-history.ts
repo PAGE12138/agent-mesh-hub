@@ -225,7 +225,7 @@ function sftpReadSlice(sftp: SFTPWrapper, filePath: string, maxBytes: number, fr
           }
           sftp.read(handle, buf, filled, want, offset + filled, (rErr, bytesRead) => {
             if (rErr || !bytesRead || bytesRead <= 0) {
-              sftp.close(handle, () => resolve(buf.subarray(0, filled).toString('utf8').replace(/^\uFEFF/, '')));
+              sftp.close(handle, () => resolve(null));
               return;
             }
             filled += bytesRead;

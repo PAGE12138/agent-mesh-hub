@@ -332,6 +332,7 @@ export interface ProjectConfigData {
   agentsMdPath: string;
   agentsMdExists: boolean;
   agentsMdContent: string;
+  rulesVersion: string;
   claudeMdExists: boolean;
   claudeMdSynced: boolean;
   enabledSkills: string[];
