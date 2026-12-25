@@ -1401,8 +1401,8 @@ export function ChatPage({
       </AnimatePresence>
 
       {/* Minimalist Top Context Bar: Device/Agent + Folder on left, Workspace Drawers on right */}
-      <div className="ovis-header relative z-20 flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-3 py-2 sm:px-6">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
+      <div className="ovis-header relative z-20 flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-white/[0.06] px-2.5 py-1.5 sm:px-5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5">
           {onOpenMobileMenu && (
             <button
               type="button"
@@ -1423,17 +1423,16 @@ export function ChatPage({
           <FolderPickerPopover {...folderPicker} />
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           {selectedNodeId && (
             <button
               type="button"
               aria-label="Worktree 与 Diff"
               onClick={() => setWorktreeOpen(true)}
               title="管理 Git Worktree 并行分支与查看 Diff"
-              className="ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs text-zinc-300 hover:text-zinc-100 cursor-pointer"
+              className="ovis-pill-surface inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-300 hover:text-zinc-100 cursor-pointer"
             >
               <GitBranch className="h-3.5 w-3.5 text-sky-400" />
-              <span className="hidden sm:inline">Worktree</span>
             </button>
           )}
 
@@ -1443,10 +1442,9 @@ export function ChatPage({
               aria-label="项目规则与 Skills"
               onClick={() => setProjectConfigOpen(true)}
               title={`项目规则与 Skills · ${selectedCwd}`}
-              className="ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs text-zinc-300 hover:text-zinc-100 cursor-pointer"
+              className="ovis-pill-surface inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-300 hover:text-zinc-100 cursor-pointer"
             >
               <BookOpen className="h-3.5 w-3.5 text-sky-400" />
-              <span className="hidden sm:inline">项目规则</span>
             </button>
           )}
 
@@ -1456,17 +1454,15 @@ export function ChatPage({
               aria-label="终端"
               onClick={() => setTerminalOpen((v) => !v)}
               title="切换远程终端面板 (Ctrl + `)"
-              className={`inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs transition-colors cursor-pointer active:scale-[0.97] ${
+              className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs transition-colors cursor-pointer active:scale-[0.97] ${
                 terminalOpen
                   ? 'bg-sky-400/15 text-sky-300'
                   : 'ovis-pill-surface text-zinc-300 hover:text-zinc-100'
               }`}
             >
               <TerminalSquare className={`h-3.5 w-3.5 ${terminalOpen || runningTerminals > 0 ? 'text-sky-400' : 'text-zinc-400'}`} />
-              <span className="hidden sm:inline">终端</span>
               {runningTerminals > 0 && (
-                <span className="inline-flex items-center gap-1 font-mono-code text-[11px] text-emerald-400 tabular-nums">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                <span className="absolute -right-1 -top-1 inline-flex min-w-3.5 items-center justify-center rounded-full bg-emerald-400 px-1 font-mono-code text-[9px] font-semibold leading-3 text-black tabular-nums">
                   {runningTerminals}
                 </span>
               )}
@@ -1479,10 +1475,9 @@ export function ChatPage({
             onClick={() => void copyConversationMarkdown()}
             disabled={!activeConv || messages.length === 0}
             title="复制当前对话为 Markdown"
-            className="ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs text-zinc-300 transition-colors hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
+            className="ovis-pill-surface inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-300 transition-colors hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Copy className="h-3.5 w-3.5 text-sky-400" />
-            <span className="hidden sm:inline">复制对话</span>
           </button>
 
           {hasChatDelegation && (
@@ -1490,21 +1485,20 @@ export function ChatPage({
               type="button"
               aria-label="协同脉络"
               onClick={() => setMeshDrawerOpen(!meshDrawerOpen)}
-              className={`inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-3 text-xs transition-colors cursor-pointer active:scale-[0.97] ${
+              title="打开协同脉络"
+              className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs transition-colors cursor-pointer active:scale-[0.97] ${
                 meshDrawerOpen
                   ? 'bg-sky-400/15 text-sky-200'
                   : 'ovis-pill-surface text-zinc-300 hover:text-zinc-100'
               }`}
             >
               <Network className={`h-3.5 w-3.5 ${runningChatDelegations > 0 ? 'text-sky-400' : 'text-zinc-400'}`} />
-              <span>协同脉络</span>
               {runningChatDelegations > 0 ? (
-                <span className="inline-flex items-center gap-1 font-mono-code text-[11px] text-sky-300">
-                  <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-pulse" />
+                <span className="absolute -right-1 -top-1 inline-flex min-w-3.5 items-center justify-center rounded-full bg-sky-400 px-1 font-mono-code text-[9px] font-semibold leading-3 text-black tabular-nums">
                   {runningChatDelegations}
                 </span>
               ) : (
-                <span className="font-mono-code text-[11px] text-zinc-500">{chatDelegations.length}</span>
+                <span className="absolute -right-1 -top-1 inline-flex min-w-3.5 items-center justify-center rounded-full border border-white/10 bg-zinc-800 px-1 font-mono-code text-[9px] leading-3 text-zinc-400 tabular-nums">{chatDelegations.length}</span>
               )}
             </button>
           )}

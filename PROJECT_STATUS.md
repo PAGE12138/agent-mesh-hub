@@ -519,3 +519,8 @@ agent-mesh-hub/
 - **Changes**: Added a visible `复制对话` action to `packages/web/src/pages/ChatPage.tsx`. It copies the currently loaded conversation as Markdown through the existing HTTP-safe clipboard helper. The existing `/export` command continues to download a Markdown file unchanged.
 - **Verification**: `npm run build -w packages/web` passed. `git diff --check` passed. Vite retained the existing 515.32 kB terminal chunk warning.
 - **Notes / Next**: The copy action includes messages currently loaded in the client. No backend, deployment or service restart was needed.
+
+### 2026-12-25 | Codex (GPT-6) | Compact icon-only chat header
+- **Changes**: Removed visible text labels beside the Worktree, project rules, terminal, copy and collaboration icons in `packages/web/src/pages/ChatPage.tsx`. Tightened header spacing, kept accessible labels and tooltips, and moved terminal and collaboration counts into compact badges.
+- **Verification**: `npm run build -w packages/web` passed. `git diff --check` passed. The existing 515.32 kB terminal chunk warning remains.
+- **Notes / Next**: Device and working-directory selectors retain their current context text because it identifies the active target. No backend or deployment changes were made.
