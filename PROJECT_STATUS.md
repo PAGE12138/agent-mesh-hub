@@ -501,3 +501,7 @@ agent-mesh-hub/
 - The cause of the previous timeout is unconfirmed. Static addresses can change. To restore system resolution for this checkout, run `git config --local --unset-all http.https://github.com/.curloptResolve`. No build or deployment for this configuration change.
 - The first push timed out. A fresh DNS answer and a per-command HTTP/1.1 retry delivered `8d1674b`, confirmed by GitHub's branch API. TCP and post-handshake timeouts can recur even after successful resolution.
 - Added the local `git github-dns` alias and `.git/github-dns.mjs` to refresh the address list on demand using public Git ref checks. Verified live refresh and push preflight. In a temporary checkout, failed probes retained the previous list and `git github-dns --reset` restored system resolution twice.
+
+### 2026-12-25 | Codex (GPT-6) | Verify integration of chat and runtime improvements
+- Confirmed that local and GitHub main matched at `688e57f` and included `dbc104e` and `49df9f4`. Package sources matched the tested runtime commit. The committed whitespace check passed.
+- Updated only `PROJECT_STATUS.md`. No duplicate merge, rebuild or deployment. Separate local deployment and worktree changes remain uncommitted.
