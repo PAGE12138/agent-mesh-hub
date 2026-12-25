@@ -257,6 +257,7 @@ interface AppState {
     model?: string;
     cwd?: string;
     permissionMode?: PermissionMode;
+    reasoningEffort?: string;
   }) => Promise<ConversationRecord | null>;
   upsertNodeLocal: (node: NodeRecord) => void;
   removeNodeLocal: (id: string) => void;
@@ -586,7 +587,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return null;
     }
     const agent = opts?.agent || ws?.defaultAgent || ((pickedNode.agents[0] as AgentType) || 'agy');
-    const cwd = opts?.cwd || ws?.path || '~';
+    const cwd = opts?.cwd || (ws?.nodeId === pickedNode.id ? ws.path : '~');
     const { conversation } = await api.createChat({
       workspaceId: ws?.id ?? opts?.workspaceId ?? null,
       nodeId: pickedNode.id,
@@ -594,14 +595,21 @@ export const useAppStore = create<AppState>((set, get) => ({
       model: opts?.model || '',
       cwd,
       permissionMode: opts?.permissionMode,
+      reasoningEffort: opts?.reasoningEffort,
     });
     saveActiveChatId(conversation.id);
-    set((s) => ({
-      conversations: [conversation, ...s.conversations.filter((c) => c.id !== conversation.id)],
-      activeChatId: conversation.id,
-      messagesByChat: { ...s.messagesByChat, [conversation.id]: [] },
-      tab: 'chat',
-    }));
+    set((s) => {
+      const next = [conversation, ...s.conversations.filter((c) => c.id !== conversation.id)];
+      next.sort(
+        (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt,
+      );
+      return {
+        conversations: next,
+        activeChatId: conversation.id,
+        messagesByChat: { ...s.messagesByChat, [conversation.id]: [] },
+        tab: 'chat',
+      };
+    });
     return conversation;
   },
 
@@ -654,7 +662,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       const next = exists
         ? s.conversations.map((c) => (c.id === conv.id ? conv : c))
         : [conv, ...s.conversations];
-      next.sort((a, b) => b.updatedAt - a.updatedAt);
+      next.sort(
+        (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt,
+      );
       return { conversations: next };
     }),
 

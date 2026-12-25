@@ -4,20 +4,21 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
+import { common as lowlightCommon } from 'lowlight';
 import { Check, Code2, Copy, Download, ExternalLink, Eye, FileCode2, ImageOff, Loader2, Maximize2 } from 'lucide-react';
 import type { ChatAttachment } from '@agenthub/shared';
 import { api } from '../api';
 import { copyToClipboard } from '../lib/clipboard';
-import { buildPreviewSrcDoc, type PreviewArtifact } from './ArtifactPreviewModal';
+import { buildPreviewSrcDoc, type PreviewArtifact } from '../lib/preview-doc';
 
 const REMARK_PLUGINS: any[] = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]];
 const REHYPE_PLUGINS_DONE: any[] = [
   [rehypeKatex, { strict: false, throwOnError: false }],
-  [rehypeHighlight, { detect: true, ignoreMissing: true }],
+  [rehypeHighlight, { languages: lowlightCommon, detect: true, ignoreMissing: true }],
 ];
 const REHYPE_PLUGINS_STREAM: any[] = [
   [rehypeKatex, { strict: false, throwOnError: false }],
-  [rehypeHighlight, { detect: false, ignoreMissing: true }],
+  [rehypeHighlight, { languages: lowlightCommon, detect: false, ignoreMissing: true }],
 ];
 
 function safeUrlTransform(url: string): string {

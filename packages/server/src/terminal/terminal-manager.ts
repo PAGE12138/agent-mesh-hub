@@ -12,6 +12,9 @@ import { isWindowsNode } from '../ssh/windows-ps.js';
 
 const MAX_TERMINAL_SESSIONS = 24;
 const MAX_SCROLLBACK_CHARS = 96_000;
+const MAX_IDLE_EXITED_MS = 30 * 60 * 1000;
+const MAX_IDLE_DETACHED_MS = 12 * 60 * 60 * 1000;
+const TERMINAL_GC_INTERVAL_MS = 5 * 60 * 1000;
 
 interface LiveTerminalSession {
   id: string;
@@ -47,14 +50,46 @@ function buildInitialCdCommand(cwd: string, winNode: boolean): string | null {
   return ` cd ${targetExpr} 2>/dev/null; clear\n`;
 }
 
+function buildSyncCdCommand(cwd: string, winNode: boolean): string {
+  const clean = String(cwd || '').trim();
+  if (!clean || clean === '~' || clean === '$HOME') {
+    return winNode ? 'cd /d "%USERPROFILE%"\r' : ' cd ~\n';
+  }
+  if (winNode) {
+    const winPath = clean.replace(/\//g, '\\').replace(/"/g, '');
+    return `cd /d "${winPath}"\r`;
+  }
+  const targetExpr = clean.startsWith('~/')
+    ? `"$HOME/${clean.slice(2).replace(/(["\\$`])/g, '\\$1')}"`
+    : shellQuote(clean);
+  return ` cd ${targetExpr}\n`;
+}
+
 export class TerminalManager {
   private readonly sessions = new Map<string, LiveTerminalSession>();
   private wss: WebSocketServer | null = null;
+  private gcTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly store: HubStore,
     private readonly pools: SshPoolManager,
-  ) {}
+  ) {
+    this.gcTimer = setInterval(() => this.gcIdleSessions(), TERMINAL_GC_INTERVAL_MS);
+    this.gcTimer.unref?.();
+  }
+
+  private gcIdleSessions() {
+    const now = Date.now();
+    for (const s of Array.from(this.sessions.values())) {
+      if (s.clients.size > 0) continue;
+      const idleMs = now - s.lastActiveAt;
+      if ((s.status === 'exited' || s.status === 'error') && idleMs > MAX_IDLE_EXITED_MS) {
+        this.close(s.id);
+      } else if (s.status === 'running' && idleMs > MAX_IDLE_DETACHED_MS) {
+        this.close(s.id);
+      }
+    }
+  }
 
   private toSummary(s: LiveTerminalSession): TerminalSessionSummary {
     return {
@@ -291,6 +326,36 @@ export class TerminalManager {
     }
   }
 
+  cd(id: string, cwd: string): TerminalSessionSummary {
+    const s = this.sessions.get(id);
+    if (!s) throw new Error('终端会话不存在');
+    const node = this.store.getNode(s.nodeId);
+    const winNode = node ? isWindowsNode(node) : false;
+    const clean = String(cwd || '~').trim() || '~';
+    const shortDir = clean === '~' ? '~' : clean.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || clean;
+    s.cwd = clean;
+    s.title = shortDir;
+    s.lastActiveAt = Date.now();
+    if (s.stream && s.status === 'running') {
+      try {
+        s.stream.write(buildSyncCdCommand(clean, winNode));
+      } catch {}
+    }
+    const summary = this.toSummary(s);
+    this.broadcast(s, { type: 'status', session: summary });
+    return summary;
+  }
+
+  closeForNode(nodeId: string): number {
+    let closed = 0;
+    for (const s of Array.from(this.sessions.values())) {
+      if (s.nodeId === nodeId && this.close(s.id)) {
+        closed++;
+      }
+    }
+    return closed;
+  }
+
   close(id: string): boolean {
     const s = this.sessions.get(id);
     if (!s) return false;
@@ -312,6 +377,10 @@ export class TerminalManager {
   }
 
   closeAll() {
+    if (this.gcTimer) {
+      clearInterval(this.gcTimer);
+      this.gcTimer = null;
+    }
     for (const id of Array.from(this.sessions.keys())) {
       this.close(id);
     }

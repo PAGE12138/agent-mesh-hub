@@ -95,6 +95,8 @@ export interface ConversationRecord {
   model: string;
   cwd: string;
   permissionMode?: PermissionMode;
+  pinned?: boolean;
+  reasoningEffort?: string;
   remoteSessionId: string | null;
   createdAt: number;
   updatedAt: number;

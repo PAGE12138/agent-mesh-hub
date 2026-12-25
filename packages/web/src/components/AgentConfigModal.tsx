@@ -443,8 +443,9 @@ export function AgentConfigModal({
     };
   }, [open]);
 
-  // Track whether user explicitly clicked Refresh
+  // Track whether user explicitly clicked Refresh or edited the form
   const forceReloadRef = useRef(false);
+  const formDirtyRef = useRef(false);
 
   const hydrateFormFromConfig = (cfg: AgentConfigData, targetNode: NodeRecord, ag: string) => {
     const liveUrl = cfg.baseUrl || '';
@@ -498,7 +499,12 @@ export function AgentConfigModal({
     setModelFilter('');
     fetchSeqRef.current += 1;
 
-    if (cached && !force) {
+    let cancelled = false;
+    formDirtyRef.current = false;
+    const hadCache = Boolean(cached && !force);
+
+    if (hadCache && cached) {
+      // 0ms instant render from cache (zero spinner!)
       setConfig(cached.config);
       setLoading(false);
       if (skipNextRemoteFillRef.current) {
@@ -506,33 +512,39 @@ export function AgentConfigModal({
       } else {
         hydrateFormFromConfig(cached.config, node, selectedAgent);
       }
-      return;
+    } else {
+      setLoading(true);
+      if (!cached) {
+        setFetchedModels([]);
+        setFetchedFrom('');
+      }
     }
 
-    let cancelled = false;
-    setLoading(true);
-    if (!cached) {
-      setFetchedModels([]);
-      setFetchedFrom('');
-    }
-
+    // Always silently revalidate in background so external edits on the server stay in sync,
+    // without showing a spinner or overwriting fields the user already started typing in.
     void api
       .getAgentConfig(node.id, selectedAgent)
       .then(({ config: cfg }) => {
         if (cancelled) return;
+        const prevJson = cached ? JSON.stringify(cached.config) : '';
+        const nextJson = JSON.stringify(cfg);
         setConfig(cfg);
         setAgentConfigCache(node.id, selectedAgent, cfg);
         if (skipNextRemoteFillRef.current) {
           skipNextRemoteFillRef.current = false;
           return;
         }
-        hydrateFormFromConfig(cfg, node, selectedAgent);
+        if (!hadCache || (prevJson !== nextJson && !formDirtyRef.current)) {
+          hydrateFormFromConfig(cfg, node, selectedAgent);
+        }
       })
       .catch((err) => {
-        if (!cancelled) setLoadError(err instanceof Error ? err.message : String(err));
+        if (!cancelled && !hadCache) {
+          setLoadError(err instanceof Error ? err.message : String(err));
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && !hadCache) setLoading(false);
       });
 
     return () => {
@@ -555,13 +567,13 @@ export function AgentConfigModal({
     );
   }, [profiles, config, selectedAgent]);
 
-  // Auto-select matched profile ID when first loading live config if user hasn't picked one
+  // Auto-select matched profile ID when opening / switching agent if user hasn't picked another
   useEffect(() => {
-    if (matchedLiveProfile && !selectedProfileId) {
+    if (open && matchedLiveProfile && !selectedProfileId && !formDirtyRef.current) {
       setSelectedProfileId(matchedLiveProfile.id);
       setProfileName(matchedLiveProfile.name);
     }
-  }, [matchedLiveProfile?.id]);
+  }, [open, selectedAgent, matchedLiveProfile?.id]);
 
   // All agent choices (builtin + any custom agents found on node or saved profiles)
   const agentOptions = useMemo(() => {
@@ -601,6 +613,7 @@ export function AgentConfigModal({
   const isAgy = selectedAgent === 'agy';
 
   const applyProfileToForm = (p: AgentConfigProfileView) => {
+    formDirtyRef.current = true;
     setProfileMenuOpen(false);
     setConfirmDeleteProfile(false);
     setError(null);
@@ -637,6 +650,7 @@ export function AgentConfigModal({
   };
 
   const handleNewProfile = () => {
+    formDirtyRef.current = true;
     setProfileMenuOpen(false);
     setConfirmDeleteProfile(false);
     setSelectedProfileId('');
@@ -677,6 +691,7 @@ export function AgentConfigModal({
   };
 
   const handleModelChange = (val: string) => {
+    formDirtyRef.current = true;
     setModel(val);
     if (isClaude && hasOneM(val)) {
       setModel(stripOneM(val));
@@ -685,6 +700,7 @@ export function AgentConfigModal({
   };
 
   const handlePickModelChip = (rawId: string) => {
+    formDirtyRef.current = true;
     if (isClaude && hasOneM(rawId)) {
       setModel(stripOneM(rawId));
       setOneM(true);
@@ -842,6 +858,7 @@ export function AgentConfigModal({
       },
     });
     setProfiles(res.profiles);
+    setAgentProfilesCache(res.profiles);
     setSelectedProfileId(res.profile.id);
     setProfileName(res.profile.name);
     return res.profile;
@@ -923,6 +940,7 @@ export function AgentConfigModal({
             : {}),
         });
         setConfig(res.config);
+        setAgentConfigCache(node.id, selectedAgent, res.config);
         invalidateNodeModels(node.id, selectedAgent);
         showToast(`已保存并应用到 ${node.name}（${AGENT_NAMES[selectedAgent] || selectedAgent}）`);
         onClose();
@@ -1200,7 +1218,7 @@ export function AgentConfigModal({
                 <label className="text-xs font-medium text-zinc-300">配置名称</label>
                 <Input
                   value={profileName}
-                  onChange={(e) => setProfileName(e.target.value)}
+                  onChange={(e) => { formDirtyRef.current = true; setProfileName(e.target.value); }}
                   placeholder="例如：公司代理 Claude"
                 />
               </div>
@@ -1322,6 +1340,7 @@ export function AgentConfigModal({
                   className={`font-mono-code ${urlError ? 'border-red-400/60' : ''}`}
                   value={baseUrl}
                   onChange={(e) => {
+                    formDirtyRef.current = true;
                     setBaseUrl(e.target.value);
                     setUrlError(null);
                   }}
@@ -1367,7 +1386,7 @@ export function AgentConfigModal({
                     disabled={clearApiKey}
                     className="font-mono-code pr-10"
                     value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
+                    onChange={(e) => { formDirtyRef.current = true; setApiKey(e.target.value); }}
                     placeholder={
                       clearApiKey
                         ? '保存后将移除现有 API Key'
@@ -1420,7 +1439,7 @@ export function AgentConfigModal({
                       type="button"
                       role="switch"
                       aria-checked={oneM}
-                      onClick={() => setOneM((v) => !v)}
+                      onClick={() => { formDirtyRef.current = true; setOneM((v) => !v); }}
                       title="仅 Claude Code 可用：开启后写入的模型名自动追加 [1m]"
                       className={`inline-flex h-9.5 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors cursor-pointer ${
                         oneM
@@ -1651,6 +1670,7 @@ export function AgentConfigModal({
                               onFetchModels={() => void handleFetchModels()}
                               onChange={(val) => {
                                 setSonnetModel(val);
+                                formDirtyRef.current = true;
                                 setClaudeSlotsDirty(true);
                               }}
                             />
@@ -1665,6 +1685,7 @@ export function AgentConfigModal({
                               onFetchModels={() => void handleFetchModels()}
                               onChange={(val) => {
                                 setOpusModel(val);
+                                formDirtyRef.current = true;
                                 setClaudeSlotsDirty(true);
                               }}
                             />
@@ -1680,6 +1701,7 @@ export function AgentConfigModal({
                               onFetchModels={() => void handleFetchModels()}
                               onChange={(val) => {
                                 setHaikuModel(val);
+                                formDirtyRef.current = true;
                                 setClaudeSlotsDirty(true);
                               }}
                             />

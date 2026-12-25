@@ -69,7 +69,13 @@ function rowToWorkspace(row: Record<string, unknown>): WorkspaceRecord {
   };
 }
 
+// Older sidebar moves only changed workspace_id. Resolve a default cwd on read
+// without rewriting history or applying a path from a different device.
+const conversationSelect = `SELECT c.*, w.path AS workspace_path FROM conversations c
+  LEFT JOIN workspaces w ON w.id = c.workspace_id AND w.node_id = c.node_id`;
+
 function rowToConv(row: Record<string, unknown>): ConversationRecord {
+  const cwd = String(row.cwd || '').trim();
   return {
     id: String(row.id),
     title: String(row.title),
@@ -77,8 +83,10 @@ function rowToConv(row: Record<string, unknown>): ConversationRecord {
     nodeId: String(row.node_id),
     agent: String(row.agent) as AgentType,
     model: String(row.model || ''),
-    cwd: String(row.cwd || '~'),
+    cwd: !cwd || cwd === '~' ? String(row.workspace_path || '~') : cwd,
     permissionMode: (row.permission_mode === 'ask' ? 'ask' : 'auto') as PermissionMode,
+    pinned: Boolean(row.pinned),
+    reasoningEffort: String(row.reasoning_effort || ''),
     remoteSessionId: row.remote_session_id == null ? null : String(row.remote_session_id),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -151,6 +159,8 @@ export class HubStore {
       "ALTER TABLE chat_messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'",
       "ALTER TABLE conversations ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'auto'",
       'ALTER TABLE chat_messages ADD COLUMN usage_json TEXT',
+      'ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0',
+      "ALTER TABLE conversations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''",
     ]) {
       try {
         this.db.exec(ddl);
@@ -365,7 +375,7 @@ export class HubStore {
 
   // ---------- Conversations ----------
   listConversations(): ConversationRecord[] {
-    const rows = this.db.prepare('SELECT * FROM conversations ORDER BY updated_at DESC').all() as Record<string, unknown>[];
+    const rows = this.db.prepare(`${conversationSelect} ORDER BY c.pinned DESC, c.updated_at DESC`).all() as Record<string, unknown>[];
     return rows.map(rowToConv);
   }
 
@@ -377,7 +387,7 @@ export class HubStore {
   }
 
   getConversation(id: string): ConversationRecord | null {
-    const row = this.db.prepare('SELECT * FROM conversations WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    const row = this.db.prepare(`${conversationSelect} WHERE c.id = ?`).get(id) as Record<string, unknown> | undefined;
     return row ? rowToConv(row) : null;
   }
 
@@ -389,13 +399,15 @@ export class HubStore {
     model?: string;
     cwd?: string;
     permissionMode?: PermissionMode;
+    pinned?: boolean;
+    reasoningEffort?: string;
   }): ConversationRecord {
     const id = `c-${randomBytes(5).toString('hex')}`;
     const now = Date.now();
     this.db
       .prepare(
-        `INSERT INTO conversations (id, title, workspace_id, node_id, agent, model, cwd, permission_mode, remote_session_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+        `INSERT INTO conversations (id, title, workspace_id, node_id, agent, model, cwd, permission_mode, pinned, reasoning_effort, remote_session_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
       )
       .run(
         id,
@@ -406,6 +418,8 @@ export class HubStore {
         input.model || '',
         input.cwd || '~',
         input.permissionMode === 'ask' ? 'ask' : 'auto',
+        input.pinned ? 1 : 0,
+        (input.reasoningEffort || '').trim(),
         now,
         now,
       );
@@ -422,6 +436,8 @@ export class HubStore {
       model: string;
       cwd: string;
       permissionMode: PermissionMode;
+      pinned: boolean;
+      reasoningEffort: string;
       remoteSessionId: string | null;
     }>,
   ): ConversationRecord | null {
@@ -431,11 +447,14 @@ export class HubStore {
     const switchingTarget =
       switchingNode || (patch.agent && patch.agent !== existing.agent);
     const nextAgent = patch.agent ?? existing.agent;
+    const workspace = patch.workspaceId && patch.cwd === undefined ? this.getWorkspace(patch.workspaceId) : null;
+    const workspaceCwd = workspace?.nodeId === (patch.nodeId ?? existing.nodeId) ? workspace.path : undefined;
+    const nextCwd = patch.cwd ?? workspaceCwd ?? (switchingNode ? '~' : existing.cwd);
     // penguin locks workspace & model onto its session; reset remote_session_id when model or cwd changes
     const penguinReset =
       nextAgent === 'penguin' &&
       ((patch.model !== undefined && patch.model !== existing.model) ||
-        (patch.cwd !== undefined && patch.cwd !== existing.cwd));
+        nextCwd !== existing.cwd);
     const nextSessionId =
       patch.remoteSessionId !== undefined
         ? patch.remoteSessionId
@@ -444,9 +463,6 @@ export class HubStore {
           : existing.remoteSessionId;
     const nextModel =
       patch.model !== undefined ? patch.model : switchingTarget ? '' : existing.model;
-    // When switching to another server without an explicit cwd, reset cwd to '~' so paths from server A don't break server B!
-    const nextCwd =
-      patch.cwd !== undefined ? patch.cwd : switchingNode ? '~' : existing.cwd;
     const nextWorkspaceId =
       patch.workspaceId !== undefined ? patch.workspaceId : switchingNode ? null : existing.workspaceId;
 
@@ -455,9 +471,22 @@ export class HubStore {
         ? patch.permissionMode
         : existing.permissionMode || 'auto';
 
+    const nextPinned = patch.pinned !== undefined ? Boolean(patch.pinned) : Boolean(existing.pinned);
+    let nextEffort =
+      patch.reasoningEffort !== undefined ? patch.reasoningEffort.trim() : existing.reasoningEffort || '';
+    if (patch.reasoningEffort === undefined && patch.agent && patch.agent !== existing.agent) {
+      if (nextAgent === 'claude' && nextEffort === 'xhigh') nextEffort = 'max';
+      else if (nextAgent === 'codex' && nextEffort === 'max') nextEffort = 'xhigh';
+      else if (nextAgent !== 'claude' && nextAgent !== 'codex') nextEffort = '';
+    }
+
+    const patchKeys = Object.keys(patch).filter((k) => (patch as Record<string, unknown>)[k] !== undefined);
+    const onlyPinToggle = patchKeys.length === 1 && patchKeys[0] === 'pinned';
+    const nextUpdatedAt = onlyPinToggle ? existing.updatedAt : Date.now();
+
     this.db
       .prepare(
-        `UPDATE conversations SET title = ?, workspace_id = ?, node_id = ?, agent = ?, model = ?, cwd = ?, permission_mode = ?, remote_session_id = ?, updated_at = ?
+        `UPDATE conversations SET title = ?, workspace_id = ?, node_id = ?, agent = ?, model = ?, cwd = ?, permission_mode = ?, pinned = ?, reasoning_effort = ?, remote_session_id = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -468,8 +497,10 @@ export class HubStore {
         nextModel,
         nextCwd,
         nextPermissionMode,
+        nextPinned ? 1 : 0,
+        nextEffort,
         nextSessionId,
-        Date.now(),
+        nextUpdatedAt,
         id,
       );
     return this.getConversation(id);
@@ -743,6 +774,7 @@ export class HubStore {
         model: src.model,
         cwd: src.cwd,
         permissionMode: src.permissionMode || 'auto',
+        reasoningEffort: src.reasoningEffort || '',
       });
 
       const baseTime = Date.now() - slice.length * 10;
@@ -783,9 +815,9 @@ export class HubStore {
   ): ConversationRecord | null {
     const row = this.db
       .prepare(
-        `SELECT * FROM conversations
-         WHERE node_id = ? AND agent = ? AND remote_session_id = ?
-         ORDER BY updated_at DESC LIMIT 1`,
+        `${conversationSelect}
+         WHERE c.node_id = ? AND c.agent = ? AND c.remote_session_id = ?
+         ORDER BY c.updated_at DESC LIMIT 1`,
       )
       .get(nodeId, agent, remoteSessionId) as Record<string, unknown> | undefined;
     return row ? rowToConv(row) : null;

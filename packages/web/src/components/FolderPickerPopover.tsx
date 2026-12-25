@@ -6,6 +6,19 @@ import { api } from '../api';
 import { useAppStore } from '../store';
 import { Button, Input, useEscapeKey } from './ui/primitives';
 
+export interface FolderPickerProps {
+  nodes: NodeRecord[];
+  workspaces: WorkspaceRecord[];
+  nodeId: string;
+  agent: AgentType;
+  cwd: string;
+  workspaceId: string | null;
+  onApplyDir: (nextCwd: string) => void;
+  onSelectWorkspace: (ws: WorkspaceRecord) => void;
+  projectPath?: string;
+  onOpenChange?: (open: boolean) => void;
+}
+
 export function FolderPickerPopover({
   nodes,
   workspaces,
@@ -15,27 +28,23 @@ export function FolderPickerPopover({
   workspaceId,
   onApplyDir,
   onSelectWorkspace,
-}: {
-  nodes: NodeRecord[];
-  workspaces: WorkspaceRecord[];
-  nodeId: string;
-  agent: AgentType;
-  cwd: string;
-  workspaceId: string | null;
-  onApplyDir: (nextCwd: string) => void;
-  onSelectWorkspace: (ws: WorkspaceRecord) => void;
-}) {
-  const { upsertWorkspaceLocal, showToast } = useAppStore();
+  projectPath,
+  onOpenChange,
+}: FolderPickerProps) {
+  const upsertWorkspaceLocal = useAppStore((s) => s.upsertWorkspaceLocal);
+  const showToast = useAppStore((s) => s.showToast);
   const [open, setOpen] = useState(false);
   const [browsePath, setBrowsePath] = useState(cwd || '~');
   const [parentPath, setParentPath] = useState('/');
   const [entries, setEntries] = useState<RemoteDirEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  const requestId = useRef(0);
   useEscapeKey(open, () => setOpen(false));
+  useEffect(() => onOpenChange?.(open), [onOpenChange, open]);
 
   const currentNode = nodes.find((n) => n.id === nodeId);
-  const activeWs = workspaces.find((w) => w.id === workspaceId);
+  const activeWs = workspaces.find((w) => w.id === workspaceId && w.nodeId === nodeId && w.path === cwd);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -47,25 +56,34 @@ export function FolderPickerPopover({
 
   const loadDir = async (targetPath: string) => {
     if (!nodeId) return;
+    const id = ++requestId.current;
     setLoading(true);
     try {
       const res = await api.listRemoteDir(nodeId, targetPath);
+      if (id !== requestId.current) return;
       setBrowsePath(res.current);
       setParentPath(res.parent);
       setEntries(res.entries);
     } catch {
-      setEntries([]);
+      if (id === requestId.current) setEntries([]);
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     if (!open || !nodeId) return;
+    setBrowsePath(cwd);
+    setEntries([]);
+    setParentPath('/');
+    const id = requestId.current;
     const raf = requestAnimationFrame(() => {
-      void loadDir(cwd || '~');
+      if (id === requestId.current) void loadDir(cwd || '~');
     });
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      ++requestId.current;
+      cancelAnimationFrame(raf);
+    };
   }, [open, nodeId, cwd]);
 
   const handlePinAsWorkspace = async () => {
@@ -86,18 +104,20 @@ export function FolderPickerPopover({
   };
 
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative min-w-0">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        title={`${currentNode?.name || ''} · ${cwd}`}
-        className="ovis-pill-surface inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs text-zinc-300 cursor-pointer"
+        title={`${currentNode?.name || ''} · ${projectPath || cwd}`}
+        aria-label={projectPath ? '切换对话工作目录' : undefined}
+        aria-expanded={open}
+        className="ovis-pill-surface inline-flex h-8 max-w-full shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 text-xs text-zinc-300 cursor-pointer"
       >
-        <Folder className="h-3.5 w-3.5 text-sky-400/80" />
-        <span className="max-w-[180px] truncate font-medium">
-          {activeWs ? activeWs.name : cwd === '~' ? '~' : cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || cwd}
+        <Folder className="h-3.5 w-3.5 shrink-0 text-sky-400/80" />
+        <span className={projectPath ? 'truncate text-left' : 'max-w-[180px] truncate font-medium'}>
+          {projectPath ? `${currentNode?.name} · ${projectPath}` : activeWs?.name || cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || cwd}
         </span>
-        <ChevronDown className={`h-3 w-3 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown className={`h-3 w-3 shrink-0 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
 
       <AnimatePresence>
@@ -108,16 +128,16 @@ export function FolderPickerPopover({
             exit={{ opacity: 0, y: -3, scale: 0.98 }}
             transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
             style={{ transformOrigin: 'top left' }}
-            className="ovis-pop-panel absolute left-0 top-full z-40 mt-2 w-96 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl p-3 space-y-3"
+            className={`ovis-pop-panel absolute left-0 top-full z-40 mt-2 w-96 overflow-y-auto rounded-2xl p-3 space-y-3 ${projectPath ? 'max-h-[min(50dvh,460px)] max-w-[calc(100vw-4rem)]' : 'max-w-[calc(100vw-2rem)]'}`}
           >
-            {/* Saved Workspaces across ALL servers */}
+            {/* Saved workspaces */}
             {workspaces.length > 0 && (
               <div>
                 <div className="mb-1.5 text-[11px] font-medium text-zinc-500">已保存工作区</div>
                 <div className="max-h-28 space-y-1 overflow-y-auto">
                   {workspaces.map((ws) => {
                     const wsNode = nodes.find((n) => n.id === ws.nodeId);
-                    const isSel = ws.id === workspaceId && ws.path === cwd;
+                    const isSel = ws.id === activeWs?.id;
                     return (
                       <button
                         key={ws.id}
@@ -126,7 +146,7 @@ export function FolderPickerPopover({
                           onSelectWorkspace(ws);
                           setOpen(false);
                         }}
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                        className={`flex w-full shrink-0 whitespace-nowrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
                           isSel ? 'bg-sky-400/15 text-sky-200' : 'text-zinc-300 hover:bg-white/[0.06]'
                         }`}
                       >
@@ -158,8 +178,13 @@ export function FolderPickerPopover({
               <div className="flex items-center gap-1.5">
                 <Input
                   className="font-mono-code h-8 text-xs"
+                  aria-label="工作目录路径"
                   value={browsePath}
-                  onChange={(e) => setBrowsePath(e.target.value)}
+                  onChange={(e) => {
+                    ++requestId.current;
+                    setLoading(false);
+                    setBrowsePath(e.target.value);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -176,7 +201,7 @@ export function FolderPickerPopover({
                 <button
                   type="button"
                   onClick={() => void loadDir(parentPath)}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-xs text-zinc-400 hover:bg-white/[0.06] cursor-pointer"
+                  className="flex w-full shrink-0 whitespace-nowrap items-center gap-2 rounded-lg px-2 py-1 text-left text-xs text-zinc-400 hover:bg-white/[0.06] cursor-pointer"
                 >
                   <ArrowUp className="h-3 w-3" />
                   <span className="font-mono-code">..</span>
@@ -186,7 +211,7 @@ export function FolderPickerPopover({
                     key={ent.path}
                     type="button"
                     onClick={() => void loadDir(ent.path)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-xs text-zinc-200 hover:bg-white/[0.07] cursor-pointer"
+                    className="flex w-full shrink-0 whitespace-nowrap items-center gap-2 rounded-lg px-2 py-1 text-left text-xs text-zinc-200 hover:bg-white/[0.07] cursor-pointer"
                   >
                     <Folder className="h-3 w-3 text-zinc-400" />
                     <span className="font-mono-code truncate">{ent.name}</span>

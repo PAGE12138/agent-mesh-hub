@@ -10,11 +10,15 @@ export function ModelPickerPopover({
   agent,
   selectedModel,
   onSelect,
+  placement = 'bottom',
+  compact = false,
 }: {
   nodeId: string;
   agent: AgentType;
   selectedModel: string;
   onSelect: (model: string) => void;
+  placement?: 'top' | 'bottom';
+  compact?: boolean;
 }) {
   const { modelsCache, loadNodeModels } = useAppStore();
   const [open, setOpen] = useState(false);
@@ -56,10 +60,13 @@ export function ModelPickerPopover({
       )
     : models;
 
-  const currentLabel =
+  const rawLabel =
     models.find((m) => m.id === selectedModel)?.label ||
     (selectedModel.includes('::') ? selectedModel.split('::').slice(1).join('::') : selectedModel) ||
     '默认模型';
+  // Strip verbose parenthetical hints in trigger pill so model name never truncates awkwardly
+  const currentLabel = rawLabel.replace(/\s*\((?:当前默认|当前配置|Sonnet 默认|Opus 默认|Haiku 默认)\)$/, '');
+  const opensUp = placement === 'top';
 
   const applyCustom = (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,22 +81,29 @@ export function ModelPickerPopover({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="ovis-pill-surface inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs text-zinc-300 cursor-pointer"
+        title={`当前模型：${rawLabel}`}
+        className={
+          compact
+            ? 'ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer'
+            : 'ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 text-xs text-zinc-300 cursor-pointer'
+        }
       >
-        <SlidersHorizontal className="h-3 w-3 text-zinc-400" />
-        <span className="max-w-[160px] truncate">{currentLabel}</span>
-        <ChevronDown className={`h-3 w-3 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <SlidersHorizontal className="h-3 w-3 shrink-0 text-zinc-400" />
+        <span className={compact ? 'max-w-[148px] truncate' : 'max-w-[160px] truncate'}>{currentLabel}</span>
+        <ChevronDown className={`h-3 w-3 shrink-0 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
 
       <AnimatePresence>
         {open && (
           <motion.div
-            initial={{ opacity: 0, y: -4, scale: 0.97 }}
+            initial={{ opacity: 0, y: opensUp ? 4 : -4, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -3, scale: 0.98 }}
+            exit={{ opacity: 0, y: opensUp ? 3 : -3, scale: 0.98 }}
             transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
-            style={{ transformOrigin: 'top left' }}
-            className="ovis-pop-panel absolute left-0 top-full z-40 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl p-2"
+            style={{ transformOrigin: opensUp ? 'bottom right' : 'top left' }}
+            className={`ovis-pop-panel absolute z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl p-2 ${
+              opensUp ? 'bottom-full right-0 mb-2' : 'left-0 top-full mt-2'
+            }`}
           >
             <div className="mb-1.5 flex items-center justify-between px-2 py-1">
               <span className="text-[11px] font-medium text-zinc-400">

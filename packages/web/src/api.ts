@@ -149,6 +149,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body || {}),
     }),
+  cdTerminal: (id: string, cwd: string) =>
+    req<{ terminal: TerminalSessionSummary }>(`/api/terminals/${encodeURIComponent(id)}/cd`, {
+      method: 'POST',
+      body: JSON.stringify({ cwd }),
+    }),
   closeTerminal: (id: string) =>
     req<{ ok: boolean; id: string }>(`/api/terminals/${encodeURIComponent(id)}`, {
       method: 'DELETE',
@@ -219,6 +224,8 @@ export const api = {
     model?: string;
     cwd?: string;
     permissionMode?: PermissionMode;
+    pinned?: boolean;
+    reasoningEffort?: string;
   }) => req<{ conversation: ConversationRecord }>('/api/chats', { method: 'POST', body: JSON.stringify(body) }),
   updateChat: (
     id: string,
@@ -230,6 +237,8 @@ export const api = {
       model?: string;
       cwd?: string;
       permissionMode?: PermissionMode;
+      pinned?: boolean;
+      reasoningEffort?: string;
       clearSession?: boolean;
     },
   ) =>
@@ -252,6 +261,7 @@ export const api = {
       agent?: AgentType;
       model?: string;
       cwd?: string;
+      reasoningEffort?: string;
     },
   ) =>
     req<{ userMessage: ChatMessageRecord; assistantMessage: ChatMessageRecord }>(

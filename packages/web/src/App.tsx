@@ -15,11 +15,15 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
+  Pin,
+  PinOff,
   PlugZap,
   Plus,
+  Search,
   SlidersHorizontal,
   Sun,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { AgentType, ApprovalRecord, ChatMessageRecord, ConversationRecord, DelegationRecord, NodeRecord } from '@agenthub/shared';
 import { api } from './api';
@@ -88,6 +92,8 @@ export function App() {
   const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null);
   const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [chatSearch, setChatSearch] = useState('');
+  const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   const [draggingChatId, setDraggingChatId] = useState<string | null>(null);
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
   const [moveMenu, setMoveMenu] = useState<{ chatId: string; x: number; y: number } | null>(null);
@@ -118,6 +124,20 @@ export function App() {
     const x = Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8));
     const y = Math.max(8, Math.min(clientY, window.innerHeight - estHeight - 8));
     setMoveMenu({ chatId, x, y });
+  };
+
+  const togglePinChat = async (chatId: string) => {
+    const conv = conversations.find((x) => x.id === chatId);
+    if (!conv) return;
+    const nextPinned = !conv.pinned;
+    setMoveMenu(null);
+    try {
+      const { conversation } = await api.updateChat(chatId, { pinned: nextPinned });
+      upsertConversationLocal(conversation);
+      showToast(nextPinned ? '已置顶对话' : '已取消置顶');
+    } catch (err) {
+      showToast(`操作失败: ${(err as Error).message}`);
+    }
   };
 
   const moveChatToWorkspace = async (chatId: string, targetWorkspaceId: string | null) => {
@@ -260,7 +280,7 @@ export function App() {
           setDragOverTarget(null);
         }}
         onContextMenu={(e) => {
-          if (!canAssignWorkspace || isRenaming) return;
+          if (isRenaming) return;
           e.preventDefault();
           openMoveMenuAt(c.id, e.clientX, e.clientY);
         }}
@@ -333,6 +353,20 @@ export function App() {
 
         {!isRenaming && (
           <div className="ovis-hover-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
+            <button
+              type="button"
+              aria-label={c.pinned ? '取消置顶' : '置顶对话'}
+              onClick={(e) => {
+                e.stopPropagation();
+                void togglePinChat(c.id);
+              }}
+              className={`rounded p-1 transition-colors hover:bg-white/[0.08] cursor-pointer ${
+                c.pinned ? 'text-sky-400 hover:text-sky-300' : 'text-zinc-500 hover:text-zinc-200'
+              }`}
+              title={c.pinned ? '取消置顶' : '置顶对话'}
+            >
+              {c.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+            </button>
             {canAssignWorkspace && (
               <button
                 type="button"
@@ -395,7 +429,22 @@ export function App() {
     );
   };
 
-  const ungroupedChats = conversations.filter(
+  const searchNeedle = chatSearch.trim().toLowerCase();
+  const filteredConversations = searchNeedle
+    ? conversations.filter((c) => {
+        const nodeName = nodes.find((n) => n.id === c.nodeId)?.name || '';
+        return (
+          c.title.toLowerCase().includes(searchNeedle) ||
+          nodeName.toLowerCase().includes(searchNeedle) ||
+          c.agent.toLowerCase().includes(searchNeedle) ||
+          c.cwd.toLowerCase().includes(searchNeedle)
+        );
+      })
+    : conversations;
+
+  const pinnedChats = filteredConversations.filter((c) => Boolean(c.pinned));
+  const nonPinnedChats = filteredConversations.filter((c) => !c.pinned);
+  const ungroupedChats = nonPinnedChats.filter(
     (c) => !c.workspaceId || !workspaces.some((w) => w.id === c.workspaceId),
   );
 
@@ -570,7 +619,7 @@ export function App() {
         </div>
 
         {/* Quick Primary Actions: New Chat + Remote History */}
-        <div className="mb-4 flex items-center gap-1.5">
+        <div className="mb-2.5 flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => {
@@ -596,8 +645,57 @@ export function App() {
           </button>
         </div>
 
+        {/* Sidebar Conversation Search */}
+        <div className="ovis-tonal-well mb-3.5 flex items-center gap-1.5 rounded-xl px-2.5 py-1.5">
+          <Search className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+          <input
+            type="text"
+            value={chatSearch}
+            onChange={(e) => setChatSearch(e.target.value)}
+            placeholder="搜索对话..."
+            aria-label="搜索对话"
+            className="w-full bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 outline-none select-text caret-auto"
+          />
+          {chatSearch && (
+            <button
+              type="button"
+              aria-label="清除搜索"
+              onClick={() => setChatSearch('')}
+              className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+
         {/* Workspaces & Grouped Conversations */}
         <div className="flex-1 space-y-4 overflow-y-auto pr-0.5">
+          {searchNeedle && filteredConversations.length === 0 && (
+            <div className="px-2 py-6 text-center text-xs text-zinc-500">未找到匹配的对话</div>
+          )}
+
+          {/* Pinned Conversations Section */}
+          {pinnedChats.length > 0 && (
+            <div>
+              <button
+                type="button"
+                onClick={() => setPinnedCollapsed((v) => !v)}
+                className="mb-1.5 flex w-full items-center gap-1.5 px-2 text-left text-[11.5px] font-medium text-zinc-500 hover:text-zinc-300 cursor-pointer"
+              >
+                {pinnedCollapsed ? (
+                  <ChevronRight className="h-3 w-3 shrink-0" />
+                ) : (
+                  <ChevronDown className="h-3 w-3 shrink-0" />
+                )}
+                <span>已置顶</span>
+                <span className="tabular-nums opacity-75">{pinnedChats.length}</span>
+              </button>
+              {!pinnedCollapsed && (
+                <div className="space-y-0.5">{pinnedChats.map(renderConversationRow)}</div>
+              )}
+            </div>
+          )}
+
           {/* Workspaces Section */}
           <div>
             <div className="mb-1.5 flex items-center justify-between px-2">
@@ -626,7 +724,8 @@ export function App() {
             ) : (
               <div className="space-y-1.5">
                 {workspaces.map((ws) => {
-                  const wsChats = conversations.filter((c) => c.workspaceId === ws.id);
+                  const wsChats = nonPinnedChats.filter((c) => c.workspaceId === ws.id);
+                  if (searchNeedle && wsChats.length === 0) return null;
                   const wsNode = nodes.find((n) => n.id === ws.nodeId);
                   const collapsed = Boolean(collapsedWs[ws.id]);
                   const isDropOver = dragOverTarget === ws.id;
@@ -785,7 +884,9 @@ export function App() {
               )}
             </div>
             {ungroupedChats.length === 0 ? (
-              <div className="px-2 py-2 text-xs text-zinc-600">暂无对话</div>
+              !searchNeedle && pinnedChats.length === 0 ? (
+                <div className="px-2 py-2 text-xs text-zinc-600">暂无对话</div>
+              ) : null
             ) : (
               <div className="space-y-0.5">{ungroupedChats.map(renderConversationRow)}</div>
             )}
@@ -874,7 +975,27 @@ export function App() {
             style={{ left: moveMenu.x, top: moveMenu.y }}
             className="ovis-pop-panel fixed z-50 w-52 overflow-hidden rounded-xl p-1.5 select-none"
           >
-            <div className="px-2 py-1 text-[11px] font-medium text-zinc-500">移入工作区</div>
+            <button
+              type="button"
+              onClick={() => void togglePinChat(targetChat.id)}
+              className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs text-zinc-200 transition-colors hover:bg-white/[0.06] cursor-pointer"
+            >
+              {targetChat.pinned ? (
+                <>
+                  <PinOff className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                  <span>取消置顶</span>
+                </>
+              ) : (
+                <>
+                  <Pin className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                  <span>置顶对话</span>
+                </>
+              )}
+            </button>
+            {workspaces.length > 0 && <div className="my-1 h-px bg-white/[0.07]" />}
+            {workspaces.length > 0 && (
+              <div className="px-2 py-1 text-[11px] font-medium text-zinc-500">移入工作区</div>
+            )}
             <div className="max-h-56 space-y-0.5 overflow-y-auto">
               {workspaces.map((ws) => {
                 const isCurrent = targetChat.workspaceId === ws.id;

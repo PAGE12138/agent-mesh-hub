@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ClipboardPaste,
   Eraser,
+  FolderSync,
   Keyboard,
   Loader2,
   Maximize2,
@@ -426,6 +427,26 @@ export function TerminalPanel({
     }
   };
 
+  const handleSyncCwd = async () => {
+    const targetCwd = (defaultCwd || '~').trim() || '~';
+    if (!defaultNodeId) {
+      showToast('当前对话尚未选择设备');
+      return;
+    }
+    if (!activeSession || activeSession.nodeId !== defaultNodeId) {
+      await spawnTerminal(defaultNodeId, targetCwd);
+      return;
+    }
+    try {
+      const { terminal } = await api.cdTerminal(activeSession.id, targetCwd);
+      setSessions((prev) => prev.map((s) => (s.id === terminal.id ? terminal : s)));
+      termRef.current?.focus();
+      showToast(`已切换目录：${targetCwd}`);
+    } catch (err) {
+      showToast(`同步目录失败: ${(err as Error).message}`);
+    }
+  };
+
   const sendQuickSeq = (seq: string) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'input', data: seq }));
@@ -577,6 +598,21 @@ export function TerminalPanel({
 
         {/* Right Action Strip */}
         <div className="flex shrink-0 items-center gap-0.5">
+          {defaultNodeId && (
+            <button
+              type="button"
+              onClick={() => void handleSyncCwd()}
+              title={
+                activeSession && activeSession.nodeId === defaultNodeId
+                  ? `同步到当前对话目录 (${defaultCwd || '~'})`
+                  : `在当前对话设备与目录新建终端 (${defaultCwd || '~'})`
+              }
+              className="inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-[11.5px] text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+            >
+              <FolderSync className="h-3.5 w-3.5 text-sky-400" />
+              <span className="hidden sm:inline">同步目录</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowKeyBar((v) => !v)}

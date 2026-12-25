@@ -422,3 +422,27 @@ agent-mesh-hub/
   - **Dependency Hygiene** (`packages/web/package.json`): Removed unused `three` and `@types/three` packages.
 - **Verification**:
   - Full `npm run build` (`shared` + `server` + `web`) on Hub + safe idle restart (`streaming=0, running=0`) + live SSH PTY creation, WebSocket I/O, and headless Chromium visual verification.
+
+### 2026-12-24 | Antigravity (`Gemini Helium`) | Stability Hardening, Bundle & Route Modularization, Search/Pin, Reasoning Effort & Terminal CWD Sync (v0.7.1)
+- **Changes**:
+  - **SSH Pool & Resource Lifecycle Hygiene** (`packages/server/src/ssh/node-pool.ts`, `terminal/terminal-manager.ts`, `index.ts`, `routes/api.ts`): Added 60s idle connection reaper for surplus `streamClients` (retaining 1 warm slot, closing idle > 90s) and single-attempt recoverable channel/socket retry in `execStream()`; added periodic Web Terminal GC (reaping detached exited/error sessions after 30m and detached running sessions after 12h) + `closeForNode()` on node deletion; added orphan upload cleanup on `/rollback`, `/edit-rerun`, `/regenerate` plus boot & 6h periodic GC for unreferenced uploads > 24h old.
+  - **Backend Modularization & Unified Model Discovery** (`packages/server/src/routes/profiles-routes.ts`, `skills-routes.ts`, `terminals-routes.ts`, `api.ts`): Extracted Agent config/profiles, Skills/project config, and Terminal endpoints into dedicated route modules (`api.ts` reduced by >520 lines) and unified `GET /api/nodes/:id/models` (`claude`/`codex`, POSIX & Windows) onto `agent-config.ts`'s `readRemoteAgentConfig` + `fetchRemoteAgentConfigModels`.
+  - **Frontend Bundle & `ChatPage` Modularization** (`packages/web/src/components/MarkdownView.tsx`, `ChatMessageBlocks.tsx`, `lib/preview-doc.ts`, `ArtifactPreviewModal.tsx`, `pages/ChatPage.tsx`): Switched `rehype-highlight` from all ~190 highlight.js grammars to `lowlight`'s `common` 37-language subset, lazy-loaded `ProjectConfigModal` and `ArtifactPreviewModal`, and extracted message blocks & formatting helpers into `ChatMessageBlocks.tsx`.
+  - **Sidebar Search & Pin, Per-Chat Reasoning Effort & Terminal CWD Sync** (`packages/shared/src/index.ts`, `packages/server/src/db/schema.sql`, `db/store.ts`, `chat/agent-runner.ts`, `routes/api.ts`, `routes/terminals-routes.ts`, `packages/web/src/App.tsx`, `components/ReasoningEffortPopover.tsx`, `components/TerminalPanel.tsx`, `pages/ChatPage.tsx`, `store.ts`, `api.ts`): Added SQLite `conversations.pinned` & `reasoning_effort` columns with idempotent migrations; added live sidebar search (`搜索对话...`), collapsible `已置顶` section, and hover/right-click pin toggle; added custom top-bar `思考` reasoning effort popover forwarding `--effort <level>` (Claude) and `-c model_reasoning_effort="<level>"` (Codex) on POSIX & Windows; added `POST /api/terminals/:id/cd` and 1-click `同步目录` in `TerminalPanel`.
+  - **Agent Config Cache Sync Fix** (`packages/web/src/components/AgentConfigModal.tsx`): Synced `agentConfigCache` & `agentProfilesCache` immediately on Save & Apply, added silent background stale-while-revalidate with dirty-form guard, and stabilized matched-preset auto-selection.
+
+### 2026-12-24 | Codex (GPT-6) | Development container baseline check
+- Updated only `PROJECT_STATUS.md`. Confirmed `main` at `86eb78a` with 20 modified and 6 untracked files, all unstaged.
+- Installed dependencies without generating a lockfile. `npm run build` passed for shared, server and web. No runtime tests or deployment.
+- The next development task is pending clarification.
+
+### 2026-12-24 | Codex (GPT-6) | Per-conversation project directory and stable rule editing
+- `packages/server/src/{db/store.ts,routes/api.ts,skills/hub-skills.ts}` and `packages/web/src/store.ts` now keep workspace paths on the correct device. Same-device sidebar moves update the working directory. Legacy chats at `~` use their matching workspace, while explicit directories take precedence on read.
+- `packages/web/src/{pages/ChatPage.tsx,components/FolderPickerPopover.tsx,components/ProjectConfigModal.tsx}` show the actual rule file and let users change the conversation directory. Device probes no longer reload the editor. Tab-scoped drafts follow the chat, device and file, with guarded refresh and save responses.
+- `npm run build` passed. All 4 tests in `packages/server/test/project-rules.test.mjs` passed. Chromium with Fastify, in-memory SQLite and simulated SFTP verified 12 node updates with one config read, stable focus/selection/scroll, isolated drafts, delayed requests, retry and both mobile themes.
+- No live SSH or deployment. Unbound chats still need an explicit directory selection. Host-side sync and backend restart are pending for rollout.
+
+### 2026-12-24 | Codex (GPT-6) | Development container GitHub access
+- Updated only `PROJECT_STATUS.md` for this task. Installed GitHub CLI in the container user account and configured Git identity, a GitHub-only HTTPS credential helper, clone aliases and two optional public mirrors. Push URLs stay on GitHub.
+- Verified authorization, push preflight, credential isolation, shallow clones on both mirrors, partial and sparse clones, and Raw, ZIP and release checksums against official sources. `npm run build`, all 4 project rule tests and `git diff --cached --check` passed.
+- HTTPS works with repository access. Organization access is outside the current grant. No SSH key generation, LFS installation or live deployment.

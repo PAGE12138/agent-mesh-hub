@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   BookOpen,
   Check,
   FileText,
-  FolderOpen,
   Loader2,
   RefreshCw,
   Save,
@@ -13,10 +12,11 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
-import type { HubSkillSummary, NodeRecord, ProjectConfigData } from '@agenthub/shared';
+import type { HubSkillSummary, ProjectConfigData } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
 import { Button, Input, useBackdropClose, useEscapeKey } from './ui/primitives';
+import { FolderPickerPopover, type FolderPickerProps } from './FolderPickerPopover';
 
 const DEFAULT_AGENTS_MD_TEMPLATE = `# Project Agent Guidelines
 
@@ -32,31 +32,62 @@ const DEFAULT_AGENTS_MD_TEMPLATE = `# Project Agent Guidelines
 - Do not commit secrets, credentials, or personal paths.
 `;
 
+function defaultSync(config: ProjectConfigData) {
+  return config.claudeMdSynced || (config.claudeMdExists && !config.agentsMdExists);
+}
+
+// Keep only unsaved edits in this tab, scoped to the exact file on this device.
+function draftKey(chatId: string, config: ProjectConfigData) {
+  return 'ovis_rules:' + JSON.stringify([chatId, config.nodeId, config.agentsMdPath]);
+}
+
+function readDraft(key: string): { text: string; syncClaudeMd: boolean } | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(key) || 'null');
+    if (typeof value?.text === 'string' && typeof value.syncClaudeMd === 'boolean') {
+      return value;
+    }
+  } catch {
+    // Storage may be unavailable in private browsing.
+  }
+  return null;
+}
+
+function removeDraft(key: string) {
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    // Storage is optional.
+  }
+}
+
 export function ProjectConfigModal({
-  open,
-  node,
-  cwd,
+  chatId,
+  folderPicker,
   onClose,
   onOpenSkillLibrary,
 }: {
-  open: boolean;
-  node: NodeRecord | null;
-  cwd: string;
+  chatId: string;
+  folderPicker: FolderPickerProps;
   onClose: () => void;
   onOpenSkillLibrary: () => void;
 }) {
-  const { showToast } = useAppStore();
+  const showToast = useAppStore((s) => s.showToast);
+  const { nodeId, cwd } = folderPicker;
+  const node = folderPicker.nodes.find((n) => n.id === nodeId);
+  const [folderOpen, setFolderOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'agents' | 'skills'>('agents');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [reloadSeq, setReloadSeq] = useState(0);
+  const [reloadRequest, setReloadRequest] = useState<{ discardKey?: string }>({});
 
   const [config, setConfig] = useState<ProjectConfigData | null>(null);
   const [skills, setSkills] = useState<HubSkillSummary[]>([]);
 
   // AGENTS.md editor state
   const [draft, setDraft] = useState('');
-  const [savedSnapshot, setSavedSnapshot] = useState('');
+  const editVersion = useRef(0);
+  const [confirmReload, setConfirmReload] = useState(false);
   const [syncClaudeMd, setSyncClaudeMd] = useState(false);
   const [savingAgents, setSavingAgents] = useState(false);
 
@@ -65,25 +96,26 @@ export function ProjectConfigModal({
   const [updatingSkills, setUpdatingSkills] = useState(false);
   const [syncingSkills, setSyncingSkills] = useState(false);
 
-  useEscapeKey(open, onClose);
+  useEscapeKey(!folderOpen, onClose);
   const backdropClose = useBackdropClose(onClose);
 
   useEffect(() => {
-    if (!open || !node) return;
     let cancelled = false;
+    const version = editVersion.current;
     setLoading(true);
     setLoadError(null);
-    setSkillFilter('');
 
     void api
-      .getProjectConfig(node.id, cwd || '~')
+      .getProjectConfig(nodeId, cwd)
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled || version !== editVersion.current) return;
+        const key = draftKey(chatId, res.config);
+        if (reloadRequest.discardKey) removeDraft(reloadRequest.discardKey);
+        const cached = key === reloadRequest.discardKey ? null : readDraft(key);
         setConfig(res.config);
         setSkills(res.skills);
-        setDraft(res.config.agentsMdContent || '');
-        setSavedSnapshot(res.config.agentsMdContent || '');
-        setSyncClaudeMd(res.config.claudeMdSynced || (res.config.claudeMdExists && !res.config.agentsMdExists));
+        setDraft(cached?.text ?? res.config.agentsMdContent);
+        setSyncClaudeMd(cached?.syncClaudeMd ?? defaultSync(res.config));
       })
       .catch((err) => {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : String(err));
@@ -95,9 +127,38 @@ export function ProjectConfigModal({
     return () => {
       cancelled = true;
     };
-  }, [open, node, cwd, reloadSeq]);
+  }, [chatId, nodeId, cwd, reloadRequest]);
 
-  const isDirty = draft !== savedSnapshot;
+  const isDirty = !!config && (draft !== config.agentsMdContent || syncClaudeMd !== defaultSync(config));
+  const busy = loading || savingAgents || updatingSkills || syncingSkills;
+
+  useEffect(() => {
+    if (!config) return;
+    const key = draftKey(chatId, config);
+    if (!isDirty) return removeDraft(key);
+    try {
+      sessionStorage.setItem(key, JSON.stringify({ text: draft, syncClaudeMd }));
+    } catch {
+      // The in-memory editor still works if the tab's storage quota is exhausted.
+    }
+  }, [chatId, config, isDirty, draft, syncClaudeMd]);
+
+  const editDraft = (text: string, sync = syncClaudeMd) => {
+    ++editVersion.current;
+    setConfirmReload(false);
+    setDraft(text);
+    setSyncClaudeMd(sync);
+  };
+
+  const reload = () => {
+    if (busy) return;
+    if (isDirty && !confirmReload) {
+      setConfirmReload(true);
+      return;
+    }
+    setConfirmReload(false);
+    setReloadRequest({ discardKey: config && confirmReload ? draftKey(chatId, config) : undefined });
+  };
 
   const effectiveSet = useMemo(() => new Set(config?.effectiveSkills || []), [config?.effectiveSkills]);
 
@@ -113,20 +174,28 @@ export function ProjectConfigModal({
   }, [skills, skillFilter]);
 
   const handleSaveAgentsMd = async () => {
-    if (!node || !config || savingAgents) return;
+    if (!config || busy) return;
+    const version = editVersion.current;
+    setConfirmReload(false);
     setSavingAgents(true);
     try {
       const filename = config.agentsMdFile === 'AGENT.md' ? 'AGENT.md' : 'AGENTS.md';
       const res = await api.updateProjectAgentsMd({
-        nodeId: node.id,
-        cwd: cwd || '~',
+        nodeId,
+        cwd,
         content: draft,
         filename,
         syncClaudeMd,
       });
+      // A save may finish after closing the modal. Never clear a newer draft.
+      const key = draftKey(chatId, config);
+      const cached = readDraft(key);
+      if (cached?.text === draft && cached.syncClaudeMd === syncClaudeMd) removeDraft(key);
       setConfig(res.config);
-      setDraft(res.config.agentsMdContent);
-      setSavedSnapshot(res.config.agentsMdContent);
+      if (version === editVersion.current) {
+        setDraft(res.config.agentsMdContent);
+        setSyncClaudeMd(defaultSync(res.config));
+      }
       showToast(
         syncClaudeMd
           ? `已保存 ${filename} 并同步写入 CLAUDE.md`
@@ -139,8 +208,12 @@ export function ProjectConfigModal({
     }
   };
 
+  const updateSkillState = ({ enabledSkills, disabledSkills, effectiveSkills }: ProjectConfigData) => {
+    setConfig((current) => current && { ...current, enabledSkills, disabledSkills, effectiveSkills });
+  };
+
   const handleToggleProjectSkill = async (skill: HubSkillSummary) => {
-    if (!node || !config || updatingSkills) return;
+    if (!config || busy) return;
     const currentlyActive = effectiveSet.has(skill.id);
     const nextEnabled = new Set(config.enabledSkills);
     const nextDisabled = new Set(config.disabledSkills);
@@ -156,12 +229,12 @@ export function ProjectConfigModal({
     setUpdatingSkills(true);
     try {
       const res = await api.updateProjectSkills({
-        nodeId: node.id,
-        cwd: cwd || '~',
+        nodeId,
+        cwd,
         enabledSkills: Array.from(nextEnabled),
         disabledSkills: Array.from(nextDisabled),
       });
-      setConfig(res.config);
+      updateSkillState(res.config);
       showToast(currentlyActive ? `已为当前项目停用 ${skill.name}` : `已为当前项目启用 ${skill.name}`);
     } catch (err) {
       showToast(`更新失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -171,18 +244,18 @@ export function ProjectConfigModal({
   };
 
   const handleSyncProjectSkillsNow = async () => {
-    if (!node || !config || syncingSkills) return;
+    if (!config || busy) return;
     setSyncingSkills(true);
     try {
       const res = await api.updateProjectSkills({
-        nodeId: node.id,
-        cwd: cwd || '~',
+        nodeId,
+        cwd,
         enabledSkills: config.enabledSkills,
         disabledSkills: config.disabledSkills,
         syncNow: true,
       });
-      setConfig(res.config);
-      showToast(`已将 ${res.config.effectiveSkills.length} 个已启用 Skill 同步至 ${node.name}`);
+      updateSkillState(res.config);
+      showToast(`已将 ${res.config.effectiveSkills.length} 个已启用 Skill 同步至 ${node?.name || '当前设备'}`);
     } catch (err) {
       showToast(`同步失败: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -192,7 +265,7 @@ export function ProjectConfigModal({
 
   return (
     <AnimatePresence>
-      {open && node && (
+      {node && (
         <motion.div
           key="project-cfg-backdrop"
           initial={{ opacity: 0 }}
@@ -272,7 +345,7 @@ export function ProjectConfigModal({
                   type="button"
                   aria-label="关闭项目配置"
                   onClick={onClose}
-                  className="ovis-pill-surface flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:text-zinc-100 cursor-pointer"
+                  className="ovis-pill-surface flex h-7 w-7 shrink-0 whitespace-nowrap items-center justify-center rounded-lg text-zinc-400 transition-colors hover:text-zinc-100 cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -280,57 +353,58 @@ export function ProjectConfigModal({
             </div>
 
             {/* Project Location Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2 text-[11.5px] sm:px-5">
-              <div className="flex min-w-0 items-center gap-1.5 text-zinc-400">
-                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                <span className="shrink-0 font-medium text-zinc-200">{node.name}</span>
-                <span className="text-zinc-600">/</span>
-                <span className="font-mono-code truncate text-zinc-400">
-                  {config?.resolvedCwd || cwd || '~'}
-                </span>
-              </div>
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2 text-[11.5px] sm:px-5">
+              <FolderPickerPopover
+                {...folderPicker}
+                projectPath={config?.agentsMdPath || cwd}
+                onOpenChange={setFolderOpen}
+              />
+              {confirmReload && (
+                <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setConfirmReload(false)}>
+                  取消
+                </Button>
+              )}
               <button
                 type="button"
-                disabled={loading}
-                onClick={() => setReloadSeq((n) => n + 1)}
+                disabled={busy}
+                onClick={reload}
                 className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 cursor-pointer"
               >
                 <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin text-sky-400' : ''}`} />
-                <span>刷新</span>
+                <span>{confirmReload ? '放弃修改并刷新' : '刷新'}</span>
               </button>
             </div>
 
             {loadError && (
               <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-xl bg-red-500/12 px-3.5 py-2 text-xs text-red-300 sm:mx-5">
                 <span className="min-w-0 flex-1 break-words">读取项目配置失败：{loadError}</span>
-                <Button size="sm" variant="secondary" onClick={() => setReloadSeq((n) => n + 1)}>
-                  重试
-                </Button>
+                {!config && <Button size="sm" variant="secondary" onClick={reload}>重试</Button>}
               </div>
             )}
 
-            {loading ? (
+            {!config && loading && (
               <div className="flex flex-1 items-center justify-center gap-2 text-xs text-zinc-400">
                 <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
                 <span>正在读取远端项目配置...</span>
               </div>
-            ) : activeTab === 'agents' ? (
+            )}
+            {config && (activeTab === 'agents' ? (
               <div className="flex min-h-0 flex-1 flex-col gap-3 p-4 sm:p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
                     <span
                       className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 font-medium ${
-                        config?.agentsMdExists
+                        config.agentsMdExists
                           ? 'bg-emerald-500/12 text-emerald-400'
                           : 'ovis-pill-surface text-zinc-400'
                       }`}
                     >
-                      {config?.agentsMdExists ? '已存在' : '尚未创建'}
+                      {config.agentsMdExists ? '已存在' : '尚未创建'}
                     </span>
                     <span className="font-mono-code text-zinc-500">
-                      {config?.agentsMdFile || 'AGENTS.md'}
+                      {config.agentsMdFile}
                     </span>
-                    {config?.claudeMdExists && (
+                    {config.claudeMdExists && (
                       <span className="ovis-pill-surface rounded-lg px-2 py-0.5 text-[11px] text-zinc-400">
                         CLAUDE.md {config.claudeMdSynced ? '已同步' : '已存在'}
                       </span>
@@ -342,14 +416,15 @@ export function ProjectConfigModal({
                       <Button
                         size="sm"
                         variant="secondary"
-                        onClick={() => setDraft(DEFAULT_AGENTS_MD_TEMPLATE)}
+                        onClick={() => editDraft(DEFAULT_AGENTS_MD_TEMPLATE)}
                       >
                         填充模板
                       </Button>
                     )}
                     <button
                       type="button"
-                      onClick={() => setSyncClaudeMd((v) => !v)}
+                      aria-pressed={syncClaudeMd}
+                      onClick={() => editDraft(draft, !syncClaudeMd)}
                       className={`inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] transition-colors cursor-pointer ${
                         syncClaudeMd
                           ? 'ovis-active-chip font-medium'
@@ -364,8 +439,9 @@ export function ProjectConfigModal({
 
                 <textarea
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder="在此编写该项目的 AGENTS.md 协作规范、目录说明、构建命令与约束..."
+                  aria-label={config.agentsMdFile}
+                  onChange={(e) => editDraft(e.target.value)}
+                  placeholder={`编写 ${config.agentsMdFile}`}
                   className="font-mono-code ovis-tonal-well min-h-0 flex-1 resize-none rounded-xl p-3.5 text-[12.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none focus:ring-1 focus:ring-sky-400/50"
                 />
 
@@ -380,7 +456,7 @@ export function ProjectConfigModal({
                     <Button
                       variant="primary"
                       size="sm"
-                      disabled={savingAgents || (!isDirty && Boolean(config?.agentsMdExists) && (!syncClaudeMd || Boolean(config?.claudeMdSynced)))}
+                      disabled={busy || (!isDirty && config.agentsMdExists)}
                       onClick={() => void handleSaveAgentsMd()}
                     >
                       {savingAgents ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
@@ -404,7 +480,7 @@ export function ProjectConfigModal({
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={syncingSkills || effectiveSet.size === 0}
+                    disabled={busy || effectiveSet.size === 0}
                     onClick={() => void handleSyncProjectSkillsNow()}
                   >
                     {syncingSkills ? (
@@ -468,7 +544,7 @@ export function ProjectConfigModal({
 
                           <button
                             type="button"
-                            disabled={updatingSkills}
+                            disabled={busy}
                             onClick={() => void handleToggleProjectSkill(sk)}
                             className={`inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] transition-colors cursor-pointer ${
                               active
@@ -485,7 +561,7 @@ export function ProjectConfigModal({
                   </div>
                 )}
               </div>
-            )}
+            ))}
           </motion.div>
         </motion.div>
       )}

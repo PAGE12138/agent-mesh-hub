@@ -17,26 +17,14 @@ import { encodePowerShell, extractMarkedJson, isWindowsNode, psSingleQuote } fro
 import { listRemoteAgentSessions, readRemoteAgentSession } from '../ssh/remote-history.js';
 import { discoverRemoteSlashCommands, expandSlashCommandPrompt } from '../ssh/remote-commands.js';
 import {
+  applyClaudeOneM,
   fetchRemoteAgentConfigModels,
-  normalizeAgentBaseUrl,
-  readInternalSecrets,
   readRemoteAgentConfig,
-  updateRemoteAgentConfig,
 } from '../ssh/agent-config.js';
-import {
-  deleteHubSkill,
-  getHubSkill,
-  importSkillFromRemoteNode,
-  importSkillsFromGitHub,
-  listHubSkills,
-  patchHubSkill,
-  readProjectConfig,
-  resolveEffectiveProjectSkills,
-  scanRemoteNodeSkills,
-  syncSkillsToRemoteNode,
-  upsertHubSkill,
-  writeProjectAgentsMd,
-} from '../skills/hub-skills.js';
+import { listHubSkills } from '../skills/hub-skills.js';
+import { registerProfileRoutes } from './profiles-routes.js';
+import { registerSkillRoutes } from './skills-routes.js';
+import { registerTerminalRoutes } from './terminals-routes.js';
 import { estimateTokens, runHeadlessAgent } from '../chat/agent-runner.js';
 import { startPeerDelegation } from '../chat/delegation-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
@@ -77,72 +65,7 @@ const patchNodeSchema = z.object({
   lowMemoryMode: z.boolean().optional(),
 });
 
-const agentEnumSchema = z.enum(['agy', 'claude', 'codex', 'penguin']);
 
-const updateAgentConfigSchema = z.object({
-  agent: agentEnumSchema,
-  baseUrl: z.string().max(500).optional(),
-  apiKey: z.string().max(1000).optional(),
-  clearApiKey: z.boolean().optional(),
-  profileId: z.string().max(100).optional(),
-  model: z.string().max(240).optional(),
-  oneM: z.boolean().optional(),
-  wireApi: z.string().max(40).optional(),
-  reasoningEffort: z.enum(['', 'low', 'medium', 'high', 'xhigh']).optional(),
-  provider: z.string().max(80).optional(),
-  clientType: z.string().max(60).optional(),
-  useExperimentalToken: z.boolean().optional(),
-  apiKeyEnvKey: z.enum(['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY']).optional(),
-  claudeModels: z
-    .object({
-      sonnet: z.string().max(240).optional(),
-      opus: z.string().max(240).optional(),
-      haiku: z.string().max(240).optional(),
-    })
-    .optional(),
-});
-
-const fetchAgentModelsSchema = z.object({
-  agent: agentEnumSchema,
-  baseUrl: z.string().max(500).optional(),
-  apiKey: z.string().max(1000).optional(),
-  profileId: z.string().max(100).optional(),
-  provider: z.string().max(80).optional(),
-});
-
-const upsertAgentProfileSchema = z.object({
-  id: z.string().max(100).optional(),
-  name: z.string().trim().min(1).max(120),
-  agent: z.string().trim().min(1).max(40),
-  baseUrl: z.string().max(500).default(''),
-  apiKey: z.string().max(1000).optional(),
-  clearApiKey: z.boolean().optional(),
-  model: z.string().max(240).default(''),
-  oneM: z.boolean().optional(),
-  sourceNodeId: z.string().max(100).optional(),
-  extra: z
-    .object({
-      provider: z.string().max(80).optional(),
-      wireApi: z.string().max(40).optional(),
-      reasoningEffort: z.string().max(20).optional(),
-      useExperimentalToken: z.boolean().optional(),
-      clientType: z.string().max(60).optional(),
-      apiKeyEnvKey: z.enum(['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY']).optional(),
-      claudeModels: z
-        .object({
-          sonnet: z.string().max(240).optional(),
-          opus: z.string().max(240).optional(),
-          haiku: z.string().max(240).optional(),
-        })
-        .optional(),
-    })
-    .optional(),
-});
-
-const favoriteModelSchema = z.object({
-  agent: z.string().trim().min(1).max(40),
-  model: z.string().trim().min(1).max(240),
-});
 
 export function registerApiRoutes(
   app: FastifyInstance,
@@ -172,53 +95,9 @@ export function registerApiRoutes(
   };
 
 
-  // ---------- Interactive Multi-Server Web Terminals (SSH2 PTY + WebSocket) ----------
-  app.get('/api/terminals', async () => ({
-    terminals: terminals ? terminals.list() : [],
-  }));
-
-  app.post('/api/terminals', async (request, reply) => {
-    if (!terminals) return reply.code(503).send({ error: 'Terminal service unavailable' });
-    const b = (request.body || {}) as {
-      nodeId?: string;
-      cwd?: string;
-      cols?: number;
-      rows?: number;
-      title?: string;
-    };
-    const nodeId = String(b.nodeId || '').trim();
-    if (!nodeId) return reply.code(400).send({ error: 'nodeId is required' });
-    try {
-      const terminal = await terminals.create({
-        nodeId,
-        cwd: b.cwd,
-        cols: b.cols,
-        rows: b.rows,
-        title: b.title,
-      });
-      return { terminal };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.post('/api/terminals/:id/reconnect', async (request, reply) => {
-    if (!terminals) return reply.code(503).send({ error: 'Terminal service unavailable' });
-    const { id } = request.params as { id: string };
-    const b = (request.body || {}) as { cols?: number; rows?: number };
-    try {
-      const terminal = await terminals.reconnect(id, { cols: b.cols, rows: b.rows });
-      return { terminal };
-    } catch (err) {
-      return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.delete('/api/terminals/:id', async (request) => {
-    const { id } = request.params as { id: string };
-    const ok = terminals ? terminals.close(id) : false;
-    return { ok, id };
-  });
+  registerTerminalRoutes(app, terminals);
+  registerProfileRoutes(app, store, pools);
+  registerSkillRoutes(app, store, pools);
 
   app.get('/api/health', async () => ({
     ok: true,
@@ -382,6 +261,52 @@ export function registerApiRoutes(
       return { models, live, cached: false, updatedAt: Date.now() };
     };
 
+    // Unified claude & codex model discovery (POSIX & Windows) via agent-config.ts
+    if (agent === 'claude' || agent === 'codex') {
+      try {
+        const conn = pools.get(node);
+        const cfg = await readRemoteAgentConfig(node, agent, conn);
+        const seen = new Set<string>();
+        const list: ModelOption[] = [];
+        const add = (mid: string, label?: string) => {
+          const clean = mid.trim();
+          if (!clean || seen.has(clean)) return;
+          seen.add(clean);
+          list.push({ id: clean, label: label || clean });
+        };
+
+        if (agent === 'claude') {
+          if (cfg.model) {
+            const eff = applyClaudeOneM(cfg.model, cfg.oneM);
+            add(eff, `${eff} (当前默认)`);
+          }
+          if (cfg.claudeModels?.sonnet) add(cfg.claudeModels.sonnet, `${cfg.claudeModels.sonnet} (Sonnet 默认)`);
+          if (cfg.claudeModels?.opus) add(cfg.claudeModels.opus, `${cfg.claudeModels.opus} (Opus 默认)`);
+          if (cfg.claudeModels?.haiku) add(cfg.claudeModels.haiku, `${cfg.claudeModels.haiku} (Haiku 默认)`);
+        } else if (cfg.model) {
+          add(cfg.model, `${cfg.model} (当前配置)`);
+        }
+
+        if (cfg.baseUrl) {
+          try {
+            const fetched = await fetchRemoteAgentConfigModels(
+              node,
+              { agent, baseUrl: cfg.baseUrl, provider: cfg.provider },
+              conn,
+            );
+            for (const m of fetched.models) add(m.id, m.label);
+          } catch {
+            // Keep configured models even if remote /models endpoint is temporarily unreachable
+          }
+        }
+
+        if (list.length > 0) return saveAndReturn(list, true);
+      } catch {
+        // Fallback to presets
+      }
+      return { models: Object.hasOwn(PRESET_MODELS, agent) ? PRESET_MODELS[agent] : [], live: false, cached: false };
+    }
+
     if (isWindowsNode(node)) {
       try {
         if (agent === 'agy') {
@@ -395,92 +320,6 @@ export function registerApiRoutes(
             else if (/^[a-z0-9._/-]+$/i.test(trimmed)) parsed.push({ id: trimmed, label: trimmed });
           }
           if (parsed.length > 0) return saveAndReturn(parsed, true);
-        } else if (agent === 'codex') {
-          const ps = `
-$cfgPath = Join-Path $env:USERPROFILE '.codex\\config.toml'
-$authPath = Join-Path $env:USERPROFILE '.codex\\auth.json'
-$cfg = if (Test-Path $cfgPath) { Get-Content -Raw -Encoding UTF8 $cfgPath } else { '' }
-$auth = if (Test-Path $authPath) { try { Get-Content -Raw -Encoding UTF8 $authPath | ConvertFrom-Json } catch { $null } } else { $null }
-$cur = if ($cfg -match '(?m)^model\\s*=\\s*"([^"]+)"') { $Matches[1].Trim() } else { '' }
-$baseUrl = if ($cfg -match '(?m)^base_url\\s*=\\s*"([^"]+)"') { $Matches[1].Trim().TrimEnd('/') } else { '' }
-$tok = ''
-if ($auth) {
-  if ($auth.OPENAI_API_KEY) { $tok = [string]$auth.OPENAI_API_KEY }
-  elseif ($auth.tokens -and $auth.tokens.access_token) { $tok = [string]$auth.tokens.access_token }
-}
-$seen = @{}
-$out = New-Object System.Collections.ArrayList
-function Add-M($mid, $lbl) {
-  if (-not $mid -or $seen.ContainsKey($mid)) { return }
-  $seen[$mid] = $true
-  [void]$out.Add(@{ id = $mid; label = $(if ($lbl) { $lbl } else { $mid }) })
-}
-if ($cur) { Add-M $cur "$cur (当前配置)" }
-if ($baseUrl) {
-  try {
-    $u = if ($baseUrl.EndsWith('/v1')) { "$baseUrl/models" } else { "$baseUrl/v1/models" }
-    $hdrs = @{ Accept = 'application/json' }
-    if ($tok) { $hdrs['Authorization'] = "Bearer $tok" }
-    $resp = Invoke-RestMethod -Uri $u -Headers $hdrs -TimeoutSec 4
-    foreach ($item in ($resp.data | ForEach-Object { $_ })) {
-      $mid = [string]$item.id
-      $dn = [string]$item.display_name
-      if ($mid) { Add-M $mid $(if ($dn -and $dn -ne $mid) { $dn } else { $mid }) }
-    }
-  } catch {}
-}
-Write-Output ('AGENTHUB_JSON:' + (ConvertTo-Json -InputObject @($out) -Compress))
-`;
-          const res = await pools.get(node).exec(encodePowerShell(ps), { timeoutMs: 10_000 });
-          const list = extractMarkedJson<ModelOption[]>(res.stdout);
-          if (Array.isArray(list) && list.length > 0) return saveAndReturn(list, true);
-        } else if (agent === 'claude') {
-          const ps = `
-$p = Join-Path $env:USERPROFILE '.claude\\settings.json'
-$s = if (Test-Path $p) { try { Get-Content -Raw -Encoding UTF8 $p | ConvertFrom-Json } catch { $null } } else { $null }
-$seen = @{}
-$out = New-Object System.Collections.ArrayList
-function Add-M($mid, $lbl) {
-  if (-not $mid -or $seen.ContainsKey($mid)) { return }
-  $seen[$mid] = $true
-  [void]$out.Add(@{ id = $mid; label = $(if ($lbl) { $lbl } else { $mid }) })
-}
-if ($s -and $s.env) {
-  foreach ($pair in @(@('ANTHROPIC_MODEL','当前默认'),@('ANTHROPIC_DEFAULT_SONNET_MODEL','Sonnet 默认'),@('ANTHROPIC_DEFAULT_OPUS_MODEL','Opus 默认'),@('ANTHROPIC_DEFAULT_HAIKU_MODEL','Haiku 默认'))) {
-    $val = $s.env.($pair[0])
-    if ($val) { Add-M ([string]$val) "$val ($($pair[1]))" }
-  }
-}
-if ($s -and $s.modelSettings) {
-  foreach ($prop in $s.modelSettings.PSObject.Properties) {
-    Add-M $prop.Name "$($prop.Name) (已配置)"
-  }
-}
-$baseUrl = if ($s -and $s.env -and $s.env.ANTHROPIC_BASE_URL) { ([string]$s.env.ANTHROPIC_BASE_URL).Trim().TrimEnd('/') } else { '' }
-$tok = if ($s -and $s.env -and $s.env.ANTHROPIC_AUTH_TOKEN) { [string]$s.env.ANTHROPIC_AUTH_TOKEN } elseif ($s -and $s.env -and $s.env.ANTHROPIC_API_KEY) { [string]$s.env.ANTHROPIC_API_KEY } else { '' }
-if ($baseUrl) {
-  try {
-    $u = if ($baseUrl.EndsWith('/v1')) { "$baseUrl/models" } else { "$baseUrl/v1/models" }
-    $hdrs = @{ Accept = 'application/json' }
-    if ($tok) { $hdrs['Authorization'] = "Bearer $tok" }
-    try { $resp = Invoke-RestMethod -Uri $u -Headers $hdrs -TimeoutSec 4 }
-    catch {
-      if ($tok) {
-        $resp = Invoke-RestMethod -Uri $u -Headers @{ Accept = 'application/json'; 'x-api-key' = $tok; 'anthropic-version' = '2023-06-01' } -TimeoutSec 4
-      } else { throw }
-    }
-    foreach ($item in ($resp.data | ForEach-Object { $_ })) {
-      $mid = [string]$item.id
-      $dn = [string]($item.display_name)
-      if ($mid) { Add-M $mid $(if ($dn -and $dn -ne $mid) { "$dn · $mid" } else { $mid }) }
-    }
-  } catch {}
-}
-Write-Output ('AGENTHUB_JSON:' + (ConvertTo-Json -InputObject @($out) -Compress))
-`;
-          const res = await pools.get(node).exec(encodePowerShell(ps), { timeoutMs: 10_000 });
-          const list = extractMarkedJson<ModelOption[]>(res.stdout);
-          if (Array.isArray(list) && list.length > 0) return saveAndReturn(list, true);
         } else if (agent === 'penguin') {
           const res = await pools.get(node).exec(encodePowerShell(`penguin config model list`), { timeoutMs: 10_000 });
           const configured: ModelOption[] = [];
@@ -528,131 +367,6 @@ Write-Output ('AGENTHUB_JSON:' + (ConvertTo-Json -InputObject @($out) -Compress)
           }
         }
         if (parsed.length > 0) return saveAndReturn(parsed, true);
-      } catch {
-        // Fallback to presets
-      }
-    }
-
-    if (agent === 'codex') {
-      try {
-        const res = await pools
-          .get(node)
-          .exec(`cat ~/.codex/config.toml 2>/dev/null; printf '\\n___AUTH_JSON___\\n'; cat ~/.codex/auth.json 2>/dev/null || true`, {
-            timeoutMs: 6000,
-          });
-        const [cfgPart = '', authPart = ''] = res.stdout.split('___AUTH_JSON___');
-        const curMatch = cfgPart.match(/^model\s*=\s*"([^"]+)"/m);
-        const curModel = curMatch?.[1]?.trim() || '';
-        const urlMatch = cfgPart.match(/^base_url\s*=\s*"([^"]+)"/m);
-        const baseUrl = (urlMatch?.[1] || '').trim().replace(/\/+$/, '');
-        let token = '';
-        try {
-          const authObj = JSON.parse(authPart.trim()) as {
-            OPENAI_API_KEY?: string;
-            tokens?: { access_token?: string };
-          };
-          token = authObj.OPENAI_API_KEY || authObj.tokens?.access_token || '';
-        } catch {}
-
-        const seen = new Set<string>();
-        const list: ModelOption[] = [];
-        const add = (mid: string, label?: string) => {
-          const clean = mid.trim();
-          if (!clean || seen.has(clean)) return;
-          seen.add(clean);
-          list.push({ id: clean, label: label || clean });
-        };
-        if (curModel) add(curModel, `${curModel} (当前配置)`);
-
-        if (baseUrl) {
-          const modelsUrl = baseUrl.endsWith('/v1') ? `${baseUrl}/models` : `${baseUrl}/v1/models`;
-          const curlCfgLines = ['header = "Accept: application/json"'];
-          if (token) {
-            const safeTok = token.replace(/[\r\n"\\]/g, '');
-            curlCfgLines.push(`header = "Authorization: Bearer ${safeTok}"`);
-          }
-          const curlRes = await pools
-            .get(node)
-            .exec(`curl -sS --max-time 4 -K - ${shellQuote(modelsUrl)} 2>/dev/null || true`, {
-              stdin: curlCfgLines.join('\n') + '\n',
-              timeoutMs: 6000,
-            });
-          try {
-            const payload = JSON.parse(curlRes.stdout.trim()) as {
-              data?: Array<{ id?: string; display_name?: string }>;
-            };
-            for (const item of payload.data || []) {
-              const mid = String(item.id || '').trim();
-              const dn = String(item.display_name || '').trim();
-              if (mid) add(mid, dn && dn !== mid ? dn : mid);
-            }
-          } catch {}
-        }
-
-        if (list.length > 0) return saveAndReturn(list, true);
-      } catch {
-        // Fallback to presets
-      }
-    }
-
-    if (agent === 'claude') {
-      try {
-        const res = await pools.get(node).exec(`cat ~/.claude/settings.json 2>/dev/null || true`, { timeoutMs: 6000 });
-        const settings = JSON.parse(res.stdout.trim() || '{}') as {
-          env?: Record<string, string>;
-          modelSettings?: Record<string, unknown>;
-        };
-        const env = settings.env || {};
-        const seen = new Set<string>();
-        const list: ModelOption[] = [];
-        const add = (mid: string, label?: string) => {
-          const clean = mid.trim();
-          if (!clean || seen.has(clean)) return;
-          seen.add(clean);
-          list.push({ id: clean, label: label || clean });
-        };
-
-        const envKeys: Array<[string, string]> = [
-          ['ANTHROPIC_MODEL', '当前默认'],
-          ['ANTHROPIC_DEFAULT_SONNET_MODEL', 'Sonnet 默认'],
-          ['ANTHROPIC_DEFAULT_OPUS_MODEL', 'Opus 默认'],
-          ['ANTHROPIC_DEFAULT_HAIKU_MODEL', 'Haiku 默认'],
-        ];
-        for (const [k, tag] of envKeys) {
-          if (env[k]) add(env[k], `${env[k]} (${tag})`);
-        }
-        for (const k of Object.keys(settings.modelSettings || {})) {
-          add(k, `${k} (已配置)`);
-        }
-
-        const baseUrl = (env.ANTHROPIC_BASE_URL || '').trim().replace(/\/+$/, '');
-        const token = (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY || '').trim();
-        if (baseUrl) {
-          const modelsUrl = baseUrl.endsWith('/v1') ? `${baseUrl}/models` : `${baseUrl}/v1/models`;
-          const curlCfgLines = ['header = "Accept: application/json"'];
-          if (token) {
-            const safeTok = token.replace(/[\r\n"\\]/g, '');
-            curlCfgLines.push(`header = "Authorization: Bearer ${safeTok}"`);
-          }
-          const curlRes = await pools
-            .get(node)
-            .exec(`curl -sS --max-time 4 -K - ${shellQuote(modelsUrl)} 2>/dev/null || true`, {
-              stdin: curlCfgLines.join('\n') + '\n',
-              timeoutMs: 6000,
-            });
-          try {
-            const payload = JSON.parse(curlRes.stdout.trim()) as {
-              data?: Array<{ id?: string; display_name?: string; magpie_label?: string }>;
-            };
-            for (const item of payload.data || []) {
-              const mid = String(item.id || '').trim();
-              const dn = String(item.display_name || item.magpie_label || '').trim();
-              if (mid) add(mid, dn && dn !== mid ? `${dn} · ${mid}` : mid);
-            }
-          } catch {}
-        }
-
-        if (list.length > 0) return saveAndReturn(list, true);
       } catch {
         // Fallback to presets
       }
@@ -707,242 +421,6 @@ Write-Output ('AGENTHUB_JSON:' + (ConvertTo-Json -InputObject @($out) -Compress)
     return { models: Object.hasOwn(PRESET_MODELS, agent) ? PRESET_MODELS[agent] : [], live: false, cached: false };
   });
 
-  // ---------- Remote Agent Configuration (cc-switch style) ----------
-  app.get('/api/nodes/:id/agent-config', async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const q = request.query as { agent?: string };
-    const parsedAgent = agentEnumSchema.safeParse(q.agent || '');
-    if (!parsedAgent.success) {
-      return reply.code(400).send({ error: '无效的 agent 参数' });
-    }
-    const node = store.getNode(id);
-    if (!node) return reply.code(404).send({ error: 'Node not found' });
-    try {
-      const cfg = await readRemoteAgentConfig(node, parsedAgent.data, pools.get(node));
-      return { config: cfg };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.put('/api/nodes/:id/agent-config', async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const parsed = updateAgentConfigSchema.safeParse(request.body || {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: `参数校验失败: ${parsed.error.issues[0]?.message || 'invalid input'}` });
-    }
-    const node = store.getNode(id);
-    if (!node) return reply.code(404).send({ error: 'Node not found' });
-    const { agent, profileId, ...rest } = parsed.data;
-    try {
-      let resolvedKey = rest.apiKey?.trim() || undefined;
-      if (!resolvedKey && !rest.clearApiKey && profileId) {
-        const savedProf = store.getAgentProfileWithSecret(profileId);
-        if (savedProf?.apiKey) resolvedKey = savedProf.apiKey;
-      }
-      const cfg = await updateRemoteAgentConfig(
-        node,
-        agent,
-        { ...rest, ...(resolvedKey ? { apiKey: resolvedKey } : {}) },
-        pools.get(node),
-      );
-      store.deleteModelCache(id, agent);
-      return { config: cfg };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.post('/api/nodes/:id/agent-config/fetch-models', async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const parsed = fetchAgentModelsSchema.safeParse(request.body || {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: `参数校验失败: ${parsed.error.issues[0]?.message || 'invalid input'}` });
-    }
-    const node = store.getNode(id);
-    if (!node) return reply.code(404).send({ error: 'Node not found' });
-    try {
-      const savedProf = parsed.data.profileId ? store.getAgentProfileWithSecret(parsed.data.profileId) : null;
-      return await fetchRemoteAgentConfigModels(
-        node,
-        {
-          agent: parsed.data.agent,
-          baseUrl: parsed.data.baseUrl,
-          apiKey: parsed.data.apiKey,
-          fallbackApiKey: savedProf?.apiKey || undefined,
-          provider: parsed.data.provider,
-        },
-        pools.get(node),
-      );
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  // Snapshot live remote agent config (including stored remote API key safely server-side) into Hub saved profiles
-  app.post('/api/nodes/:id/agent-config/snapshot-profile', async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const body = (request.body || {}) as { agent?: string; name?: string; provider?: string };
-    const parsedAgent = agentEnumSchema.safeParse(body.agent || '');
-    if (!parsedAgent.success) {
-      return reply.code(400).send({ error: '无效的 agent 参数' });
-    }
-    const node = store.getNode(id);
-    if (!node) return reply.code(404).send({ error: 'Node not found' });
-    const agent = parsedAgent.data;
-    try {
-      const conn = pools.get(node);
-      const cfg = await readRemoteAgentConfig(node, agent, conn);
-      const secrets = await readInternalSecrets(conn, node.tags, agent, body.provider || cfg.provider);
-      const cleanUrl = cfg.baseUrl ? normalizeAgentBaseUrl(cfg.baseUrl, agent) : '';
-      const defaultName = `${node.name} · ${agent === 'claude' ? 'Claude Code' : agent === 'codex' ? 'Codex' : agent}`;
-      const profile = store.upsertAgentProfile({
-        name: String(body.name || '').trim() || defaultName,
-        agent,
-        baseUrl: cleanUrl,
-        apiKey: secrets.apiKey || '',
-        model: cfg.model || '',
-        oneM: Boolean(cfg.oneM),
-        extra: {
-          ...(cfg.provider ? { provider: cfg.provider } : {}),
-          ...(cfg.wireApi ? { wireApi: cfg.wireApi } : {}),
-          ...(cfg.reasoningEffort ? { reasoningEffort: cfg.reasoningEffort } : {}),
-          ...(cfg.useExperimentalToken !== undefined ? { useExperimentalToken: cfg.useExperimentalToken } : {}),
-          ...(cfg.clientType ? { clientType: cfg.clientType } : {}),
-          ...(cfg.apiKeyEnvKey ? { apiKeyEnvKey: cfg.apiKeyEnvKey } : {}),
-          ...(cfg.claudeModels ? { claudeModels: cfg.claudeModels } : {}),
-        },
-      });
-      return { profile, profiles: store.listAgentProfiles() };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  // ---------- Central Saved Agent Config Profiles & Favorite Models ----------
-  app.get('/api/agent-profiles', async () => ({
-    profiles: store.listAgentProfiles(),
-    favorites: store.listFavoriteModels(),
-  }));
-
-  app.post('/api/agent-profiles', async (request, reply) => {
-    const parsed = upsertAgentProfileSchema.safeParse(request.body || {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: `参数校验失败: ${parsed.error.issues[0]?.message || 'invalid input'}` });
-    }
-    try {
-      const cleanUrl = parsed.data.baseUrl ? normalizeAgentBaseUrl(parsed.data.baseUrl, parsed.data.agent) : '';
-      let resolvedKey = parsed.data.apiKey?.trim() || undefined;
-      if (!resolvedKey && !parsed.data.clearApiKey && parsed.data.sourceNodeId) {
-        const existing = parsed.data.id ? store.getAgentProfileWithSecret(parsed.data.id) : null;
-        if (!existing?.apiKey) {
-          const srcNode = store.getNode(parsed.data.sourceNodeId);
-          const parsedAg = agentEnumSchema.safeParse(parsed.data.agent);
-          if (srcNode && parsedAg.success) {
-            try {
-              const sec = await readInternalSecrets(
-                pools.get(srcNode),
-                srcNode.tags,
-                parsedAg.data,
-                parsed.data.extra?.provider,
-              );
-              if (sec.apiKey) resolvedKey = sec.apiKey;
-            } catch {}
-          }
-        }
-      }
-      const profile = store.upsertAgentProfile({
-        ...parsed.data,
-        ...(resolvedKey ? { apiKey: resolvedKey } : {}),
-        baseUrl: cleanUrl,
-      });
-      return { profile, profiles: store.listAgentProfiles() };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.put('/api/agent-profiles/:id', async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const parsed = upsertAgentProfileSchema.safeParse({ ...(request.body as Record<string, unknown> || {}), id });
-    if (!parsed.success) {
-      return reply.code(400).send({ error: `参数校验失败: ${parsed.error.issues[0]?.message || 'invalid input'}` });
-    }
-    try {
-      const cleanUrl = parsed.data.baseUrl ? normalizeAgentBaseUrl(parsed.data.baseUrl, parsed.data.agent) : '';
-      const profile = store.upsertAgentProfile({
-        ...parsed.data,
-        id,
-        baseUrl: cleanUrl,
-      });
-      return { profile, profiles: store.listAgentProfiles() };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.delete('/api/agent-profiles/:id', async (request) => {
-    const { id } = request.params as { id: string };
-    store.deleteAgentProfile(id);
-    return { ok: true, profiles: store.listAgentProfiles() };
-  });
-
-  app.post('/api/agent-profiles/:id/apply', async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const body = (request.body || {}) as { nodeId?: string };
-    const nodeId = String(body.nodeId || '').trim();
-    const node = store.getNode(nodeId);
-    if (!node) return reply.code(404).send({ error: '目标设备不存在' });
-    const prof = store.getAgentProfileWithSecret(id);
-    if (!prof) return reply.code(404).send({ error: '配置预设不存在' });
-    const parsedAgent = agentEnumSchema.safeParse(prof.agent);
-    if (!parsedAgent.success || parsedAgent.data === 'agy') {
-      return reply.code(400).send({ error: `当前后端暂不支持直接写回 ${prof.agent} 配置文件` });
-    }
-    try {
-      const cfg = await updateRemoteAgentConfig(
-        node,
-        parsedAgent.data,
-        {
-          baseUrl: prof.baseUrl,
-          ...(prof.apiKey ? { apiKey: prof.apiKey } : {}),
-          model: prof.model,
-          oneM: prof.oneM,
-          ...(prof.extra?.provider ? { provider: prof.extra.provider } : {}),
-          ...(prof.extra?.wireApi ? { wireApi: prof.extra.wireApi } : {}),
-          ...(prof.extra?.reasoningEffort !== undefined ? { reasoningEffort: prof.extra.reasoningEffort } : {}),
-          ...(prof.extra?.useExperimentalToken !== undefined
-            ? { useExperimentalToken: prof.extra.useExperimentalToken }
-            : {}),
-          ...(prof.extra?.clientType ? { clientType: prof.extra.clientType } : {}),
-          ...(prof.extra?.apiKeyEnvKey ? { apiKeyEnvKey: prof.extra.apiKeyEnvKey } : {}),
-          ...(prof.extra?.claudeModels ? { claudeModels: prof.extra.claudeModels } : {}),
-        },
-        pools.get(node),
-      );
-      store.deleteModelCache(nodeId, parsedAgent.data);
-      return { config: cfg, profile: prof };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.post('/api/agent-favorites', async (request, reply) => {
-    const parsed = favoriteModelSchema.safeParse(request.body || {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: '无效的收藏模型参数' });
-    }
-    return { favorites: store.addFavoriteModel(parsed.data.agent, parsed.data.model) };
-  });
-
-  app.delete('/api/agent-favorites', async (request, reply) => {
-    const parsed = favoriteModelSchema.safeParse(request.body || {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: '无效的收藏模型参数' });
-    }
-    return { favorites: store.removeFavoriteModel(parsed.data.agent, parsed.data.model) };
-  });
-
   app.delete('/api/nodes/:id', async (request) => {
     const { id } = request.params as { id: string };
     approvalRegistry.denyAllForNode(id, '节点已删除');
@@ -956,6 +434,7 @@ Write-Output ('AGENTHUB_JSON:' + (ConvertTo-Json -InputObject @($out) -Compress)
     }
     agyQuotaCache.delete(id);
     store.deleteModelCacheForNode(id);
+    terminals?.closeForNode(id);
     pools.remove(id);
     store.deleteNode(id);
     return { ok: true, id };
@@ -1225,6 +704,30 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
   // ---------- Image & Generic File Uploads for Multimodal Chat ----------
   const uploadsDir = path.join(config.dataDir, 'uploads');
+  const collectUploadUrls = (msgs: Array<{ attachments?: ChatAttachment[] }>) => {
+    const urls = new Set<string>();
+    for (const m of msgs) {
+      for (const att of m.attachments || []) {
+        if (att && typeof att.url === 'string' && att.url.startsWith('/api/uploads/')) {
+          urls.add(att.url);
+        }
+      }
+    }
+    return urls;
+  };
+  const cleanupDetachedUploadUrls = (candidateUrls: Iterable<string>) => {
+    for (const url of candidateUrls) {
+      if (store.countAttachmentRefs(url) === 0) {
+        const fname = path.basename(url);
+        if (/^[a-zA-Z0-9._-]+$/.test(fname) && !fname.includes('..')) {
+          try {
+            const p = path.join(uploadsDir, fname);
+            if (existsSync(p)) unlinkSync(p);
+          } catch {}
+        }
+      }
+    }
+  };
   const MAX_GENERIC_UPLOAD_BYTES = 50 * 1024 * 1024;
   const MIME_TO_EXT: Record<string, string> = {
     'image/png': 'png',
@@ -1614,6 +1117,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       model?: string;
       cwd?: string;
       permissionMode?: PermissionMode;
+      pinned?: boolean;
+      reasoningEffort?: string;
     };
     const ws = b.workspaceId ? store.getWorkspace(b.workspaceId) : null;
     const nodes = store.listNodes();
@@ -1621,7 +1126,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     if (!nodeId) return reply.code(400).send({ error: '请先连接至少一台 EasyTier 设备' });
     const node = store.getNode(nodeId);
     const defaultAgent = b.agent || ws?.defaultAgent || (node?.agents[0] as AgentType) || 'agy';
-    const cwd = b.cwd || ws?.path || '~';
+    const cwd = b.cwd || (ws?.nodeId === nodeId ? ws.path : '~');
     const conv = store.createConversation({
       title: b.title || '新对话',
       workspaceId: ws?.id ?? b.workspaceId ?? null,
@@ -1630,6 +1135,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       model: b.model || '',
       cwd,
       permissionMode: b.permissionMode,
+      pinned: b.pinned,
+      reasoningEffort: b.reasoningEffort,
     });
     hubEvents.broadcast('conversation.updated', conv);
     return { conversation: conv };
@@ -1645,6 +1152,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       model?: string;
       cwd?: string;
       permissionMode?: PermissionMode;
+      pinned?: boolean;
+      reasoningEffort?: string;
       clearSession?: boolean;
     };
     const updated = store.updateConversation(id, {
@@ -1655,6 +1164,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       ...(b.model !== undefined ? { model: b.model } : {}),
       ...(b.cwd !== undefined ? { cwd: b.cwd } : {}),
       ...(b.permissionMode !== undefined ? { permissionMode: b.permissionMode } : {}),
+      ...(b.pinned !== undefined ? { pinned: b.pinned } : {}),
+      ...(b.reasoningEffort !== undefined ? { reasoningEffort: b.reasoningEffort } : {}),
       ...(b.clearSession ? { remoteSessionId: null } : {}),
     });
     if (!updated) return reply.code(404).send({ error: 'Conversation not found' });
@@ -1667,28 +1178,10 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
   app.delete('/api/chats/:id', async (request) => {
     const { id } = request.params as { id: string };
-    const msgs = store.listMessages(id);
-    const candidateUrls = new Set<string>();
-    for (const m of msgs) {
-      for (const att of m.attachments || []) {
-        if (att && typeof att.url === 'string' && att.url.startsWith('/api/uploads/')) {
-          candidateUrls.add(att.url);
-        }
-      }
-    }
+    const candidateUrls = collectUploadUrls(store.listMessages(id));
     stopConversationRuns(id, '对话已删除');
     store.deleteConversation(id);
-    for (const url of candidateUrls) {
-      if (store.countAttachmentRefs(url) === 0) {
-        const fname = path.basename(url);
-        if (/^[a-zA-Z0-9._-]+$/.test(fname) && !fname.includes('..')) {
-          try {
-            const p = path.join(uploadsDir, fname);
-            if (existsSync(p)) unlinkSync(p);
-          } catch {}
-        }
-      }
-    }
+    cleanupDetachedUploadUrls(candidateUrls);
     return { ok: true, id };
   });
 
@@ -1837,6 +1330,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
             conversationId: activeConv.id,
             messageId: assistantMsg.id,
             permissionMode: activeConv.permissionMode || 'auto',
+            reasoningEffort: activeConv.reasoningEffort || undefined,
             remoteSessionId: remoteSid,
             isCompactCmd,
             depth: 0,
@@ -1981,7 +1475,9 @@ Start-Sleep -Milliseconds 600
     if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
 
     stopConversationRuns(id, '已回滚对话');
+    const priorUrls = collectUploadUrls(store.listMessages(id));
     const messages = store.rollbackToMessage(id, b.messageId, b.keepTarget !== false);
+    cleanupDetachedUploadUrls(priorUrls);
     const updatedConv = store.getConversation(id)!;
     hubEvents.broadcast('conversation.updated', updatedConv);
     return { conversation: updatedConv, messages };
@@ -2016,6 +1512,7 @@ Start-Sleep -Milliseconds 600
     }
 
     stopConversationRuns(id, '已编辑并重新运行');
+    const priorUrls = collectUploadUrls(store.listMessages(id));
     const preservedAttachments = target.attachments || [];
     store.rollbackToMessage(id, msgId, false);
     const mentions = parseMentions(promptText);
@@ -2031,6 +1528,7 @@ Start-Sleep -Milliseconds 600
       agent: freshConv.agent,
       model: freshConv.model,
     });
+    cleanupDetachedUploadUrls(priorUrls);
     hubEvents.broadcast('message.updated', userMsg);
     const assistantMsg = startAssistantTurn(freshConv, userMsg.id, promptText, mentions, preservedAttachments);
     return { conversation: freshConv, messages: store.listMessages(id), userMessage: userMsg, assistantMessage: assistantMsg };
@@ -2055,7 +1553,9 @@ Start-Sleep -Milliseconds 600
     const userMsg = all[userIdx];
 
     stopConversationRuns(id, '已重新生成');
+    const priorUrls = collectUploadUrls(all);
     store.rollbackToMessage(id, userMsg.id, true);
+    cleanupDetachedUploadUrls(priorUrls);
     const freshConv = store.getConversation(id)!;
     const assistantMsg = startAssistantTurn(freshConv, userMsg.id, userMsg.content, userMsg.mentions, userMsg.attachments);
     return { conversation: freshConv, messages: store.listMessages(id), assistantMessage: assistantMsg };
@@ -2074,6 +1574,7 @@ Start-Sleep -Milliseconds 600
       agent?: AgentType;
       model?: string;
       cwd?: string;
+      reasoningEffort?: string;
     };
     const attachments = Array.isArray(b.attachments)
       ? b.attachments
@@ -2100,11 +1601,13 @@ Start-Sleep -Milliseconds 600
       agent?: AgentType;
       model?: string;
       cwd?: string;
+      reasoningEffort?: string;
     } = {};
     if (b.nodeId !== undefined) patch.nodeId = b.nodeId;
     if (b.agent !== undefined) patch.agent = b.agent;
     if (b.model !== undefined) patch.model = b.model;
     if (b.cwd !== undefined) patch.cwd = b.cwd;
+    if (b.reasoningEffort !== undefined) patch.reasoningEffort = b.reasoningEffort;
 
     const activeConv = Object.keys(patch).length > 0 ? store.updateConversation(id, patch)! : conv;
 
@@ -2365,223 +1868,6 @@ Start-Sleep -Milliseconds 600
     const dispatched = dispatchPrimaryHandoffNow(id, [del]);
     if (!dispatched) return reply.code(400).send({ error: '无法启动主控 Agent 回传' });
     return { ok: true, queued: false, ...dispatched };
-  });
-
-  // ---------- Central Hub Skill Library & Per-Project AGENTS.md / Skills ----------
-  app.get('/api/skills', async () => {
-    return { skills: listHubSkills(store) };
-  });
-
-  app.get('/api/skills/:id', async (request, reply) => {
-    const { id } = request.params as { id: string };
-    try {
-      const skill = getHubSkill(store, id);
-      if (!skill) return reply.code(404).send({ error: 'Skill not found' });
-      return { skill };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.post('/api/skills', async (request, reply) => {
-    const schema = z.object({
-      id: z.string().min(1).max(64),
-      name: z.string().max(120).optional(),
-      description: z.string().max(300).optional(),
-      content: z.string().max(400_000),
-      defaultEnabled: z.boolean().optional(),
-    });
-    const parsed = schema.safeParse(request.body || {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: parsed.error.issues[0]?.message || '参数无效' });
-    }
-    try {
-      const skill = upsertHubSkill(store, {
-        ...parsed.data,
-        source: 'manual',
-      });
-      return { skill };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.patch('/api/skills/:id', async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const schema = z.object({
-      name: z.string().max(120).optional(),
-      description: z.string().max(300).optional(),
-      content: z.string().max(400_000).optional(),
-      defaultEnabled: z.boolean().optional(),
-    });
-    const parsed = schema.safeParse(request.body || {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: parsed.error.issues[0]?.message || '参数无效' });
-    }
-    try {
-      const skill = patchHubSkill(store, id, parsed.data);
-      if (!skill) return reply.code(404).send({ error: 'Skill not found' });
-      return { skill };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.delete('/api/skills/:id', async (request, reply) => {
-    const { id } = request.params as { id: string };
-    try {
-      const ok = deleteHubSkill(store, id);
-      if (!ok) return reply.code(404).send({ error: 'Skill not found' });
-      return { ok: true };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.post('/api/skills/import-github', async (request, reply) => {
-    const b = (request.body || {}) as { url?: string };
-    const url = String(b.url || '').trim();
-    if (!url) return reply.code(400).send({ error: '请输入 GitHub 仓库地址' });
-    try {
-      const imported = await importSkillsFromGitHub(store, url);
-      return { imported };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.get('/api/nodes/:id/skills/discover', async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const node = store.getNode(id);
-    if (!node) return reply.code(404).send({ error: 'Node not found' });
-    try {
-      const skills = await scanRemoteNodeSkills(node, pools.get(node));
-      return { skills };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.post('/api/skills/import-node', async (request, reply) => {
-    const b = (request.body || {}) as { nodeId?: string; remoteDir?: string; id?: string };
-    const node = store.getNode(String(b.nodeId || ''));
-    if (!node) return reply.code(404).send({ error: '目标设备不存在' });
-    const remoteDir = String(b.remoteDir || '').trim();
-    if (!remoteDir) return reply.code(400).send({ error: 'remoteDir 不能为空' });
-    try {
-      const skill = await importSkillFromRemoteNode(store, node, pools.get(node), remoteDir, b.id);
-      return { skill };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.post('/api/skills/:id/sync', async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const skill = getHubSkill(store, id);
-    if (!skill) return reply.code(404).send({ error: 'Skill not found' });
-    const b = (request.body || {}) as { nodeIds?: string[]; force?: boolean };
-    const allNodes = store.listNodes();
-    const targets =
-      Array.isArray(b.nodeIds) && b.nodeIds.length > 0
-        ? allNodes.filter((n) => b.nodeIds!.includes(n.id))
-        : allNodes.filter((n) => n.status === 'online');
-
-    const results = await Promise.all(
-      targets.map(async (node) => {
-        try {
-          await syncSkillsToRemoteNode(store, node, pools.get(node), [skill.id], Boolean(b.force));
-          return { nodeId: node.id, nodeName: node.name, ok: true };
-        } catch (err) {
-          return {
-            nodeId: node.id,
-            nodeName: node.name,
-            ok: false,
-            error: err instanceof Error ? err.message : String(err),
-          };
-        }
-      }),
-    );
-    return { results };
-  });
-
-  app.get('/api/projects/config', async (request, reply) => {
-    const q = request.query as { nodeId?: string; cwd?: string };
-    const node = store.getNode(String(q.nodeId || ''));
-    if (!node) return reply.code(404).send({ error: '目标设备不存在' });
-    const cwd = String(q.cwd || '~').trim() || '~';
-    try {
-      const cfg = await readProjectConfig(store, node, pools.get(node), cwd);
-      const skills = listHubSkills(store);
-      return { config: cfg, skills };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.put('/api/projects/agents-md', async (request, reply) => {
-    const schema = z.object({
-      nodeId: z.string().min(1),
-      cwd: z.string().default('~'),
-      content: z.string().max(400_000),
-      filename: z.enum(['AGENTS.md', 'AGENT.md']).optional(),
-      syncClaudeMd: z.boolean().optional(),
-    });
-    const parsed = schema.safeParse(request.body || {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: parsed.error.issues[0]?.message || '参数无效' });
-    }
-    const node = store.getNode(parsed.data.nodeId);
-    if (!node) return reply.code(404).send({ error: '目标设备不存在' });
-    try {
-      const cfg = await writeProjectAgentsMd(
-        store,
-        node,
-        pools.get(node),
-        parsed.data.cwd,
-        parsed.data.content,
-        { filename: parsed.data.filename, syncClaudeMd: parsed.data.syncClaudeMd },
-      );
-      return { config: cfg };
-    } catch (err) {
-      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.put('/api/projects/skills', async (request, reply) => {
-    const schema = z.object({
-      nodeId: z.string().min(1),
-      cwd: z.string().default('~'),
-      enabledSkills: z.array(z.string()),
-      disabledSkills: z.array(z.string()),
-      syncNow: z.boolean().optional(),
-    });
-    const parsed = schema.safeParse(request.body || {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: parsed.error.issues[0]?.message || '参数无效' });
-    }
-    const node = store.getNode(parsed.data.nodeId);
-    if (!node) return reply.code(404).send({ error: '目标设备不存在' });
-
-    store.setProjectSkillConfig(
-      node.id,
-      parsed.data.cwd,
-      parsed.data.enabledSkills,
-      parsed.data.disabledSkills,
-    );
-
-    const effective = resolveEffectiveProjectSkills(store, node.id, parsed.data.cwd);
-    if (parsed.data.syncNow && effective.length > 0) {
-      await syncSkillsToRemoteNode(
-        store,
-        node,
-        pools.get(node),
-        effective.map((s) => s.id),
-      ).catch(() => {});
-    }
-
-    const cfg = await readProjectConfig(store, node, pools.get(node), parsed.data.cwd);
-    return { config: cfg };
   });
 
   app.get('/api/delegations', async (request) => {

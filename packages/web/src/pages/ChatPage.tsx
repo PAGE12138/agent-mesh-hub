@@ -1,27 +1,17 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUp,
   AtSign,
   BookOpen,
-  Check,
-  CheckCircle2,
   ChevronDown,
-  ChevronRight,
-  Copy,
-  Download,
   FileCode2,
   FileText,
-  GitFork,
-  History,
   Loader2,
   Network,
   PanelLeftOpen,
   Paperclip,
-  Pencil,
   Play,
-  RefreshCw,
-  RotateCcw,
   Shield,
   ShieldCheck,
   Sigma,
@@ -29,25 +19,33 @@ import {
   Square,
   TerminalSquare,
   X,
-  XCircle,
   Zap,
 } from 'lucide-react';
-import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, NodeRecord, PastedTextBlock, PermissionMode, SlashCommandOption } from '@agenthub/shared';
+import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, PastedTextBlock, PermissionMode, SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
 import { EMPTY_DRAFT, useAppStore } from '../store';
-import { AgentActivityFeed } from '../components/AgentActivityFeed';
-import { AgentIcon } from '../components/AgentIcon';
-import { ApprovalCard } from '../components/ApprovalCard';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
 import { ModelPickerPopover } from '../components/ModelPickerPopover';
+import { ReasoningEffortPopover } from '../components/ReasoningEffortPopover';
 import { AgyQuotaPopover } from '../components/AgyQuotaPopover';
-import { FolderPickerPopover } from '../components/FolderPickerPopover';
-import { MarkdownView } from '../components/MarkdownView';
-import { ArtifactPreviewModal, type PreviewArtifact } from '../components/ArtifactPreviewModal';
-import { ProjectConfigModal } from '../components/ProjectConfigModal';
+import { FolderPickerPopover, type FolderPickerProps } from '../components/FolderPickerPopover';
+import {
+  AssistantMessageBlock,
+  UserMessageBlock,
+  formatCharCount,
+  formatFileSize,
+  isImageAttachment,
+} from '../components/ChatMessageBlocks';
+import type { PreviewArtifact } from '../lib/preview-doc';
 
 const TerminalPanel = lazy(() =>
   import('../components/TerminalPanel').then((m) => ({ default: m.TerminalPanel })),
+);
+const ArtifactPreviewModal = lazy(() =>
+  import('../components/ArtifactPreviewModal').then((m) => ({ default: m.ArtifactPreviewModal })),
+);
+const ProjectConfigModal = lazy(() =>
+  import('../components/ProjectConfigModal').then((m) => ({ default: m.ProjectConfigModal })),
 );
 import { ChatTurnNavigator, type ChatTurnItem } from '../components/ChatTurnNavigator';
 import { MentionCascadeMenu, type MentionSelection } from '../components/MentionCascadeMenu';
@@ -60,26 +58,8 @@ const PASTE_CHIP_MIN_CHARS = 600;
 const PASTE_CHIP_MIN_LINES = 12;
 const MAX_ATTACHMENTS = 10;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
-const IMAGE_FILE_EXT_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
 const EMPTY_DELEGATIONS: DelegationRecord[] = [];
 const EMPTY_APPROVALS: ApprovalRecord[] = [];
-
-function isImageAttachment(att: ChatAttachment): boolean {
-  if (att.kind === 'image') return true;
-  if (att.kind === 'file') return false;
-  return att.mimeType.startsWith('image/') || IMAGE_FILE_EXT_RE.test(att.name || att.url);
-}
-
-function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function formatCharCount(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${n}`;
-}
 
 function composeOutgoingContent(typedText: string, blocks?: PastedTextBlock[]): string {
   const parts: string[] = [];
@@ -126,15 +106,6 @@ function estimateClientTokens(text: string): number {
   }
   const rest = text.length - cjk;
   return Math.max(1, Math.round(cjk * 1.45 + rest / 3.7));
-}
-
-function hasRichMarkdown(text: string): boolean {
-  if (/```/.test(text)) return true;
-  if (/\|.+\|\s*\n\s*\|[\s:|-]+\|/.test(text)) return true;
-  if (/(?:^|\n)[^\n]*\t[^\n]*\n[^\n]*\t/.test(text)) return true;
-  if (/\\\(|\\\[|\$\$/.test(text)) return true;
-  if (/^#{1,3}\s/m.test(text)) return true;
-  return false;
 }
 
 function htmlTableToMarkdown(table: Element): string {
@@ -185,484 +156,6 @@ function convertPastedHtmlWithTables(html: string): string | null {
     return null;
   }
 }
-
-function renderUserTextWithMentions(text: string) {
-  // Match leading slash commands only (never absolute paths like /home/user/foo)
-  const slashMatch = text.match(/^(\/[a-zA-Z0-9._-]+)(?=\s|$)([\s\S]*)$/);
-  const leadingSlash = slashMatch ? slashMatch[1] : null;
-  const body = slashMatch ? slashMatch[2] : text;
-  const parts = body.split(/(@[a-zA-Z0-9._-]+(?:\/(?:agy|claude|codex|penguin))?(?:#[^\s，。！？,]+)?)/g);
-  return (
-    <>
-      {leadingSlash && (
-        <span className="font-mono-code mr-1 inline-flex items-center rounded-md border border-sky-400/30 bg-sky-400/15 px-1.5 py-0.5 text-[12px] font-medium text-sky-200">
-          {leadingSlash}
-        </span>
-      )}
-      {parts.map((part, i) => {
-        if (part.startsWith('@') && part.length > 1) {
-          return (
-            <span
-              key={i}
-              className="font-mono-code mx-0.5 inline-flex items-center rounded-md border border-sky-400/30 bg-sky-400/15 px-1.5 py-0.5 text-[12px] font-medium text-sky-200"
-            >
-              {part}
-            </span>
-          );
-        }
-        return <span key={i}>{part}</span>;
-      })}
-    </>
-  );
-}
-
-function ActionIconBtn({
-  icon,
-  label,
-  onClick,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <div className="group/tip relative inline-flex">
-      <button
-        type="button"
-        aria-label={label}
-        onClick={onClick}
-        className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/[0.07] hover:text-zinc-200 cursor-pointer active:scale-95"
-      >
-        {icon}
-      </button>
-      <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-white/[0.1] bg-[#141418]/95 px-2 py-0.5 text-[11px] font-medium text-zinc-200 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover/tip:opacity-100">
-        {label}
-      </span>
-    </div>
-  );
-}
-
-const DelegationSummaryCard = memo(function DelegationSummaryCard({
-  delegations,
-  nodes,
-  onOpen,
-}: {
-  delegations: DelegationRecord[];
-  nodes: NodeRecord[];
-  onOpen: (focusId: string) => void;
-}) {
-  const sorted = useMemo(
-    () => delegations.slice().sort((a, b) => a.startedAt - b.startedAt),
-    [delegations],
-  );
-  const agentSorted = useMemo(() => sorted.filter((d) => !d.prompt.startsWith('[SSH] ')), [sorted]);
-  const sshSorted = useMemo(() => sorted.filter((d) => d.prompt.startsWith('[SSH] ')), [sorted]);
-  const runningList = sorted.filter((d) => d.status === 'running');
-  const errorCount = sorted.filter((d) => d.status === 'error').length;
-  const runningCount = runningList.length;
-  const totalCount = sorted.length;
-
-  // Prefer real delegated Agents for peer badges; fall back to SSH target nodes when only SSH ran
-  const peers = useMemo(() => {
-    const source = agentSorted.length > 0 ? agentSorted : sshSorted;
-    const seen = new Set<string>();
-    const out: { key: string; name: string; agent: AgentType }[] = [];
-    for (const d of source) {
-      const k = `${d.toNodeId}:${d.toAgent}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      const n = nodes.find((x) => x.id === d.toNodeId);
-      out.push({ key: k, name: n?.name || d.toNodeId, agent: d.toAgent });
-    }
-    return out;
-  }, [agentSorted, sshSorted, nodes]);
-
-  const totalSpanMs = useMemo(() => {
-    if (sorted.length === 0) return null;
-    const minStart = sorted[0].startedAt;
-    let maxEnd = 0;
-    for (const d of sorted) {
-      const end = d.finishedAt ?? (d.durationMs != null ? d.startedAt + d.durationMs : 0);
-      if (end > maxEnd) maxEnd = end;
-    }
-    return maxEnd > minStart ? maxEnd - minStart : sorted.reduce((acc, d) => acc + (d.durationMs || 0), 0) || null;
-  }, [sorted]);
-
-  const focusId =
-    runningList.find((d) => !d.prompt.startsWith('[SSH] '))?.id ||
-    agentSorted[0]?.id ||
-    runningList[0]?.id ||
-    sorted[0]?.id ||
-    '';
-  const visiblePeers = peers.slice(0, 3);
-  const extraPeerCount = Math.max(0, peers.length - visiblePeers.length);
-
-  const summaryTitle =
-    runningCount > 0
-      ? agentSorted.length > 0
-        ? `跨设备协同中 · ${agentSorted.length} 轮对话${sshSorted.length > 0 ? ` · ${sshSorted.length} 条命令` : ''}`
-        : `跨机命令执行中 · ${runningCount}/${sshSorted.length}`
-      : agentSorted.length > 0
-        ? `跨设备协同 · ${agentSorted.length} 轮对话${sshSorted.length > 0 ? ` · ${sshSorted.length} 条命令` : ''}`
-        : `跨机 SSH 操作 · ${sshSorted.length} 条命令`;
-
-  return (
-    <button
-      type="button"
-      onClick={() => onOpen(focusId)}
-      className={`ovis-tonal-card group/del flex w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left transition-colors cursor-pointer active:scale-[0.995] ${
-        runningCount > 0 ? 'ring-1 ring-sky-400/35' : ''
-      }`}
-    >
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1.5">
-        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-sky-400/12 text-sky-400">
-          {runningCount > 0 ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : errorCount > 0 && errorCount === totalCount ? (
-            <XCircle className="h-3.5 w-3.5 text-red-400" />
-          ) : (
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-          )}
-        </span>
-
-        <div className="flex min-w-0 items-center gap-2 text-xs">
-          <span className="shrink-0 font-medium text-zinc-100">{summaryTitle}</span>
-          {errorCount > 0 && runningCount === 0 && (
-            <span className="shrink-0 text-[11px] text-red-400">· {errorCount} 失败</span>
-          )}
-        </div>
-
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {visiblePeers.map((p) => (
-            <span
-              key={p.key}
-              className="ovis-pill-surface inline-flex max-w-[165px] items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] text-zinc-300"
-            >
-              <AgentIcon agent={p.agent} className="h-3 w-3 shrink-0" />
-              <span className="truncate">{p.name}</span>
-            </span>
-          ))}
-          {extraPeerCount > 0 && (
-            <span className="font-mono-code text-[11px] text-zinc-500">+{extraPeerCount}</span>
-          )}
-        </div>
-      </div>
-
-      <div className="flex shrink-0 items-center gap-2 text-xs text-zinc-400 transition-colors group-hover/del:text-zinc-100">
-        {totalSpanMs != null && runningCount === 0 && (
-          <span className="font-mono-code hidden sm:inline text-[11px] text-zinc-500 tabular-nums">
-            {(totalSpanMs / 1000).toFixed(1)}s
-          </span>
-        )}
-        <span className="shrink-0 whitespace-nowrap font-medium text-[11.5px] text-sky-400">
-          协同脉络
-        </span>
-        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-hover/del:translate-x-0.5 group-hover/del:text-sky-400" />
-      </div>
-    </button>
-  );
-});
-
-const AssistantMessageBlock = memo(function AssistantMessageBlock({
-  msg,
-  nodes,
-  relatedDelegations,
-  relatedApprovals,
-  onOpenDelegation,
-  onCopy,
-  onRegenerate,
-  onBranch,
-  onRollback,
-  onAbort,
-  onRetryStalled,
-  onOpenArtifact,
-  onPreviewImage,
-}: {
-  msg: ChatMessageRecord;
-  nodes: NodeRecord[];
-  relatedDelegations: DelegationRecord[];
-  relatedApprovals: ApprovalRecord[];
-  onOpenDelegation: (id: string) => void;
-  onCopy: (content: string) => void;
-  onRegenerate: (msgId: string) => void;
-  onBranch: (msgId: string) => void;
-  onRollback: (msgId: string) => void;
-  onAbort?: () => void;
-  onRetryStalled?: (msg: ChatMessageRecord) => void;
-  onOpenArtifact: (artifact: PreviewArtifact) => void;
-  onPreviewImage?: (att: ChatAttachment) => void;
-}) {
-  const [copied, setCopied] = useState(false);
-  const node = nodes.find((n) => n.id === msg.nodeId);
-
-  const handleCopy = () => {
-    onCopy(msg.content);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
-  };
-
-  return (
-    <motion.div
-      initial={msg.status === 'streaming' ? { opacity: 0, y: 6 } : false}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.16 }}
-      className="group space-y-2.5"
-    >
-      <div className="flex items-center gap-2 text-[13px]">
-        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-white/[0.05]">
-          <AgentIcon agent={msg.agent} className="h-4 w-4" />
-        </div>
-        <span className="font-medium text-zinc-100">{node?.name || msg.agent}</span>
-        <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-zinc-400">
-          {msg.agent}
-        </span>
-        {msg.status === 'streaming' && (
-          <span className="inline-flex items-center gap-1 text-[11.5px] text-sky-400">
-            <Loader2 className="h-3 w-3 animate-spin" /> 执行中
-          </span>
-        )}
-      </div>
-
-      <AgentActivityFeed
-        steps={msg.steps}
-        isStreaming={msg.status === 'streaming'}
-        totalDurationMs={msg.durationMs}
-        contentLength={msg.content.length}
-        onAbort={onAbort}
-        onRetryStalled={onRetryStalled ? () => onRetryStalled(msg) : undefined}
-      />
-
-      {relatedDelegations.length > 0 && (
-        <div className="ml-8">
-          <DelegationSummaryCard
-            delegations={relatedDelegations}
-            nodes={nodes}
-            onOpen={onOpenDelegation}
-          />
-        </div>
-      )}
-
-      {relatedApprovals.length > 0 && (
-        <div className="ml-8 space-y-2">
-          {relatedApprovals.map((a) => (
-            <ApprovalCard key={a.id} approval={a} nodes={nodes} />
-          ))}
-        </div>
-      )}
-
-      <div className="ml-8">
-        {msg.content ? (
-          <MarkdownView
-            content={msg.content}
-            nodeId={msg.nodeId}
-            streaming={msg.status === 'streaming'}
-            onOpenArtifact={onOpenArtifact}
-            onPreviewImage={onPreviewImage}
-          />
-        ) : msg.status === 'streaming' ? (
-          <div className="flex items-center gap-2.5 py-1 text-xs text-zinc-400">
-            <span className="ovis-think-dots" aria-hidden="true"><i /><i /><i /></span>
-            <span>正在等待远端 Agent 返回内容...</span>
-          </div>
-        ) : null}
-
-        {msg.error && (
-          <div className="mt-2 rounded-xl border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
-            {msg.error}
-          </div>
-        )}
-
-        {/* Assistant Action Toolbar */}
-        {msg.status !== 'streaming' && (
-          <div className="mt-2 flex flex-wrap items-center gap-1 opacity-70 transition-opacity group-hover:opacity-100">
-            {msg.content && (
-              <ActionIconBtn
-                icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                label={copied ? '已复制' : '复制输出'}
-                onClick={handleCopy}
-              />
-            )}
-            <ActionIconBtn
-              icon={<RefreshCw className="h-3 w-3" />}
-              label="重新生成"
-              onClick={() => onRegenerate(msg.id)}
-            />
-            <ActionIconBtn
-              icon={<GitFork className="h-3 w-3" />}
-              label="新建分支"
-              onClick={() => onBranch(msg.id)}
-            />
-            <ActionIconBtn
-              icon={<RotateCcw className="h-3 w-3" />}
-              label="回滚到此"
-              onClick={() => onRollback(msg.id)}
-            />
-          </div>
-        )}
-      </div>
-    </motion.div>
-  );
-});
-
-const UserMessageBlock = memo(function UserMessageBlock({
-  msg,
-  isStreaming,
-  highlighted,
-  onCopy,
-  onEditRerun,
-  onBranch,
-  onRollback,
-  onPreviewImage,
-}: {
-  msg: ChatMessageRecord;
-  isStreaming: boolean;
-  highlighted?: boolean;
-  onCopy: (content: string) => void;
-  onEditRerun: (msgId: string, nextText: string) => Promise<void>;
-  onBranch: (msgId: string) => void;
-  onRollback: (msgId: string) => void;
-  onPreviewImage?: (att: ChatAttachment) => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(msg.content);
-  const [copied, setCopied] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-
-  const handleCopy = () => {
-    onCopy(msg.content);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
-  };
-
-  const handleSave = async () => {
-    if (!draft.trim()) return;
-    setSubmitting(true);
-    try {
-      await onEditRerun(msg.id, draft.trim());
-      setEditing(false);
-    } catch {
-      // Keep editor open so user never loses edited text
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  if (editing) {
-    return (
-      <div className="flex justify-end">
-        <div className="w-full max-w-[90%] rounded-2xl border border-sky-400/35 bg-[#13141a]/95 p-3 shadow-[0_12px_40px_rgba(0,0,0,0.45)] space-y-2.5">
-          <textarea
-            autoFocus
-            rows={4}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                void handleSave();
-              }
-              if (e.key === 'Escape') setEditing(false);
-            }}
-            className="w-full resize-y rounded-lg border border-white/[0.08] bg-black/40 p-2.5 text-[13.5px] leading-relaxed text-zinc-100 outline-none focus:border-sky-400/50"
-          />
-          <div className="flex items-center justify-between text-[11px] text-zinc-500">
-            <span>保存后将从此处截断后续回复并重新运行</span>
-            <div className="flex items-center gap-1.5">
-              <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
-                取消
-              </Button>
-              <Button size="sm" variant="primary" disabled={submitting || !draft.trim()} onClick={() => void handleSave()}>
-                保存并重跑
-              </Button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="group flex flex-col items-end gap-1">
-      <div className={`ovis-user-bubble max-w-[85%] rounded-2xl px-4 py-2.5 text-[14.5px] leading-[1.7] text-zinc-100 ${highlighted ? 'ovis-turn-flash' : ''}`}>
-        {msg.attachments && msg.attachments.length > 0 && (
-          <div className="mb-2.5 flex flex-wrap gap-2">
-            {msg.attachments.map((att) =>
-              isImageAttachment(att) ? (
-                <button
-                  key={att.id}
-                  type="button"
-                  onClick={() => onPreviewImage?.(att)}
-                  title={att.name}
-                  className="group/img relative overflow-hidden rounded-xl border border-white/[0.12] bg-black/20 cursor-pointer"
-                >
-                  <img
-                    src={att.url}
-                    alt={att.name}
-                    className="h-24 max-w-[200px] object-cover transition-transform duration-150 group-hover/img:scale-[1.03]"
-                  />
-                </button>
-              ) : (
-                <a
-                  key={att.id}
-                  href={`${att.url}?download=1&name=${encodeURIComponent(att.name)}`}
-                  download={att.name}
-                  className="inline-flex max-w-[260px] items-center gap-2 rounded-xl border border-white/[0.12] bg-black/25 px-3 py-2 text-xs text-zinc-200 no-underline transition-colors hover:border-sky-400/35 hover:bg-white/[0.06]"
-                >
-                  <FileText className="h-4 w-4 shrink-0 text-sky-400" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium">{att.name}</span>
-                    <span className="font-mono-code block text-[11px] text-zinc-500">
-                      {formatFileSize(att.size)}
-                    </span>
-                  </span>
-                  <Download className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                </a>
-              ),
-            )}
-          </div>
-        )}
-        {hasRichMarkdown(msg.content) ? (
-          <MarkdownView content={msg.content} />
-        ) : (
-          <div className="whitespace-pre-wrap break-words">{renderUserTextWithMentions(msg.content)}</div>
-        )}
-      </div>
-
-      {/* User Action Toolbar */}
-      <div className="flex items-center">
-        <div className="ovis-hover-actions flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
-          <ActionIconBtn
-            icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-            label={copied ? '已复制' : '复制'}
-            onClick={handleCopy}
-          />
-          {!isStreaming && (
-            <>
-              <ActionIconBtn
-                icon={<Pencil className="h-3 w-3" />}
-                label="编辑重跑"
-                onClick={() => {
-                  setDraft(msg.content);
-                  setEditing(true);
-                }}
-              />
-              <ActionIconBtn
-                icon={<GitFork className="h-3 w-3" />}
-                label="分支"
-                onClick={() => onBranch(msg.id)}
-              />
-              <ActionIconBtn
-                icon={<RotateCcw className="h-3 w-3" />}
-                label="回滚到此"
-                onClick={() => onRollback(msg.id)}
-              />
-            </>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-});
 
 export function ChatPage({
   onOpenConnect,
@@ -766,6 +259,7 @@ export function ChatPage({
   const [draftCwd, setDraftCwd] = useState('~');
   const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null);
   const [draftPermissionMode, setDraftPermissionMode] = useState<PermissionMode>('auto');
+  const [draftReasoningEffort, setDraftReasoningEffort] = useState<string>('');
   const [previewArtifact, setPreviewArtifact] = useState<PreviewArtifact | null>(null);
   const [projectConfigOpen, setProjectConfigOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -808,9 +302,10 @@ export function ChatPage({
   const selectedNodeId = activeConv?.nodeId || draftNodeId || defaultNode?.id || '';
   const selectedAgent = activeConv?.agent || draftAgent;
   const selectedModel = activeConv ? activeConv.model : draftModel;
-  const selectedCwd = activeConv?.cwd || draftCwd;
+  const selectedCwd = (activeConv ? activeConv.cwd : draftCwd).trim() || '~';
   const selectedWorkspaceId = activeConv ? activeConv.workspaceId : draftWorkspaceId;
   const selectedPermissionMode: PermissionMode = activeConv?.permissionMode || draftPermissionMode;
+  const selectedReasoningEffort = activeConv ? activeConv.reasoningEffort || '' : draftReasoningEffort;
 
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
@@ -1009,6 +504,20 @@ export function ChatPage({
     showToast(model ? `已切换模型：${model}` : '已恢复远端默认模型');
   };
 
+  const handleSelectReasoningEffort = async (effort: string) => {
+    setDraftReasoningEffort(effort);
+    if (activeConv) {
+      try {
+        const { conversation } = await api.updateChat(activeConv.id, { reasoningEffort: effort });
+        upsertConversationLocal(conversation);
+      } catch (err) {
+        showToast(`推理强度切换失败: ${(err as Error).message}`);
+        return;
+      }
+    }
+    showToast(effort ? `思考推理强度已设为 ${effort}` : '思考推理强度已恢复默认');
+  };
+
   const handleTogglePermissionMode = async () => {
     const next: PermissionMode = selectedPermissionMode === 'ask' ? 'auto' : 'ask';
     setDraftPermissionMode(next);
@@ -1028,18 +537,20 @@ export function ChatPage({
     );
   };
 
-  const handleSaveCwd = async (nextCwd: string) => {
+  const handleSaveCwd = async (nextCwd: string, workspaceId: string | null = null) => {
     const clean = nextCwd.trim() || '~';
-    setDraftCwd(clean);
-    setDraftWorkspaceId(null);
     if (activeConv) {
       try {
-        const { conversation } = await api.updateChat(activeConv.id, { cwd: clean, workspaceId: null });
+        const { conversation } = await api.updateChat(activeConv.id, { cwd: clean, workspaceId });
         upsertConversationLocal(conversation);
       } catch (err) {
         showToast(`目录更新失败: ${(err as Error).message}`);
         return;
       }
+    } else {
+      setDraftNodeId(selectedNodeId);
+      setDraftCwd(clean);
+      setDraftWorkspaceId(workspaceId);
     }
     showToast(`工作目录已更新为 ${clean}`);
   };
@@ -1427,6 +938,7 @@ export function ChatPage({
         model: selectedModel,
         cwd: selectedCwd,
         permissionMode: selectedPermissionMode,
+        reasoningEffort: selectedReasoningEffort,
       });
       if (!created) return;
       chatId = created.id;
@@ -1487,6 +999,7 @@ export function ChatPage({
         agent: selectedAgent,
         model: selectedModel,
         cwd: selectedCwd,
+        reasoningEffort: selectedReasoningEffort,
       });
       upsertMessageLocal(res.userMessage);
       upsertMessageLocal(res.assistantMessage);
@@ -1774,6 +1287,17 @@ export function ChatPage({
 
   const editingPasteBlock = editingPasteId ? pastedBlocks.find((b) => b.id === editingPasteId) || null : null;
   const hasOutgoingContent = Boolean(input.trim() || pendingAttachments.length > 0 || pastedBlocks.length > 0);
+  const folderPicker: FolderPickerProps = {
+    nodes,
+    workspaces,
+    nodeId: selectedNodeId,
+    agent: selectedAgent,
+    cwd: selectedCwd,
+    workspaceId: selectedWorkspaceId,
+    onApplyDir: (dir) => void handleSaveCwd(dir),
+    onSelectWorkspace: (ws) => void handleSelectWorkspace(ws),
+  };
+  const canEditProject = (!activeChatId || activeConv) && nodes.some((n) => n.id === selectedNodeId);
 
   return (
     <div
@@ -1817,8 +1341,8 @@ export function ChatPage({
         )}
       </AnimatePresence>
 
-      {/* Top Control Strip */}
-      <div className="ovis-header relative z-20 flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-3 py-2 sm:px-6">
+      {/* Minimalist Top Context Bar: Device/Agent + Folder on left, Workspace Drawers on right */}
+      <div className="ovis-header relative z-20 flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-3 py-2 sm:px-6">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
           {onOpenMobileMenu && (
             <button
@@ -1837,63 +1361,16 @@ export function ChatPage({
             onSelect={(nid, ag) => void handleSelectAgent(nid, ag)}
           />
 
-          <ModelPickerPopover
-            nodeId={selectedNodeId}
-            agent={selectedAgent}
-            selectedModel={selectedModel}
-            onSelect={(m) => void handleSelectModel(m)}
-          />
-
-          {selectedAgent === 'agy' && selectedNodeId && (
-            <AgyQuotaPopover nodeId={selectedNodeId} selectedModel={selectedModel} />
-          )}
-
-          <FolderPickerPopover
-            nodes={nodes}
-            workspaces={workspaces}
-            nodeId={selectedNodeId}
-            agent={selectedAgent}
-            cwd={selectedCwd}
-            workspaceId={selectedWorkspaceId}
-            onApplyDir={(dir) => void handleSaveCwd(dir)}
-            onSelectWorkspace={(ws) => void handleSelectWorkspace(ws)}
-          />
+          <FolderPickerPopover {...folderPicker} />
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          <button
-            type="button"
-            onClick={() => void handleTogglePermissionMode()}
-            title={
-              selectedPermissionMode === 'ask'
-                ? '当前为审批确认模式：点击切换回自动执行'
-                : '当前为自动执行模式：点击开启网页端权限审批'
-            }
-            className={`inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs transition-colors cursor-pointer active:scale-[0.97] ${
-              selectedPermissionMode === 'ask'
-                ? 'bg-amber-400/15 text-amber-300'
-                : 'ovis-pill-surface text-zinc-400 hover:text-zinc-100'
-            }`}
-          >
-            {selectedPermissionMode === 'ask' ? (
-              <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
-            ) : (
-              <Shield className="h-3.5 w-3.5" />
-            )}
-            <span className="hidden sm:inline">{selectedPermissionMode === 'ask' ? '需要审批' : '自动执行'}</span>
-            {pendingChatApprovals.length > 0 && (
-              <span className="font-mono-code rounded-full bg-amber-400/20 px-1.5 text-[11px] font-semibold text-amber-300 tabular-nums animate-pulse">
-                {pendingChatApprovals.length}
-              </span>
-            )}
-          </button>
-
-          {selectedNodeId && (
+          {canEditProject && (
             <button
               type="button"
               aria-label="项目规则与 Skills"
               onClick={() => setProjectConfigOpen(true)}
-              title="管理当前项目的 AGENTS.md 与可用 Skills"
+              title={`项目规则与 Skills · ${selectedCwd}`}
               className="ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs text-zinc-300 hover:text-zinc-100 cursor-pointer"
             >
               <BookOpen className="h-3.5 w-3.5 text-sky-400" />
@@ -1921,19 +1398,6 @@ export function ChatPage({
                   {runningTerminals}
                 </span>
               )}
-            </button>
-          )}
-
-          {onOpenHistory && nodes.length > 0 && (
-            <button
-              type="button"
-              aria-label="历史对话"
-              onClick={() => onOpenHistory(selectedNodeId, selectedAgent)}
-              title="历史对话"
-              className="ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs text-zinc-300 hover:text-zinc-100 cursor-pointer"
-            >
-              <History className="h-3.5 w-3.5 text-zinc-400" />
-              <span className="hidden sm:inline">历史对话</span>
             </button>
           )}
 
@@ -2163,7 +1627,7 @@ export function ChatPage({
           </AnimatePresence>
 
           <div
-            className={`ovis-composer overflow-hidden rounded-[22px] p-3.5 ${
+            className={`ovis-composer rounded-[22px] p-3.5 ${
               dragActive ? 'border-sky-400/60 ring-2 ring-sky-400/25' : ''
             }`}
           >
@@ -2407,35 +1871,97 @@ export function ChatPage({
               className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[16px] md:text-[14.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
 
-            <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
-              <div className="flex flex-wrap items-center gap-1.5">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+              <div className="flex items-center gap-0.5">
                 <button
                   ref={slashToggleBtnRef}
                   type="button"
                   onClick={triggerSlashButton}
-                  className="ovis-pill-surface inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] text-zinc-300 hover:text-sky-200 cursor-pointer"
+                  title="斜杠命令与 Skill (/)"
+                  className="ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer"
                 >
-                  <Slash className="h-3 w-3" /> 命令
+                  <Slash className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">命令</span>
                 </button>
                 <button
                   type="button"
                   onClick={triggerAtButton}
-                  className="ovis-pill-surface inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] text-zinc-300 hover:text-sky-200 cursor-pointer"
+                  title="跨设备协同派发 (@)"
+                  className="ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer"
                 >
-                  <AtSign className="h-3.5 w-3.5" /> 协同派发
+                  <AtSign className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">协同</span>
                 </button>
                 <button
                   type="button"
                   disabled={uploadingFiles}
                   onClick={() => fileInputRef.current?.click()}
                   title="上传文件或图片（支持拖拽，单个最大 50 MB）"
-                  className="ovis-pill-surface inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] text-zinc-300 hover:text-sky-200 disabled:opacity-40 cursor-pointer"
+                  className="ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-40 cursor-pointer"
                 >
-                  <Paperclip className="h-3.5 w-3.5" /> 附件
+                  <Paperclip className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">附件</span>
                 </button>
               </div>
 
-              <div className="flex min-h-8 items-center">
+              <div className="flex min-h-8 flex-wrap items-center gap-1">
+                {selectedNodeId && (
+                  <ModelPickerPopover
+                    nodeId={selectedNodeId}
+                    agent={selectedAgent}
+                    selectedModel={selectedModel}
+                    onSelect={(m) => void handleSelectModel(m)}
+                    placement="top"
+                    compact
+                  />
+                )}
+
+                <ReasoningEffortPopover
+                  agent={selectedAgent}
+                  value={selectedReasoningEffort}
+                  onChange={(eff) => void handleSelectReasoningEffort(eff)}
+                  placement="top"
+                  compact
+                />
+
+                {selectedAgent === 'agy' && selectedNodeId && (
+                  <AgyQuotaPopover
+                    nodeId={selectedNodeId}
+                    selectedModel={selectedModel}
+                    placement="top"
+                    compact
+                  />
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void handleTogglePermissionMode()}
+                  title={
+                    selectedPermissionMode === 'ask'
+                      ? '当前为审批确认模式：点击切换回自动执行'
+                      : '当前为自动执行模式：点击开启网页端权限审批'
+                  }
+                  className={`inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-xs transition-colors cursor-pointer ${
+                    selectedPermissionMode === 'ask'
+                      ? 'bg-amber-400/15 text-amber-300'
+                      : 'ovis-ghost-pill text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  {selectedPermissionMode === 'ask' ? (
+                    <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
+                  ) : (
+                    <Shield className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden md:inline">{selectedPermissionMode === 'ask' ? '需审批' : '自动'}</span>
+                  {pendingChatApprovals.length > 0 && (
+                    <span className="font-mono-code rounded-full bg-amber-400/20 px-1.5 text-[11px] font-semibold text-amber-300 tabular-nums animate-pulse">
+                      {pendingChatApprovals.length}
+                    </span>
+                  )}
+                </button>
+
+                <span className="ovis-divider-v mx-0.5 hidden h-4 w-px sm:inline-block" aria-hidden="true" />
+
                 {isStreaming ? (
                   <div className="flex items-center gap-1.5">
                     <Button size="sm" variant="danger" className="h-8" onClick={() => void handleAbort()}>
@@ -2538,15 +2064,24 @@ export function ChatPage({
         />
       </Suspense>
 
-      <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />
-
-      <ProjectConfigModal
-        open={projectConfigOpen}
-        node={nodes.find((n) => n.id === selectedNodeId) || null}
-        cwd={selectedCwd}
-        onClose={() => setProjectConfigOpen(false)}
-        onOpenSkillLibrary={() => onOpenSkills?.()}
-      />
+      <Suspense fallback={null}>
+        {previewArtifact && (
+          <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />
+        )}
+        {projectConfigOpen && canEditProject && (
+          <ProjectConfigModal
+            key={JSON.stringify([draftKey, selectedNodeId, selectedCwd])}
+            chatId={draftKey}
+            folderPicker={{
+              ...folderPicker,
+              workspaces: workspaces.filter((ws) => ws.nodeId === selectedNodeId),
+              onSelectWorkspace: (ws) => void handleSaveCwd(ws.path, ws.id),
+            }}
+            onClose={() => setProjectConfigOpen(false)}
+            onOpenSkillLibrary={() => onOpenSkills?.()}
+          />
+        )}
+      </Suspense>
 
       {/* Pasted Text Block Inspector / Editor Modal */}
       <Modal

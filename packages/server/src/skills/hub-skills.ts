@@ -485,15 +485,18 @@ async function resolveRemoteHome(conn: SshNodeConnection, isWin: boolean): Promi
 }
 
 async function resolveRemoteProjectCwd(conn: SshNodeConnection, cwd: string, isWin: boolean): Promise<string> {
+  const raw = cwd.trim() || '~';
+  const dir = isWin ? raw.replace(/\\/g, '/') : raw;
+  const clean = dir.replace(/\/+$/, '') || '/';
+  if (isWin && /^[a-zA-Z]:$/.test(clean)) return clean + '/';
+  if (clean.startsWith('/') || (isWin && /^[a-zA-Z]:\//.test(clean))) return clean;
   const home = await resolveRemoteHome(conn, isWin);
-  const raw = (cwd || '~').trim();
-  if (!raw || raw === '~') return home;
-  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
-    return `${home}/${raw.slice(2).replace(/\\/g, '/').replace(/\/+$/, '')}`;
-  }
-  const clean = raw.replace(/\\/g, '/');
-  if (clean === '/' || /^[a-zA-Z]:\/?$/.test(clean)) return clean;
-  return clean.replace(/\/+$/, '');
+  if (clean === '~' || clean === '.') return home || '/';
+  return `${home}/${clean.replace(/^(?:~|\.)\//, '')}`;
+}
+
+function projectFilePath(dir: string, name: string) {
+  return `${dir.replace(/\/$/, '')}/${name}`;
 }
 
 async function sftpReadText(conn: SshNodeConnection, remotePath: string, isWin: boolean): Promise<string | null> {
@@ -838,12 +841,12 @@ export async function readProjectConfig(
   const resolvedCwd = await resolveRemoteProjectCwd(conn, cwd, isWin);
 
   let agentsMdFile = 'AGENTS.md';
-  let agentsMdPath = `${resolvedCwd}/AGENTS.md`;
+  let agentsMdPath = projectFilePath(resolvedCwd, agentsMdFile);
   let agentsMdContent = await sftpReadText(conn, agentsMdPath, isWin);
   let agentsMdExists = agentsMdContent !== null;
 
   if (!agentsMdExists) {
-    const altPath = `${resolvedCwd}/AGENT.md`;
+    const altPath = projectFilePath(resolvedCwd, 'AGENT.md');
     const altContent = await sftpReadText(conn, altPath, isWin);
     if (altContent !== null) {
       agentsMdFile = 'AGENT.md';
@@ -853,7 +856,7 @@ export async function readProjectConfig(
     }
   }
 
-  const claudeMdContent = await sftpReadText(conn, `${resolvedCwd}/CLAUDE.md`, isWin);
+  const claudeMdContent = await sftpReadText(conn, projectFilePath(resolvedCwd, 'CLAUDE.md'), isWin);
   const claudeMdExists = claudeMdContent !== null;
   const claudeMdSynced =
     agentsMdExists &&
@@ -890,7 +893,7 @@ export async function writeProjectAgentsMd(
   const isWin = isWindowsNode(node);
   const resolvedCwd = await resolveRemoteProjectCwd(conn, cwd, isWin);
   const filename = opts?.filename === 'AGENT.md' ? 'AGENT.md' : 'AGENTS.md';
-  const targetPath = `${resolvedCwd}/${filename}`;
+  const targetPath = projectFilePath(resolvedCwd, filename);
   const normalized = content.endsWith('\n') || content.length === 0 ? content : `${content}\n`;
 
   await ensureRemoteDirs(conn, [resolvedCwd], isWin);
@@ -898,7 +901,7 @@ export async function writeProjectAgentsMd(
   try {
     await sftpWriteBuffer(sftp, targetPath, Buffer.from(normalized, 'utf8'), isWin, 0o644);
     if (opts?.syncClaudeMd) {
-      await sftpWriteBuffer(sftp, `${resolvedCwd}/CLAUDE.md`, Buffer.from(normalized, 'utf8'), isWin, 0o644);
+      await sftpWriteBuffer(sftp, projectFilePath(resolvedCwd, 'CLAUDE.md'), Buffer.from(normalized, 'utf8'), isWin, 0o644);
     }
   } finally {
     release();

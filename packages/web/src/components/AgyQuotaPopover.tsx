@@ -70,9 +70,13 @@ function pickPrimaryGroup(groups: AgyQuotaGroup[], selectedModel: string): AgyQu
 export function AgyQuotaPopover({
   nodeId,
   selectedModel,
+  placement = 'bottom',
+  compact = false,
 }: {
   nodeId: string;
   selectedModel: string;
+  placement?: 'top' | 'bottom';
+  compact?: boolean;
 }) {
   const { quotaCache, loadNodeQuota } = useAppStore();
   const [open, setOpen] = useState(false);
@@ -106,13 +110,18 @@ export function AgyQuotaPopover({
     ? Math.min(...primaryGroup.buckets.map((b) => b.remainingPercent))
     : 100;
   const tone = quotaTone(minPct);
+  const opensUp = placement === 'top';
 
   return (
     <div ref={ref} className="relative">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 text-xs text-zinc-300 cursor-pointer"
+        className={
+          compact
+            ? 'ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer'
+            : 'ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 text-xs text-zinc-300 cursor-pointer'
+        }
       >
         {loading && !quota ? (
           <>
@@ -138,12 +147,14 @@ export function AgyQuotaPopover({
       <AnimatePresence>
         {open && (
           <motion.div
-            initial={{ opacity: 0, y: -4, scale: 0.97 }}
+            initial={{ opacity: 0, y: opensUp ? 4 : -4, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -3, scale: 0.98 }}
+            exit={{ opacity: 0, y: opensUp ? 3 : -3, scale: 0.98 }}
             transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
-            style={{ transformOrigin: 'top left' }}
-            className="ovis-pop-panel absolute left-0 top-full z-40 mt-2 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl p-3"
+            style={{ transformOrigin: opensUp ? 'bottom right' : 'top left' }}
+            className={`ovis-pop-panel absolute z-50 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl p-3 ${
+              opensUp ? 'bottom-full right-0 mb-2' : 'left-0 top-full mt-2'
+            }`}
           >
             <div className="mb-2.5 flex items-center justify-between">
               <span className="text-xs font-semibold text-zinc-100">agy 额度</span>

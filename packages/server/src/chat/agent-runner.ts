@@ -442,6 +442,7 @@ export async function runHeadlessAgent(opts: {
   conversationId: string;
   messageId: string;
   permissionMode?: PermissionMode;
+  reasoningEffort?: string;
   remoteSessionId?: string | null;
   isCompactCmd?: boolean;
   depth?: number;
@@ -453,6 +454,19 @@ export async function runHeadlessAgent(opts: {
   const tmpDir = `/tmp/agenthub-chat/${runId}`;
   const depth = opts.depth ?? 0;
   const model = (opts.model || '').trim();
+  const rawEffort = (opts.reasoningEffort || '').trim().toLowerCase();
+  const claudeEffort =
+    rawEffort === 'xhigh'
+      ? 'max'
+      : ['low', 'medium', 'high', 'max'].includes(rawEffort)
+        ? rawEffort
+        : '';
+  const codexEffort =
+    rawEffort === 'max'
+      ? 'xhigh'
+      : ['low', 'medium', 'high', 'xhigh'].includes(rawEffort)
+        ? rawEffort
+        : '';
   const conn = opts.pools.get(opts.node);
 
   const runToken = opts.store.issueRunToken({
@@ -943,6 +957,7 @@ exit $LASTEXITCODE
           `'--append-system-prompt-file'`, `(Join-Path $dir 'sys.md')`,
         ];
         if (model) argParts.push(`'--model'`, psSingleQuote(model));
+        if (claudeEffort) argParts.push(`'--effort'`, psSingleQuote(claudeEffort));
         if (opts.remoteSessionId) argParts.push(`'--resume'`, psSingleQuote(opts.remoteSessionId));
         cmd = encodePowerShell(`
 ${winCwdInit}
@@ -964,6 +979,7 @@ exit $LASTEXITCODE
           `'--skip-git-repo-check'`,
           `'--dangerously-bypass-approvals-and-sandbox'`,
           ...(model ? [`'-m'`, psSingleQuote(model)] : []),
+          ...(codexEffort ? [`'-c'`, psSingleQuote(`model_reasoning_effort=\"${codexEffort}\"`)] : []),
           ...winImgArgs,
           `'-c'`, mcpUrlCfg,
           `'-c'`, mcpHdrCfg,
@@ -1062,6 +1078,7 @@ exit $LASTEXITCODE
         `--append-system-prompt-file ${shellQuote(`${tmpDir}/sys.md`)}`,
       ];
       if (model) flags.push(`--model ${shellQuote(model)}`);
+      if (claudeEffort) flags.push(`--effort ${shellQuote(claudeEffort)}`);
       if (opts.node.lowMemoryMode) flags.push('--bare');
       if (opts.remoteSessionId) flags.push(`--resume ${shellQuote(opts.remoteSessionId)}`);
 
@@ -1078,6 +1095,7 @@ exit $LASTEXITCODE
       const mcpHdrCfg = shellQuote('mcp_servers.agenthub.env_http_headers.Authorization="AGENTHUB_AUTH"');
       const mcpTimeoutCfg = shellQuote('mcp_servers.agenthub.startup_timeout_sec=5');
       const modelFlag = model ? `-m ${shellQuote(model)}` : '';
+      const effortFlag = codexEffort ? `-c ${shellQuote(`model_reasoning_effort="${codexEffort}"`)}` : '';
       const imgFlags =
         !opts.remoteSessionId && posixRemoteImagePaths.length > 0
           ? posixRemoteImagePaths.map((p) => `-i ${shellQuote(p)}`).join(' ')
@@ -1088,6 +1106,7 @@ exit $LASTEXITCODE
         '--skip-git-repo-check',
         '--dangerously-bypass-approvals-and-sandbox',
         modelFlag,
+        effortFlag,
         imgFlags,
         `-c ${mcpUrlCfg}`,
         `-c ${mcpHdrCfg}`,

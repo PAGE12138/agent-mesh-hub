@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS conversations (
   model TEXT NOT NULL DEFAULT '',
   cwd TEXT NOT NULL DEFAULT '~',
   permission_mode TEXT NOT NULL DEFAULT 'auto',
+  pinned INTEGER NOT NULL DEFAULT 0,
+  reasoning_effort TEXT NOT NULL DEFAULT '',
   remote_session_id TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL

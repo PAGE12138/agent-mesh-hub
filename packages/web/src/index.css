@@ -282,6 +282,18 @@ html[data-theme="light"] .ovis-tonal-card-interactive:hover {
   transform: scale(0.97);
 }
 
+.ovis-ghost-pill {
+  background-color: transparent;
+  border: 0;
+  transition: background-color 0.14s ease, color 0.14s ease, transform 0.1s var(--ovis-ease-out);
+}
+.ovis-ghost-pill:hover {
+  background-color: var(--ovis-tonal);
+}
+.ovis-ghost-pill:active {
+  transform: scale(0.97);
+}
+
 .ovis-user-bubble {
   background-color: var(--ovis-bubble-user);
   border: 0;
