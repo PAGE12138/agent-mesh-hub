@@ -494,3 +494,8 @@ agent-mesh-hub/
 - Added `packages/server/test/upload-stream.test.mjs`. Isolated full build and combined Node tests passed 21/21. Chromium verified renewals, streaming, queues, drafts, reconnect and retry. A non-reading TCP fixture disconnected at 2,099,200 queued bytes. Git whitespace checks passed.
 - In-memory benchmark with 256 updates growing by 1 KiB and five 800-character step previews. One client's uncompressed SSE fell from 34,831,611 to 1,562,957 bytes. Four runs of SQLite updates took 133–154 ms before and 101–108 ms after. Checking 500 unreferenced URLs against 2,000 empty messages plus four synthetic replies took 89.5 ms individually and 1.6 ms in batches, excluding filesystem work.
 - The database still records full streamed content. Draft files can expire after 30 days without renewal and discarded uploads can remain until lease expiry. No deployment. Follow up with SSH and terminal regression checks.
+
+### 2026-12-25 | Codex (GPT-6) | GitHub push connectivity in the development container
+- Set a repository-local Git HTTPS resolution override for github.com in `.git/config`. Only this log is tracked. Docker DNS, other hosts, credentials, TLS verification and application files stayed unchanged.
+- The default route worked during diagnosis. One alternate DNS answer timed out four times. Three addresses in GitHub's published Git ranges each passed three remote ref checks and a push dry run. A simulated TCP refusal reached the next address with successful TLS verification.
+- The cause of the previous timeout is unconfirmed. Static addresses can change. To restore system resolution for this checkout, run `git config --local --unset-all http.https://github.com/.curloptResolve`. No build or deployment for this configuration change.
