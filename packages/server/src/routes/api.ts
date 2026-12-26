@@ -2,6 +2,8 @@ import { createMessageEncoder, type ChatMessageRecord } from '@agenthub/shared';
 import type { FastifyInstance } from 'fastify';
 import type { ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
+import { capacitySnapshot } from '../chat/node-scheduler.js';
 import { randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -67,7 +69,7 @@ const patchNodeSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
   agents: z.array(z.enum(['agy', 'claude', 'codex', 'penguin'])).max(10).optional(),
-  maxConcurrency: z.number().int().min(1).max(32).optional(),
+  maxConcurrency: z.number().int().min(1).max(32).nullable().optional(),
   lowMemoryMode: z.boolean().optional(),
   isolated: z.boolean().optional(),
 });
@@ -106,6 +108,7 @@ export function registerApiRoutes(
   const pendingPrimaryHandoffs = new Map<string, DelegationRecord[]>();
   const primaryHandoffTimers = new Map<string, NodeJS.Timeout>();
   const handoffGuards = new Map<string, Set<AbortController>>();
+  const primaryRuns = new Map<string, AbortController>();
   const sessionWriters = new Map<string, AbortController>();
 
   const stopConversationRuns = (id: string, reason = '已手动停止运行') => {
@@ -157,7 +160,7 @@ export function registerApiRoutes(
         else reply.raw.write(chunk);
       } catch { reply.raw.destroy(); }
     };
-    safeWrite(`data: ${JSON.stringify({ type: 'connected', ts: Date.now() })}\n\n`);
+    safeWrite(`data: ${JSON.stringify({ type: 'connected', payload: capacitySnapshot(store), ts: Date.now() })}\n\n`);
 
     const onEvent = (ev: HubBroadcastEvent) => {
       const frame = encode && ev.type === 'message.updated'
@@ -258,6 +261,7 @@ export function registerApiRoutes(
       store.patchNode(id, patch);
       const updated = store.updateNodeProbe(id, {
         status: 'online',
+        cpuCores: info.cores,
         memTotalMb: info.memTotalMb,
         memAvailMb: info.memAvailMb,
         loadAvg: info.load,
@@ -1241,6 +1245,27 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
   app.post('/api/chats/:id/abort', async (request) => {
     const { id } = request.params as { id: string };
+    // A queued cancel targets exactly the message the user saw. A delayed
+    // request must not stop a newer turn or unrelated delegations.
+    const messageId = (request.body as { messageId?: string } | undefined)?.messageId;
+    if (messageId !== undefined) {
+      const ctrl = primaryRuns.get(messageId);
+      const current = ctrl && store.getMessage(messageId);
+      if (!ctrl || !current || current.conversationId !== id || current.status !== 'streaming') {
+        return { ok: true, stoppedMessages: 0, stoppedDelegations: 0 };
+      }
+      const queued = capacitySnapshot(store).some(lane => lane.queued.some(task =>
+        !task.delegationId && task.messageId === messageId));
+      ctrl.abort();
+      if (sessionWriters.get(id) === ctrl) sessionWriters.delete(id);
+      const stopped = store.updateMessage(messageId, {
+        status: 'error', error: queued ? '已取消排队' : '已手动停止运行',
+        steps: queued ? [] : current.steps.map(st => st.status === 'running' ? { ...st, status: 'error' } : st),
+        durationMs: Date.now() - current.createdAt,
+      });
+      if (stopped) hubEvents.broadcast('message.updated', stopped);
+      return { ok: true, stoppedMessages: 1, stoppedDelegations: 0, message: stopped };
+    }
     const { messages, delegations } = stopConversationRuns(id, '已手动停止运行');
     return { ok: true, stoppedMessages: messages.length, stoppedDelegations: delegations.length };
   });
@@ -1358,6 +1383,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     hubEvents.broadcast('message.updated', assistantMsg);
 
     const abortCtrl = new AbortController();
+    primaryRuns.set(assistantMsg.id, abortCtrl);
     sessionWriters.set(activeConv.id, abortCtrl);
     const ownsSession = () => !abortCtrl.signal.aborted && sessionWriters.get(activeConv.id) === abortCtrl;
     runRegistry.register(activeConv.id, abortCtrl);
@@ -1425,8 +1451,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
         let result = await invokeRun(effectivePrompt, activeConv.remoteSessionId);
 
-        // If Codex resume failed because another Codex process on that machine holds the exclusive thread writer lock,
-        // stop the occupying Codex process on that node via SSH and directly resume the SAME thread (zero extra token replay!).
+        // A writer may still be flushing after Stop. Never kill another
+        // conversation or an external CLI by matching a session ID in argv.
         const isWriterLockConflict =
           !abortCtrl.signal.aborted &&
           activeConv.agent === 'codex' &&
@@ -1436,46 +1462,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
           /already has an active writer|thread-store conflict/i.test(result.error || '');
 
         if (isWriterLockConflict && activeConv.remoteSessionId) {
-          const unlockNotice = store.updateMessage(assistantMsg.id, {
-            status: 'streaming',
-            error: null,
-            steps: [
-              {
-                id: 'codex-unlock',
-                kind: 'ssh',
-                title: `检测到 ${node.name} 上有其他 Codex 进程占用该会话，正在停止占用进程并重新接入原会话...`,
-                status: 'running',
-                ts: Date.now(),
-              },
-            ],
-          });
-          if (unlockNotice) hubEvents.broadcast('message.updated', unlockNotice);
-
-          try {
-            const conn = pools.get(node);
-            const rawSid = activeConv.remoteSessionId.replace(/[^a-zA-Z0-9._-]/g, '');
-            if (rawSid) {
-              if (isWindowsNode(node)) {
-                const psUnlock = `
-$sid = ${psSingleQuote(rawSid)}
-Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-  Where-Object { $_.Name -match '^codex(\\.exe)?$' -and $_.CommandLine -and $_.CommandLine.Contains($sid) } |
-  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Milliseconds 600
-`;
-                await conn.exec(encodePowerShell(psUnlock, false), { timeoutMs: 8000 }).catch(() => {});
-              } else {
-                const sidQ = shellQuote(rawSid);
-                const posixUnlock =
-                  `PIDS=$(ps -eo pid=,args= | grep -F -- ${sidQ} | grep -i codex | awk -v self="$$" -v par="$PPID" '$1 != self && $1 != par {print $1}'); ` +
-                  `if [ -n "$PIDS" ]; then kill -TERM $PIDS 2>/dev/null || true; sleep 0.6; kill -KILL $PIDS 2>/dev/null || true; sleep 0.3; fi`;
-                await conn.exec(posixUnlock, { timeoutMs: 8000 }).catch(() => {});
-              }
-            }
-          } catch {
-            // Proceed to retry resume even if targeted unlock returned non-zero
-          }
-
+          await delay(900, undefined, { signal: abortCtrl.signal });
           if (!abortCtrl.signal.aborted) {
             result = await invokeRun(effectivePrompt, activeConv.remoteSessionId);
           }
@@ -1522,7 +1509,8 @@ Start-Sleep -Milliseconds 600
           if (failed) hubEvents.broadcast('message.updated', failed);
         }
       } finally {
-        if (ownsSession()) sessionWriters.delete(activeConv.id);
+        primaryRuns.delete(assistantMsg.id);
+        if (sessionWriters.get(activeConv.id) === abortCtrl) sessionWriters.delete(activeConv.id);
         runRegistry.unregister(activeConv.id, abortCtrl);
       }
     })();
@@ -1962,6 +1950,7 @@ Start-Sleep -Milliseconds 600
     runRegistry.abortDelegation(id);
     const existing = store.getDelegation(id);
     if (!existing) return reply.code(404).send({ error: 'Delegation not found' });
+    if (existing.status !== 'running') return { ok: true, delegation: existing };
     const stoppedSteps = existing.steps.map((st) => (st.status === 'running' ? { ...st, status: 'error' as const } : st));
     const updated = store.updateDelegation(id, {
       status: 'error',

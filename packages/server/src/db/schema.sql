@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS nodes (
   tags_json TEXT NOT NULL DEFAULT '[]',
   agents_json TEXT NOT NULL DEFAULT '["agy"]',
   max_concurrency INTEGER NOT NULL DEFAULT 1,
+  concurrency_auto INTEGER NOT NULL DEFAULT 1,
+  cpu_cores INTEGER,
   min_free_mem_mb INTEGER NOT NULL DEFAULT 180,
   low_memory_mode INTEGER NOT NULL DEFAULT 0,
   isolated INTEGER NOT NULL DEFAULT 0,

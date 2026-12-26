@@ -10,6 +10,7 @@ import {
   Copy,
   CornerUpLeft,
   GitBranch,
+  Hourglass,
   Loader2,
   MessageSquare,
   Network,
@@ -85,6 +86,7 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
   onCopyResult: (text: string) => void;
   onOpenArtifact: (art: PreviewArtifact) => void;
 }) {
+  const waiting = useAppStore(s => d.status === 'running' && s.waitingPeers[d.id]);
   const isLongPrompt = d.prompt.length > 320 || d.prompt.split('\n').length > 7;
   const [promptExpanded, setPromptExpanded] = useState(false);
   const [stepsToggled, setStepsToggled] = useState<boolean | null>(null);
@@ -197,7 +199,9 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
                 主控
               </span>
             )}
-            {d.status === 'running' ? (
+            {waiting ? (
+              <Hourglass className="h-3 w-3 shrink-0 text-amber-400" />
+            ) : d.status === 'running' ? (
               <Loader2 className="h-3 w-3 shrink-0 animate-spin text-sky-400" />
             ) : d.status === 'done' ? (
               <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
@@ -205,7 +209,7 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
               <XCircle className="h-3 w-3 shrink-0 text-red-400" />
             )}
             <span className="font-mono-code shrink-0 text-zinc-500 tabular-nums">
-              <RunningElapsed startedAt={d.startedAt} durationMs={d.durationMs} status={d.status} />
+              {waiting ? '排队中' : <RunningElapsed startedAt={d.startedAt} durationMs={d.durationMs} status={d.status} />}
             </span>
           </div>
 
@@ -218,7 +222,7 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
                 className="inline-flex h-6 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-red-500/15 px-2 text-[11px] font-medium text-red-300 transition-colors hover:bg-red-500/25 cursor-pointer"
               >
                 <Square className="h-2.5 w-2.5 fill-current" />
-                <span>{stopping ? '停止中' : '停止'}</span>
+                <span>{stopping ? '停止中' : waiting ? '取消排队' : '停止'}</span>
               </button>
             )}
             {d.resultText && d.status === 'done' && !toIsPrimary && (
@@ -327,6 +331,8 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
               streaming={d.status === 'running'}
               onOpenArtifact={onOpenArtifact}
             />
+          ) : waiting ? (
+            <span className="text-xs text-amber-400">{waiting.reason === 'session' ? '等待会话' : '等待设备资源'}</span>
           ) : d.status === 'running' ? (
             <div className="flex items-center gap-2 py-0.5 text-xs text-zinc-400">
               <span className="ovis-think-dots" aria-hidden="true">
@@ -513,6 +519,8 @@ export function MeshDrawer() {
   }, [activeConv, agentDelegations]);
 
   const shouldShow = meshDrawerOpen && chatDelegations.length > 0;
+  const waitingPeers = useAppStore(s => s.waitingPeers);
+  const queuedCount = chatDelegations.filter(d => d.status === 'running' && waitingPeers[d.id]).length;
   const runningCount = chatDelegations.filter((d) => d.status === 'running').length;
 
   useEscapeKey(shouldShow && !previewArtifact, () => setMeshDrawerOpen(false));
@@ -654,7 +662,7 @@ export function MeshDrawer() {
     try {
       const { delegation } = await api.stopDelegation(id);
       upsertDelegationLocal(delegation);
-      showToast('已发送停止信号并终止远端任务进程');
+      showToast(waitingPeers[id] ? '已取消排队' : '已发送停止信号');
     } catch (e) {
       showToast(`停止失败: ${(e as Error).message}`);
     } finally {
@@ -778,6 +786,7 @@ export function MeshDrawer() {
   const edges = useMemo(() => {
     const edgeMap = new Map<string, { from: string; to: string; running: boolean }>();
     for (const d of chatDelegations) {
+      if (waitingPeers[d.id]) continue;
       if (d.fromNodeId === '__user__' || d.toNodeId === '__user__' || d.fromNodeId === d.toNodeId) continue;
       const key = `${d.fromNodeId}->${d.toNodeId}`;
       const existing = edgeMap.get(key);
@@ -785,18 +794,18 @@ export function MeshDrawer() {
       else if (d.status === 'running') existing.running = true;
     }
     return Array.from(edgeMap.values());
-  }, [chatDelegations]);
+  }, [chatDelegations, waitingPeers]);
 
   const activeNodeIds = useMemo(() => {
     const set = new Set<string>();
     for (const d of chatDelegations) {
-      if (d.status === 'running') {
+      if (d.status === 'running' && !waitingPeers[d.id]) {
         set.add(d.fromNodeId);
         set.add(d.toNodeId);
       }
     }
     return set;
-  }, [chatDelegations]);
+  }, [chatDelegations, waitingPeers]);
 
   return (
     <>
@@ -833,7 +842,8 @@ export function MeshDrawer() {
                     </span>
                     {runningCount > 0 && (
                       <Badge tone="accent" className="font-mono-code text-[11px] shrink-0">
-                        {runningCount} 运行中
+                        {runningCount > queuedCount && `${runningCount - queuedCount} 运行中`}
+                        {queuedCount > 0 && ` 排队 ${queuedCount}`}
                       </Badge>
                     )}
                   </div>
@@ -1161,7 +1171,7 @@ export function MeshDrawer() {
                         {targetIsRunning && (
                           <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-sky-400">
                             <Loader2 className="h-3 w-3 animate-spin" />
-                            <span>执行中，发送后自动顺延</span>
+                            <span>发送后自动顺延</span>
                           </span>
                         )}
                         <button

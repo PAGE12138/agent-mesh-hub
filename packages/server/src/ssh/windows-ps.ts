@@ -85,6 +85,7 @@ $obj = @{
   memTotalMb = $total
   memAvailMb = $avail
   load = 'win'
+  cores = [int]$env:NUMBER_OF_PROCESSORS
   hasTmux = 0
 }
 Write-Output ('AGENTHUB_JSON:' + ($obj | ConvertTo-Json -Compress))

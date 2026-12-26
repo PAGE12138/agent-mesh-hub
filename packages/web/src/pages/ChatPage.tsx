@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -186,37 +187,24 @@ export function ChatPage({
   onOpenMobileMenu?: () => void;
 }) {
   const {
-    bootstrapped,
-    loadingChat, loadFailed, sseConnected, runningChatIds, refreshAll,
-    nodes,
-    workspaces,
-    conversations,
-    activeChatId,
-    messagesByChat,
-    messagePagesByChat,
-    queuedByChat,
-    queuePausedByChat,
-    draftsByChat,
-    setChatDraft,
-    clearChatDraft,
-    delegations,
-    approvals,
-    commandsCache,
-    loadNodeCommands,
-    meshDrawerOpen,
-    setMeshDrawerOpen,
-    openDelegationDrawer,
-    createNewChat,
-    setActiveChatId,
-    loadOlderMessages,
-    setMessagesLocal,
-    upsertMessageLocal,
-    enqueueMessage,
-    removeQueuedMessage,
-    setQueuePaused,
-    upsertConversationLocal,
-    showToast,
-  } = useAppStore();
+    bootstrapped, loadingChat, loadFailed, sseConnected, nodes, workspaces, conversations, activeChatId,
+    activeMessages, messagePage, running, waiting, queuedByChat, queuePausedByChat, draftsByChat,
+    delegations, approvals, commandsCache, meshDrawerOpen,
+  } = useAppStore(useShallow(s => ({
+    bootstrapped: s.bootstrapped, loadingChat: s.loadingChat, loadFailed: s.loadFailed, sseConnected: s.sseConnected,
+    nodes: s.nodes, workspaces: s.workspaces, conversations: s.conversations, activeChatId: s.activeChatId,
+    activeMessages: s.activeChatId ? s.messagesByChat[s.activeChatId] : undefined,
+    messagePage: s.activeChatId ? s.messagePagesByChat[s.activeChatId] : undefined,
+    running: s.activeChatId && s.runningChatIds[s.activeChatId],
+    waiting: s.activeChatId ? s.waitingChats[s.activeChatId] : undefined,
+    queuedByChat: s.queuedByChat, queuePausedByChat: s.queuePausedByChat, draftsByChat: s.draftsByChat,
+    delegations: s.delegations, approvals: s.approvals, commandsCache: s.commandsCache, meshDrawerOpen: s.meshDrawerOpen,
+  })));
+  const {
+    refreshAll, setChatDraft, clearChatDraft, loadNodeCommands, setMeshDrawerOpen, openDelegationDrawer,
+    createNewChat, setActiveChatId, loadOlderMessages, setMessagesLocal, upsertMessageLocal, enqueueMessage,
+    removeQueuedMessage, setQueuePaused, upsertConversationLocal, showToast,
+  } = useAppStore.getState();
 
   const activeConv = conversations.find((c) => c.id === activeChatId) || null;
   const draftKey = activeChatId || '__new__';
@@ -259,14 +247,13 @@ export function ChatPage({
     [draftKey, setChatDraft],
   );
 
-  const hasLoadedChatMessages = !activeChatId || Object.prototype.hasOwnProperty.call(messagesByChat, activeChatId);
+  const hasLoadedChatMessages = !activeChatId || activeMessages !== undefined;
   const isLoadingInitialView = !bootstrapped || (Boolean(activeChatId) && !hasLoadedChatMessages);
-  const messages = activeChatId ? messagesByChat[activeChatId] || [] : [];
-  const messagePage = activeChatId ? messagePagesByChat[activeChatId] : undefined;
+  const messages = activeMessages ?? [];
   const chatQueue = activeChatId ? queuedByChat[activeChatId] || [] : [];
   const queuePaused = activeChatId ? Boolean(queuePausedByChat[activeChatId]) : false;
   const streamingMsg = messages.find((m) => m.status === 'streaming') || null;
-  const isStreaming = Boolean(streamingMsg || (activeChatId && runningChatIds[activeChatId]));
+  const isStreaming = Boolean(waiting || streamingMsg || running);
   const canDispatch = !!activeConv && !loadingChat && !loadFailed && !isLoadingInitialView && sseConnected;
 
   const defaultNode =
@@ -858,7 +845,7 @@ export function ChatPage({
       const state = syncQueues();
       const head = state.queuedByChat[activeChatId]?.[0];
       if (head?.id !== queueHeadId || state.queuePausedByChat[activeChatId] || state.activeChatId !== activeChatId ||
-          state.runningChatIds[activeChatId] || !state.sseConnected || state.loadingChat || state.loadFailed) return;
+          state.runningChatIds[activeChatId] || state.waitingChats[activeChatId] || !state.sseConnected || state.loadingChat || state.loadFailed) return;
       const res = await api.sendMessage(activeChatId, {
         content: composeOutgoingContent(head.content, head.pastedBlocks),
         requestId: head.id,
@@ -1055,7 +1042,16 @@ export function ChatPage({
   const handleAbort = async () => {
     if (!activeConv) return;
     if (syncQueues().queuedByChat[activeConv.id]?.length) setQueuePaused(activeConv.id, true);
-    const prevMsgs = messagesByChat[activeConv.id] || [];
+    if (waiting) {
+      try {
+        const { message } = await api.cancelQueuedRun(activeConv.id, waiting.messageId);
+        if (message) upsertMessageLocal(message);
+      } catch (err) {
+        showToast(`取消失败 · ${(err as Error).message}`);
+      }
+      return;
+    }
+    const prevMsgs = useAppStore.getState().messagesByChat[activeConv.id] || [];
     // Optimistically stop spinner immediately before server roundtrip returns
     setMessagesLocal(
       activeConv.id,
@@ -1292,7 +1288,7 @@ export function ChatPage({
   const handleAbortStable = useCallback(() => {
     void handleAbort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeConv?.id, chatQueue.length]);
+  }, [activeConv?.id, chatQueue.length, waiting?.messageId]);
 
   const handleRetryStalledStable = useCallback(
     (msg: ChatMessageRecord) => {
@@ -2040,8 +2036,9 @@ export function ChatPage({
 
                 {isStreaming ? (
                   <div className="flex items-center gap-1.5">
-                    <Button size="sm" variant="danger" className="h-8" onClick={() => void handleAbort()}>
-                      <Square className="h-3 w-3" />
+                    <Button size="sm" variant="danger" className="h-8" onClick={() => void handleAbort()}
+                      aria-label={waiting ? '取消排队' : '停止生成'} title={waiting ? '取消排队' : '停止生成'}>
+                      {waiting ? '取消排队' : <Square className="h-3 w-3" />}
                     </Button>
                     <button
                       type="button"

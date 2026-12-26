@@ -77,7 +77,7 @@ export const api = {
   },
 
   listNodes: () => req<{ nodes: NodeRecord[] }>('/api/nodes'),
-  patchNode: (id: string, body: { name?: string; tags?: string[]; agents?: string[]; maxConcurrency?: number; lowMemoryMode?: boolean; isolated?: boolean }) =>
+  patchNode: (id: string, body: { name?: string; tags?: string[]; agents?: string[]; maxConcurrency?: number | null; lowMemoryMode?: boolean; isolated?: boolean }) =>
     req<{ node: NodeRecord }>(`/api/nodes/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
@@ -326,6 +326,10 @@ export const api = {
     }
     return data as { attachment: ChatAttachment };
   },
+  cancelQueuedRun: (id: string, messageId: string) =>
+    req<{ message?: ChatMessageRecord }>(`/api/chats/${encodeURIComponent(id)}/abort`, {
+      method: 'POST', body: JSON.stringify({ messageId }),
+    }),
   abortChat: (id: string) => req<{ ok: boolean }>(`/api/chats/${encodeURIComponent(id)}/abort`, { method: 'POST' }),
   rollbackChat: (id: string, messageId: string, keepTarget = true) =>
     req<{ conversation: ConversationRecord; messages: ChatMessageRecord[] }>(

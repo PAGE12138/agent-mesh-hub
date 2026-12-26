@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 export interface HubBroadcastEvent {
   type:
     | 'node.updated'
+    | 'node.capacity'
     | 'workspace.updated'
     | 'conversation.updated'
     | 'message.updated'

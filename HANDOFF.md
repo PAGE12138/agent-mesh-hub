@@ -2,6 +2,10 @@
 
 ## 1. 当前总目标与验收标准
 
+**当前仅处理设备并发和多对话执行，隔离容器验收已完成。** 每个 nodeId 独立调额，10 个对话在 1、2、4、8 档达到对应的实际 CLI 通道数，升额立即放行、降额自然释放、排队可取消、串行保护和跨设备防死锁有效。手动值经重连和重新打开数据库保留，桌面与移动端双主题通过。其他任务暂缓。
+
+以下历史目标保留供查阅。
+
 学习对话本轮按用户澄清调整。AI 根据课堂上下文讲解、追问、出题和讲评，学员在 Ovis 内完成简答、Python 练习、试跑、测评与交卷。无需在外部编辑器建脚本或手写题号。隔离容器中的实现与可执行验证已完成，真实模型与 Python 仍需 Hub 验收。
 
 2026-12-26 附件生命周期与前端分块优化已完成容器内验证。下一步在 Hub 独立目录检查生产包大小、首屏请求与终端兼容性。本地学习陪练仍需真 Python、模型和标准构建。
@@ -9,6 +13,15 @@
 逐项处理 `7141eb4` 前后端检查报告的 12 组问题，以历史和草稿无损、运行与回传可控、设备并发受限、连接及时回收、长对话切换无位移且有性能复测、构建与回归通过并推送 GitHub 为验收标准。
 
 ## 2. 已完成改动清单
+
+**2026-12-26 设备并发。** 开始时 HEAD 为 `3e99e2e`。并行前端分块工作在本次期间进入 `ae1a548`，本轮并发改动按用户要求纳入 GitHub main 提交，保留原有前端工作和日志。
+
+- `packages/shared/src/index.ts` 增加 NodeRecord 自动模式、推荐值与 CPU 核数，以及 NodeCapacity、QueuedRun。服务端 `packages/server/src/db/{schema.sql,store.ts}` 增加 concurrency_auto、cpu_cores、安全迁移、recommendedConcurrency 和调额通知。PATCH maxConcurrency 传 1–32 锁定手动值，传 null 恢复自动，省略保留模式。
+- `packages/server/src/ssh/{quick-connect,health-probe,windows-ps,resource-probe}.ts` 复用单行 POSIX 资源探测，读取 CPU、内存及可见的 cgroup v2 限额。重连不重写手动值。自动模式对低内存模式、低于 2 GiB 或未知内存取 1，其余约每 2 GiB 一路，内存预算至少 2 路，再按可用核数和 32 封顶。
+- `packages/server/src/chat/{node-scheduler,agent-runner,delegation-runner}.ts` 的 refreshNodeCapacity、withNodeCapacity、executeHeadlessInSlot 统一处理主对话和委派，跳过被会话锁阻塞的等待者。新获原生会话 ID 同步加锁。等待 CLI 退出后再结束回复。写锁冲突短暂等待再试一次，移除按会话 ID 搜杀进程。委派仅确认会话失效时新开一次。
+- `packages/server/src/ssh/node-pool.ts` 增加握手等待取消、控制队列优先停止、控制连接延迟退役、通道打开时限、断线释放及迟到回调清理。停止时先等待定向 PID 清理，再删除临时文件并交还会话。附件上传可取消。
+- `packages/server/src/{events,routes/api}.ts` 增加 SSE connected 额度快照与 node.capacity 更新，按消息 ID 取消排队。前端 `packages/web/src/{api,store}.ts`、`packages/web/src/App.tsx`、`packages/web/src/pages/{FleetPage,ChatPage}.tsx`、`packages/web/src/components/{ChatMessageBlocks,MeshDrawer}.tsx` 接入 syncCapacity、ConcurrencyControl、侧栏和主对话及协同等待状态、取消按钮。按 32 ms 合并后台消息与设备状态，保留当前对话首帧即时忙碌。
+- 新增 `packages/server/test/node-capacity.test.mjs`，补充 `packages/server/test/ssh-pool.test.mjs`、`packages/web/test/chat-queues.test.mjs`，更新 `PROJECT_STATUS.md` 和本文件。
 
 **第二轮第 6 项，前端分块，基于 `3e99e2e`。**
 
@@ -99,6 +112,12 @@
 
 ## 3. 已运行验证与真实结果
 
+**设备并发，Node 22.24.0。** 容器内 `bash .git/ovis-history/check.sh` 三包源码映射 tsc --noEmit 通过。`TMPDIR="$PWD/.git/ovis-capacity" HUB_DATA_DIR="$PWD/.git/ovis-capacity/data" node --experimental-transform-types --import ./.git/ovis-history/source.mjs --test --test-reporter=spec --test-concurrency=1 packages/{server,web}/test/*.test.mjs` 共 106 项，104 通过、0 失败、2 项学习 Python 集成因缺 python3 跳过。POSIX 发现命令 sh -n 和 git diff --check 通过。
+
+- Fastify inject、内存 SQLite、真实调度与连接池、替换 ssh2 传输。2 工作区、4 Agent、10 对话的 1/2/4/8 档改前改后实测峰值均为 1/2/4/8。2 升 8 不结束已有任务，改前 100 ms 后仍为 2，改后 PATCH 至下一次 setImmediate 在 8.33 ms 时已达 8。8 降 1 无中断。32 个并行 CLI 使用 7 条流连接，通道分配为 5/5/5/5/5/5/2，另有独立控制连接。验证多设备并行、同会话隔离、协同循环拒绝、取消竞态、停止重试、断线和异常释放。
+- 12 GiB、8 核模拟节点，10 个对话，每批保持 30 ms，预热后 7 次总耗时中位数 192.40 → 87.26 ms，自动上限 2 → 6，5 批 → 2 批。手动 11 重连后改前变 2，改后仍为 11。临时 SQLite 文件验证重新打开、旧库默认值识别、手动值等于推荐值仍锁定和恢复自动。最初旧库报 `no such column: mem_total_mb`，已补兼容迁移并复测。
+- Chromium、Vite 开发模式、双标签页、真实 SSE 和模拟 SSH。两种主题在 1440×900 和 360×800 下通过步进、输入、恢复自动、主对话及协同排队取消、刷新与强制断线恢复。调额期间设备列表 GET 无新增。10 对话突发提交，功能初版逐帧更新最长任务深/浅 1095/1088 ms，最终版 253/296 ms，仍有长任务。初次定位器重复匹配历史取消记录、旧 Vite 缓存及禁用开发 WebSocket 的测试问题已修正，用独立缓存重新验证。断流时可见预期网络报错。临时脚本和日志在 `.git/ovis-capacity/`，不入库。
+
 - 前端分块在 `3e99e2e` 独立快照中仅叠加本批 8 个前端文件。Node 22.24.0 三包源码映射 `tsc --noEmit` 通过，串行源码回归 86 项中 84 通过、0 失败、2 项因缺少 Python 3 跳过。新增测试修前观察到空对话加载三个模块，修后按需渲染与 xterm 入口检查均通过。
 - Chromium 两种主题，预热 Vite 开发依赖后用新页面对比，空对话非 API 请求均从 66 降至 42。纯文本用户消息不加载 Markdown。验证了公式、高亮、历史预览、协同草稿、终端加载中取消、重新打开保留标签、模拟 WebSocket 下 DECRQM 应答。阻断分块请求时曾复现白屏，修后保留聊天和输入框。400 条同时间戳消息，切换和 SSE 阅读位移 0px，补页偏差约 0.17px，编辑、分支和回滚通过。仅做容器内源码验证，生产包大小和旧告警待 Hub 复测。
 
@@ -143,6 +162,14 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
+**本轮隔离验收结束。** 以下实机步骤仅在用户授权的 Hub 环境中进行。当前隔离容器无需执行。
+
+1. 先执行 `git status -sb && git log -5 --oneline`，确认保留并发改动及并行分块成果。在 Hub 独立目录用 Node 22.13+ 执行 `npm run build && node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs`，使用独立临时 HUB_DATA_DIR。
+2. 如有获准的测试设备，在独立工作区复测各档真实进程峰值、低内存保护、SSH 服务端通道限制、断网清理及上下游配额，记录生产前端长任务。
+3. 保持其他优化暂停。未经要求不要部署、重启、推送或操作生产数据库。
+
+下列旧任务仅作历史记录。
+
 学习功能的第一步是在有权限的 Linux Hub 独立目录运行下方构建及串行测试，核实两个 Python 用例均执行。第二步按 `docs/learning.md` 选择可信模型，用临时课程验证 AI 出题、Python 运行、改错、交卷后复跑与反馈。第三步确认无误后再按用户要求安排发布。保留并行附件改动，两个方向在路由、聊天页及交接文档中有共同文件。
 
 学习陪练的下一步在 Linux Hub 独立工作目录完成。先确认 Python 3、libseccomp2、Node 22.13+，运行 `npm run build && node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs`，确认 Python 用例没有跳过。按 [使用文档](docs/learning.md) 使用临时学习目录和独立 HUB_DATA_DIR 演练真实脚本与可信模型。以下是原任务的后续事项。
@@ -154,6 +181,10 @@
 3. 将 Hub 构建及回归结果追加到 `PROJECT_STATUS.md`，更新交接状态。
 
 ## 5. 关键约束与已排雷结论
+
+- 同一设备按 nodeId 共享额度。分子为占用执行槽的任务，含准备、停止清理阶段。等待者不占槽。长连接每条最多 5 个流通道，按需顺序建连。控制命令最多并行 4 条，可能影响冷启动。服务器策略、外部服务配额和资源余量会影响实际吞吐。传输中断后无法确认远端进程是否存活，禁止盲目重放。
+- 旧库没有记录模式。一次性迁移只将有内存记录且恰好匹配旧自动档的值视为自动，旧手动值若恰好同档也会归入自动。此后显式设置即锁定。手动可超出推荐值，低内存设备建议保持自动。只持久化配置，运行队列仍在进程内。
+- 仅本地临时文件、内存库、模拟 SSH 和容器回环测试。未构建生产包、访问其他设备、操作运行库、部署或重启。
 
 - 导师可以选 Ovis 已保存的兼容 HTTP 配置或 LEARN_MODEL 默认服务，不调用普通聊天的远程 CLI。切换配置会影响同一课程目录的其他对话。验证不向真实服务发送数据，不访问主机或其他节点。内联代码只在原受限运行器执行，禁止缺少依赖时绕过限制。未提交草稿只存当前标签页，测评批改失败后可重交。
 

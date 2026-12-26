@@ -1,6 +1,6 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, memo, Suspense, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, Cpu, Lock, PanelLeftOpen, Pencil, PlugZap, Radar, RefreshCw, Rocket, Server, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
+import { Check, Cpu, Lock, Minus, PanelLeftOpen, Pencil, PlugZap, Plus, Radar, RefreshCw, Rocket, Server, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
 import type { AgentType, NodeRecord } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
@@ -13,14 +13,87 @@ const DeployPanel = lazy(() => import('../components/DeployPanel').then((m) => (
 
 const ALL_AGENTS: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
 
-export function FleetPage({
+function ConcurrencyControl({ node }: { node: NodeRecord }) {
+  const capacity = useAppStore(s => s.capacities[node.id]);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const limit = node.maxConcurrency;
+  const queued = capacity?.queued.length ?? 0;
+  const autoLabel = `自动 ${node.recommendedConcurrency}`;
+
+  const save = async (value: number | null) => {
+    setDraft(null);
+    if (saving || (value === null ? node.concurrencyAuto : value === limit && !node.concurrencyAuto)) return;
+    const { showToast, upsertNodeLocal } = useAppStore.getState();
+    if (value !== null && (!Number.isInteger(value) || value < 1 || value > 32)) {
+      showToast('并发上限为 1–32');
+      return;
+    }
+    setSaving(true);
+    try {
+      const { node: updated } = await api.patchNode(node.id, { maxConcurrency: value });
+      // A newer SSE frame (possibly from another tab) wins over a late response.
+      if (useAppStore.getState().nodes.find(n => n.id === node.id) === node) upsertNodeLocal(updated);
+    } catch (err) {
+      showToast(`设置失败 · ${(err as Error).message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const stepClass = 'flex h-7 w-7 shrink-0 whitespace-nowrap items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 disabled:opacity-30 enabled:cursor-pointer';
+  return (
+    <div role="group" aria-label={`${node.name} 并发`} className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+      <div className="flex items-center gap-1.5 whitespace-nowrap">
+        <span className="text-zinc-400">并发</span>
+        <span className="font-medium text-zinc-100">{capacity?.running ?? 0}/{limit}</span>
+        {queued > 0 && <span className="text-[11px] text-amber-400">排队 {queued}</span>}
+      </div>
+      <div className="flex items-center gap-1.5">
+        <button type="button" aria-label="恢复自动推荐" title={`恢复自动推荐 · ${node.recommendedConcurrency}`}
+          onPointerDown={e => e.preventDefault()}
+          aria-pressed={node.concurrencyAuto} disabled={saving || node.concurrencyAuto}
+          onClick={() => void save(null)}
+          className={`h-7 shrink-0 whitespace-nowrap rounded-lg px-2 text-[11px] transition-colors ${node.concurrencyAuto
+            ? 'ovis-active-chip text-zinc-200' : 'cursor-pointer text-zinc-400 hover:text-zinc-100'}`}>
+          {autoLabel}
+        </button>
+        <div className="ovis-tonal-well flex items-center rounded-lg">
+          <button type="button" className={stepClass} aria-label="减少并发" disabled={saving || Number(draft || limit) <= 1}
+            onPointerDown={e => e.preventDefault()} onClick={() => void save(Number(draft || limit) - 1)}><Minus className="h-3.5 w-3.5" /></button>
+          <input type="text" inputMode="numeric" role="spinbutton" aria-label="并发上限"
+            aria-valuemin={1} aria-valuemax={32} aria-valuenow={Number(draft || limit)}
+            value={draft ?? limit} disabled={saving} maxLength={2}
+            onFocus={e => e.currentTarget.select()}
+            onChange={e => { if (/^\d*$/.test(e.target.value)) setDraft(e.target.value); }}
+            onBlur={() => { if (draft !== null) void save(Number(draft)); }}
+            onKeyDown={e => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+              if (e.key === 'Escape') setDraft(null);
+              if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                e.preventDefault();
+                setDraft(String(Math.max(1, Math.min(32, Number(draft || limit) + (e.key === 'ArrowUp' ? 1 : -1)))));
+              }
+            }}
+            className="h-6 w-6 rounded bg-transparent text-center font-medium text-zinc-100 outline-none select-text focus:ring-1 focus:ring-sky-400/60" />
+          <button type="button" className={stepClass} aria-label="增加并发" disabled={saving || Number(draft || limit) >= 32}
+            onPointerDown={e => e.preventDefault()} onClick={() => void save(Number(draft || limit) + 1)}><Plus className="h-3.5 w-3.5" /></button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export const FleetPage = memo(function FleetPage({
   onOpenConnect,
   onOpenMobileMenu,
 }: {
   onOpenConnect: () => void;
   onOpenMobileMenu?: () => void;
 }) {
-  const { nodes, configSubTab, setConfigSubTab, upsertNodeLocal, removeNodeLocal, showToast } = useAppStore();
+  const nodes = useAppStore(s => s.nodes);
+  const configSubTab = useAppStore(s => s.configSubTab);
+  const { setConfigSubTab, upsertNodeLocal, removeNodeLocal, showToast } = useAppStore.getState();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editingAgentsId, setEditingAgentsId] = useState<string | null>(null);
@@ -234,7 +307,7 @@ export function FleetPage({
         />
       ) : (
         <div
-          className={`grid grid-cols-1 gap-4 md:grid-cols-2 ${
+          className={`grid grid-cols-1 gap-4 lg:grid-cols-2 ${
             nodes.length === 4 ? 'xl:grid-cols-2' : 'xl:grid-cols-3'
           }`}
         >
@@ -356,6 +429,8 @@ export function FleetPage({
                       </div>
                     </div>
 
+                    <ConcurrencyControl node={node} />
+
                     <div>
                       <div className="mb-2 flex items-center justify-between text-[11px] text-zinc-500">
                         <span>可用 Agent</span>
@@ -476,4 +551,4 @@ export function FleetPage({
       />
     </div>
   );
-}
+});

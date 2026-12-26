@@ -3,6 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { refreshNodeCapacity } from '../chat/node-scheduler.js';
 import { chatTurnLabel } from '@agenthub/shared';
 import type { StudySession } from '../learning/types.js';
 import type {
@@ -75,7 +76,16 @@ export interface ReplayMessageLite {
   content: string;
 }
 
+// Reserve roughly 2 GiB per CLI on larger machines. Retain the edge-device
+// limit and avoid scaling on RAM alone when the CPU probe is unavailable.
+export function recommendedConcurrency(mb: number | null, cores: number | null, lowMemory: boolean) {
+  if (lowMemory || !mb || mb < 2048) return 1;
+  return Math.min(32, cores || 4, Math.max(2, Math.round(mb / 2048)));
+}
+
 function rowToNode(row: Record<string, unknown>, live?: LiveNodeTelemetry): NodeRecord {
+  const memTotalMb = live ? live.memTotalMb : row.mem_total_mb == null ? null : Number(row.mem_total_mb);
+  const cpuCores = row.cpu_cores == null ? null : Number(row.cpu_cores);
   return {
     id: String(row.id),
     name: String(row.name),
@@ -86,12 +96,15 @@ function rowToNode(row: Record<string, unknown>, live?: LiveNodeTelemetry): Node
     tags: parseJson<string[]>(row.tags_json, []),
     agents: parseJson<string[]>(row.agents_json, ['agy']),
     maxConcurrency: Number(row.max_concurrency),
+    concurrencyAuto: Boolean(row.concurrency_auto),
+    recommendedConcurrency: recommendedConcurrency(memTotalMb, cpuCores, Boolean(row.low_memory_mode)),
+    cpuCores,
     minFreeMemMb: Number(row.min_free_mem_mb),
     lowMemoryMode: Boolean(row.low_memory_mode),
     isolated: Boolean(row.isolated),
     worktreeRoot: String(row.worktree_root || '~/agenthub'),
     status: live ? live.status : (String(row.status) as NodeStatus),
-    memTotalMb: live ? live.memTotalMb : row.mem_total_mb == null ? null : Number(row.mem_total_mb),
+    memTotalMb,
     memAvailMb: live ? live.memAvailMb : row.mem_avail_mb == null ? null : Number(row.mem_avail_mb),
     loadAvg: live ? live.loadAvg : row.load_avg == null ? null : String(row.load_avg),
     hasTmux: live ? live.hasTmux : Boolean(row.has_tmux),
@@ -223,6 +236,9 @@ export class HubStore {
       'ALTER TABLE chat_messages ADD COLUMN usage_json TEXT',
       'ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0',
       "ALTER TABLE conversations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''",
+      'ALTER TABLE nodes ADD COLUMN max_concurrency INTEGER NOT NULL DEFAULT 1',
+      'ALTER TABLE nodes ADD COLUMN mem_total_mb INTEGER',
+      'ALTER TABLE nodes ADD COLUMN cpu_cores INTEGER',
       'ALTER TABLE nodes ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE workspaces ADD COLUMN learning INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE message_requests ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0',
@@ -233,6 +249,16 @@ export class HubStore {
         const msg = err instanceof Error ? err.message : String(err);
         if (!/duplicate column/i.test(msg)) throw err;
       }
+    }
+    // Legacy rows had no override flag. Only recognize the old quick-connect
+    // default when RAM was probed. Preserve every other saved limit.
+    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('nodes') WHERE name='concurrency_auto'").get()) {
+      this.runInTx(() => {
+        this.db.exec(`ALTER TABLE nodes ADD COLUMN concurrency_auto INTEGER NOT NULL DEFAULT 1;
+          UPDATE nodes SET concurrency_auto = CASE WHEN mem_total_mb > 0 AND
+            max_concurrency = CASE WHEN mem_total_mb < 2048 THEN 1 WHEN mem_total_mb >= 16384 THEN 4 ELSE 2 END
+            THEN 1 ELSE 0 END;`);
+      });
     }
     // Backfill legacy message_requests rows so maintenance can prune them after the retention window
     this.db.prepare('UPDATE message_requests SET created_at = ? WHERE created_at = 0').run(Date.now());
@@ -572,11 +598,16 @@ export class HubStore {
   }): NodeRecord {
     const now = Date.now();
     const existing = this.getNode(input.id);
+    const auto = input.maxConcurrency === undefined && (existing?.concurrencyAuto ?? true);
+    const lowMemory = input.lowMemoryMode ?? existing?.lowMemoryMode ?? false;
+    const limit = auto
+      ? recommendedConcurrency(existing?.memTotalMb ?? null, existing?.cpuCores ?? null, lowMemory)
+      : input.maxConcurrency ?? existing!.maxConcurrency;
     if (existing) {
       this.stmt(
         `UPDATE nodes SET
           name = ?, host = ?, port = ?, username = ?, private_key_path = ?,
-          tags_json = ?, agents_json = ?, max_concurrency = ?, min_free_mem_mb = ?,
+          tags_json = ?, agents_json = ?, max_concurrency = ?, concurrency_auto = ?, min_free_mem_mb = ?,
           low_memory_mode = ?, isolated = ?, worktree_root = ?
          WHERE id = ?`,
       ).run(
@@ -587,7 +618,7 @@ export class HubStore {
         input.privateKeyPath ?? existing.privateKeyPath,
         JSON.stringify(input.tags ?? existing.tags),
         JSON.stringify(input.agents ?? existing.agents),
-        input.maxConcurrency ?? existing.maxConcurrency,
+        limit, auto ? 1 : 0,
         input.minFreeMemMb ?? existing.minFreeMemMb,
         (input.lowMemoryMode ?? existing.lowMemoryMode) ? 1 : 0,
         (input.isolated ?? existing.isolated) ? 1 : 0,
@@ -598,8 +629,8 @@ export class HubStore {
       this.stmt(
         `INSERT INTO nodes (
           id, name, host, port, username, private_key_path, tags_json, agents_json,
-          max_concurrency, min_free_mem_mb, low_memory_mode, isolated, worktree_root, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          max_concurrency, concurrency_auto, min_free_mem_mb, low_memory_mode, isolated, worktree_root, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         input.id,
         input.name,
@@ -609,7 +640,7 @@ export class HubStore {
         input.privateKeyPath ?? '',
         JSON.stringify(input.tags ?? []),
         JSON.stringify(input.agents ?? ['agy']),
-        input.maxConcurrency ?? 1,
+        limit, auto ? 1 : 0,
         input.minFreeMemMb ?? 180,
         input.lowMemoryMode ? 1 : 0,
         input.isolated ? 1 : 0,
@@ -617,26 +648,33 @@ export class HubStore {
         now,
       );
     }
+    if (existing && limit !== existing.maxConcurrency) refreshNodeCapacity(this, input.id);
     return this.getNode(input.id)!;
   }
 
   patchNode(
     id: string,
-    patch: Partial<{ name: string; tags: string[]; agents: string[]; maxConcurrency: number; lowMemoryMode: boolean; isolated: boolean }>,
+    patch: Partial<{ name: string; tags: string[]; agents: string[]; maxConcurrency: number | null; lowMemoryMode: boolean; isolated: boolean }>,
   ): NodeRecord | null {
     const existing = this.getNode(id);
     if (!existing) return null;
+    const auto = patch.maxConcurrency === undefined ? existing.concurrencyAuto : patch.maxConcurrency === null;
+    const lowMemory = patch.lowMemoryMode ?? existing.lowMemoryMode;
+    const limit = auto
+      ? recommendedConcurrency(existing.memTotalMb, existing.cpuCores, lowMemory)
+      : patch.maxConcurrency ?? existing.maxConcurrency;
     this.stmt(
-      `UPDATE nodes SET name = ?, tags_json = ?, agents_json = ?, max_concurrency = ?, low_memory_mode = ?, isolated = ? WHERE id = ?`,
+      `UPDATE nodes SET name = ?, tags_json = ?, agents_json = ?, max_concurrency = ?, concurrency_auto = ?, low_memory_mode = ?, isolated = ? WHERE id = ?`,
     ).run(
       patch.name ?? existing.name,
       JSON.stringify(patch.tags ?? existing.tags),
       JSON.stringify(patch.agents ?? existing.agents),
-      patch.maxConcurrency ?? existing.maxConcurrency,
-      (patch.lowMemoryMode ?? existing.lowMemoryMode) ? 1 : 0,
+      limit, auto ? 1 : 0,
+      lowMemory ? 1 : 0,
       (patch.isolated ?? existing.isolated) ? 1 : 0,
       id,
     );
+    if (limit !== existing.maxConcurrency) refreshNodeCapacity(this, id);
     return this.getNode(id);
   }
 
@@ -649,6 +687,7 @@ export class HubStore {
     id: string,
     probe: {
       status: NodeStatus;
+      cpuCores?: number;
       memTotalMb?: number | null;
       memAvailMb?: number | null;
       loadAvg?: string | null;
@@ -663,6 +702,10 @@ export class HubStore {
     const prevLive = this.liveNodeTelemetry.get(id);
 
     const nextMemTotal = probe.memTotalMb ?? existing.memTotalMb;
+    const cpuCores = probe.cpuCores && Number.isSafeInteger(probe.cpuCores) && probe.cpuCores > 0
+      ? probe.cpuCores : existing.cpuCores;
+    const recommended = recommendedConcurrency(nextMemTotal, cpuCores, existing.lowMemoryMode);
+    const limit = existing.concurrencyAuto ? recommended : existing.maxConcurrency;
     const nextMemAvail = probe.memAvailMb ?? existing.memAvailMb;
     const nextLoad = probe.loadAvg ?? existing.loadAvg;
     const nextHasTmux = probe.hasTmux === undefined ? existing.hasTmux : probe.hasTmux;
@@ -682,6 +725,8 @@ export class HubStore {
       existing.status !== probe.status ||
       existing.lastError !== nextLastError ||
       existing.hasTmux !== nextHasTmux ||
+      cpuCores !== existing.cpuCores ||
+      limit !== existing.maxConcurrency ||
       existing.memTotalMb !== nextMemTotal ||
       memDelta >= memThreshold ||
       now - lastPersistedAt >= throttleMs;
@@ -689,7 +734,7 @@ export class HubStore {
     if (mustPersist) {
       this.stmt(
         `UPDATE nodes SET
-          status = ?,
+          status = ?, cpu_cores = ?, max_concurrency = ?,
           mem_total_mb = COALESCE(?, mem_total_mb),
           mem_avail_mb = COALESCE(?, mem_avail_mb),
           load_avg = COALESCE(?, load_avg),
@@ -698,7 +743,7 @@ export class HubStore {
           last_seen_at = CASE WHEN ? = 'online' THEN ? ELSE last_seen_at END
          WHERE id = ?`,
       ).run(
-        probe.status,
+        probe.status, cpuCores, limit,
         probe.memTotalMb ?? null,
         probe.memAvailMb ?? null,
         probe.loadAvg ?? null,
@@ -723,9 +768,13 @@ export class HubStore {
       dirty: !mustPersist,
     };
     this.liveNodeTelemetry.set(id, live);
+    if (limit !== existing.maxConcurrency) refreshNodeCapacity(this, id);
 
     return {
       ...existing,
+      cpuCores,
+      maxConcurrency: limit,
+      recommendedConcurrency: recommended,
       status: live.status,
       memTotalMb: live.memTotalMb,
       memAvailMb: live.memAvailMb,

@@ -1,3 +1,4 @@
+import { POSIX_RESOURCES } from './resource-probe.js';
 import { Client } from 'ssh2';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -115,40 +116,18 @@ function authorizeKeyWithPassword(opts: {
 export const DISCOVERY_SCRIPT = `
 [ -f "$HOME/.profile" ] && . "$HOME/.profile" 2>/dev/null || true
 export PATH="$HOME/.local/bin:$HOME/.local/node/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:$HOME/.cargo/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:$PATH"
-for d in "$HOME"/.nvm/versions/node/*/bin /home/*/.local/bin "$APPDATA/npm" "$USERPROFILE/.local/bin" "$USERPROFILE/scoop/shims" "/c/Program Files/nodejs"; do
-  [ -d "$d" ] && export PATH="$d:$PATH"
-done
+for d in "$HOME"/.nvm/versions/node/*/bin /home/*/.local/bin "$APPDATA/npm" "$USERPROFILE/.local/bin" "$USERPROFILE/scoop/shims" "/c/Program Files/nodejs"; do [ -d "$d" ] && export PATH="$d:$PATH"; done
 HOST_NAME=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo host)
-MEM_TOTAL=$(awk '/MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null)
-[ -z "$MEM_TOTAL" ] && command -v sysctl >/dev/null 2>&1 && MEM_TOTAL=$(sysctl -n hw.memsize 2>/dev/null | awk '{print int($1/1048576)}')
-MEM_AVAIL=$(awk '/MemAvailable:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null)
-[ -z "$MEM_AVAIL" ] && MEM_AVAIL=$(awk '/MemFree:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null)
-MEM_TOTAL=\${MEM_TOTAL:-0}
-MEM_AVAIL=\${MEM_AVAIL:-$MEM_TOTAL}
-LOAD=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || echo "0 0 0")
-CORES=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
-CORES=\${CORES:-1}
-HAS_TMUX=0
-command -v tmux >/dev/null 2>&1 && HAS_TMUX=1
+${POSIX_RESOURCES}
 HAS_GPU=0
-if command -v nvidia-smi >/dev/null 2>&1; then
-  timeout 3 nvidia-smi -L >/dev/null 2>&1 && HAS_GPU=1
-fi
+if command -v nvidia-smi >/dev/null 2>&1; then timeout 3 nvidia-smi -L >/dev/null 2>&1 && HAS_GPU=1; fi
 AGENTS=""
-for a in agy claude codex penguin; do
-  if command -v "$a" >/dev/null 2>&1 || command -v "$a.cmd" >/dev/null 2>&1 || command -v "$a.exe" >/dev/null 2>&1; then
-    AGENTS="\${AGENTS}\${AGENTS:+,}\$a"
-  fi
-done
+for a in agy claude codex penguin; do if command -v "$a" >/dev/null 2>&1 || command -v "$a.cmd" >/dev/null 2>&1 || command -v "$a.exe" >/dev/null 2>&1; then AGENTS="\${AGENTS}\${AGENTS:+,}$a"; fi; done
 OS_KIND="linux"
 UNAME_S=$(uname -s 2>/dev/null || echo "")
-case "$UNAME_S" in
-  Darwin*) OS_KIND="macos" ;;
-  MINGW*|MSYS*|CYGWIN*) OS_KIND="windows" ;;
-esac
-printf 'AGENTHUB_JSON:{"hostname":"%s","memTotalMb":%s,"memAvailMb":%s,"load":"%s","cores":%s,"hasTmux":%s,"hasGpu":%s,"agents":"%s","os":"%s"}\n' \
-  "$HOST_NAME" "$MEM_TOTAL" "$MEM_AVAIL" "$LOAD" "$CORES" "$HAS_TMUX" "$HAS_GPU" "$AGENTS" "$OS_KIND"
-`;
+case "$UNAME_S" in Darwin*) OS_KIND="macos" ;; MINGW*|MSYS*|CYGWIN*) OS_KIND="windows" ;; esac
+printf 'AGENTHUB_JSON:{"hostname":"%s","memTotalMb":%s,"memAvailMb":%s,"load":"%s","cores":%s,"hasTmux":%s,"hasGpu":%s,"agents":"%s","os":"%s"}\\n' "$HOST_NAME" "$MEM_TOTAL" "$MEM_AVAIL" "$LOAD" "$CORES" "$HAS_TMUX" "$HAS_GPU" "$AGENTS" "$OS_KIND"
+`.trim().split('\n').join('; ');
 
 interface RawDiscoveryPayload {
   hostname?: string;
@@ -232,6 +211,9 @@ export async function quickConnectNode(
     tags: input.tags || [],
     agents: ['agy'],
     maxConcurrency: 1,
+    concurrencyAuto: true,
+    recommendedConcurrency: 1,
+    cpuCores: null,
     minFreeMemMb: 180,
     lowMemoryMode: false,
     worktreeRoot: '~/agenthub',
@@ -276,7 +258,6 @@ export async function quickConnectNode(
 
   const memTotal = info.memTotalMb;
   const lowMemoryMode = memTotal > 0 && memTotal < 2048;
-  const maxConcurrency = lowMemoryMode ? 1 : memTotal >= 16384 ? 4 : 2;
   const minFreeMemMb = lowMemoryMode ? 160 : 512;
 
   const autoTags = new Set<string>(input.tags || []);
@@ -304,7 +285,6 @@ export async function quickConnectNode(
     privateKeyPath: keyPath,
     tags: Array.from(autoTags),
     agents: info.agents.length > 0 ? info.agents : ['agy'],
-    maxConcurrency,
     minFreeMemMb,
     lowMemoryMode,
   });
@@ -312,6 +292,7 @@ export async function quickConnectNode(
   const probed =
     store.updateNodeProbe(slugBase, {
       status: 'online',
+      cpuCores: info.cores,
       memTotalMb: info.memTotalMb,
       memAvailMb: info.memAvailMb,
       loadAvg: info.load,

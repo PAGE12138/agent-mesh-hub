@@ -9,6 +9,7 @@ import {
   FileText,
   GitFork,
   GraduationCap,
+  Hourglass,
   Loader2,
   Pencil,
   RefreshCw,
@@ -145,6 +146,7 @@ export const DelegationSummaryCard = memo(function DelegationSummaryCard({
   const runningList = sorted.filter((d) => d.status === 'running');
   const errorCount = sorted.filter((d) => d.status === 'error').length;
   const runningCount = runningList.length;
+  const queued = useAppStore(s => runningList.filter(d => s.waitingPeers[d.id]).length);
   const totalCount = sorted.length;
 
   const peers = useMemo(() => {
@@ -181,8 +183,9 @@ export const DelegationSummaryCard = memo(function DelegationSummaryCard({
   const visiblePeers = peers.slice(0, 3);
   const extraPeerCount = Math.max(0, peers.length - visiblePeers.length);
 
-  const summaryTitle =
-    runningCount > 0
+  const summaryTitle = queued > 0
+    ? `跨设备协同 · 排队 ${queued}${runningCount > queued ? ' · 执行中 ' + (runningCount - queued) : ''}`
+    : runningCount > 0
       ? agentSorted.length > 0
         ? `跨设备协同中 · ${agentSorted.length} 轮对话${sshSorted.length > 0 ? ` · ${sshSorted.length} 条命令` : ''}`
         : `跨机命令执行中 · ${runningCount}/${sshSorted.length}`
@@ -200,7 +203,9 @@ export const DelegationSummaryCard = memo(function DelegationSummaryCard({
     >
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1.5">
         <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-sky-400/12 text-sky-400">
-          {runningCount > 0 ? (
+          {queued && queued === runningCount ? (
+            <Hourglass className="h-3.5 w-3.5 text-amber-400" />
+          ) : runningCount > 0 ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : errorCount > 0 && errorCount === totalCount ? (
             <XCircle className="h-3.5 w-3.5 text-red-400" />
@@ -279,6 +284,10 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
   const [copied, setCopied] = useState(false);
   const node = nodes.find((n) => n.id === msg.nodeId);
   const study = msg.steps.some(step => step.id === 'study');
+  const waiting = useAppStore(s => {
+    const task = s.waitingChats[msg.conversationId];
+    return msg.status === 'streaming' && task?.messageId === msg.id ? task.reason : undefined;
+  });
 
   const handleCopy = () => {
     onCopy(msg.content);
@@ -293,7 +302,7 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
       transition={{ duration: 0.16 }}
       className="group space-y-2.5"
     >
-      <div className="flex items-center gap-2 text-[13px]">
+      <div className="flex flex-wrap items-center gap-2 text-[13px]">
         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-white/[0.05]">
           {study ? <GraduationCap className="h-4 w-4 text-sky-400" /> : <AgentIcon agent={msg.agent} className="h-4 w-4" />}
         </div>
@@ -301,21 +310,25 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
         <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-zinc-400">
           {study ? msg.model : msg.agent}
         </span>
-        {msg.status === 'streaming' && (
+        {waiting ? (
+          <span role="status" className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-amber-400">
+            <Hourglass className="h-3 w-3" /> {waiting === 'session' ? '等待会话' : '等待设备资源'}
+          </span>
+        ) : msg.status === 'streaming' && (
           <span className="inline-flex items-center gap-1 text-[11.5px] text-sky-400">
             <Loader2 className="h-3 w-3 animate-spin" /> 执行中
           </span>
         )}
       </div>
 
-      <AgentActivityFeed
+      {!waiting && <AgentActivityFeed
         steps={msg.steps}
         isStreaming={msg.status === 'streaming'}
         totalDurationMs={msg.durationMs}
         contentLength={msg.content.length}
         onAbort={onAbort}
         onRetryStalled={onRetryStalled ? () => onRetryStalled(msg) : undefined}
-      />
+      />}
 
       {relatedDelegations.length > 0 && (
         <div className="ml-8">
@@ -345,7 +358,7 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
             onOpenArtifact={study ? undefined : onOpenArtifact}
             onPreviewImage={onPreviewImage}
           />
-        ) : msg.status === 'streaming' ? (
+        ) : !waiting && msg.status === 'streaming' ? (
           <div className="flex items-center gap-2.5 py-1 text-xs text-zinc-400">
             <span className="ovis-think-dots" aria-hidden="true"><i /><i /><i /></span>
             <span>{study ? '正在核对学习资料…' : '正在等待远端 Agent 返回内容...'}</span>

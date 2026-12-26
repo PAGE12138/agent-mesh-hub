@@ -1,3 +1,4 @@
+import { POSIX_RESOURCES } from './resource-probe.js';
 import type { NodeRecord } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from './node-pool.js';
@@ -5,19 +6,12 @@ import { hubEvents } from '../events.js';
 import { extractMarkedJson, isWindowsNode, WINDOWS_PROBE_CMD } from './windows-ps.js';
 
 const PROBE_CMD = `
-MEM_TOTAL=$(awk '/MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null)
-[ -z "$MEM_TOTAL" ] && command -v sysctl >/dev/null 2>&1 && MEM_TOTAL=$(sysctl -n hw.memsize 2>/dev/null | awk '{print int($1/1048576)}')
-MEM_AVAIL=$(awk '/MemAvailable:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null)
-[ -z "$MEM_AVAIL" ] && MEM_AVAIL=$(awk '/MemFree:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null)
-MEM_TOTAL=\${MEM_TOTAL:-0}
-MEM_AVAIL=\${MEM_AVAIL:-$MEM_TOTAL}
-LOAD=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || echo "0 0 0")
-HAS_TMUX=0
-command -v tmux >/dev/null 2>&1 && HAS_TMUX=1
-printf 'AGENTHUB_JSON:{"memTotalMb":%s,"memAvailMb":%s,"load":"%s","hasTmux":%s}\\n' "$MEM_TOTAL" "$MEM_AVAIL" "$LOAD" "$HAS_TMUX"
+${POSIX_RESOURCES}
+printf 'AGENTHUB_JSON:{"memTotalMb":%s,"memAvailMb":%s,"load":"%s","hasTmux":%s,"cores":%s}\\n' "$MEM_TOTAL" "$MEM_AVAIL" "$LOAD" "$HAS_TMUX" "$CORES"
 `.trim().split('\n').join('; ');
 
 interface ProbePayload {
+  cores?: number;
   memTotalMb: number;
   memAvailMb: number;
   load: string;
@@ -56,6 +50,7 @@ export async function probeNode(
       node.id,
       {
         status: 'online',
+        cpuCores: parsed.cores,
         memTotalMb: Number(parsed.memTotalMb || 0),
         memAvailMb: Number(parsed.memAvailMb || 0),
         loadAvg: parsed.load || '0 0 0',

@@ -1,3 +1,4 @@
+import { pipeline } from 'node:stream/promises';
 import { randomBytes } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -326,34 +327,17 @@ async function uploadAttachmentsViaSftp(
   remoteDir: string,
   winNode: boolean,
   files: ResolvedAttachment[],
+  signal?: AbortSignal,
 ): Promise<void> {
   if (files.length === 0) return;
   let sftpDir = remoteDir.replace(/\\/g, '/').replace(/\/+$/, '');
   if (winNode && /^[a-zA-Z]:\//.test(sftpDir)) sftpDir = `/${sftpDir}`;
-  const session = await conn.openSftp();
+  const session = await conn.openSftp(0, signal);
   try {
     for (const f of files) {
       const targetPath = `${sftpDir}/${f.remoteName}`;
-      await new Promise<void>((resolve, reject) => {
-        const rs = createReadStream(f.localPath);
-        const ws = session.sftp.createWriteStream(targetPath);
-        let settled = false;
-        const done = (err?: Error | null) => {
-          if (settled) return;
-          settled = true;
-          if (err) {
-            try { rs.destroy(); } catch {}
-            try { ws.destroy(); } catch {}
-            reject(err);
-          } else {
-            resolve();
-          }
-        };
-        rs.on('error', done);
-        ws.on('error', done);
-        ws.on('close', () => done(null));
-        rs.pipe(ws);
-      });
+      signal?.throwIfAborted();
+      await pipeline(createReadStream(f.localPath), session.sftp.createWriteStream(targetPath), { signal });
     }
   } finally {
     session.release();
@@ -459,7 +443,6 @@ function buildSystemPrompt(opts: {
 }
 
 interface HeadlessOptions {
-  nested?: boolean;
   store: HubStore;
   pools: SshPoolManager;
   node: NodeRecord;
@@ -481,11 +464,31 @@ interface HeadlessOptions {
 }
 
 export function runHeadlessAgent(opts: HeadlessOptions): Promise<HeadlessRunResult> {
-  return withNodeCapacity(opts.store, opts.node.id, opts.signal, !!opts.nested, () =>
-    executeHeadless({ ...opts, node: opts.store.getNode(opts.node.id)! }));
+  const { conversationId, messageId, remoteSessionId, agent } = opts;
+  return withNodeCapacity(opts.store, opts.node.id, opts.signal, false,
+    bindSession => executeHeadlessInSlot(opts, bindSession), {
+      conversationId, messageId, agent, lock: 'chat:' + conversationId, sessionId: () => remoteSessionId,
+    });
 }
 
-async function executeHeadless(opts: HeadlessOptions): Promise<HeadlessRunResult> {
+// Delegations hold a single reservation across session lookup and stale-session retry.
+export async function executeHeadlessInSlot(
+  input: HeadlessOptions, bindSession: (sid: string) => void,
+): Promise<HeadlessRunResult> {
+  input.signal?.throwIfAborted();
+  const node = input.store.getNode(input.node.id);
+  if (!node) throw new Error('设备已删除');
+  const opts = {
+    ...input, node,
+    callbacks: {
+      ...input.callbacks,
+      onSessionId(sid: string) {
+        if (input.signal?.aborted) return;
+        bindSession(sid);
+        input.callbacks.onSessionId?.(sid);
+      },
+    },
+  };
   const startedAt = Date.now();
   const runId = randomBytes(5).toString('hex');
   const tmpDir = `/tmp/agenthub-chat/${runId}`;
@@ -550,7 +553,7 @@ async function executeHeadless(opts: HeadlessOptions): Promise<HeadlessRunResult
     {
       id: 'ssh-init',
       kind: 'info',
-      title: `SSH 已连接 ${opts.node.name}，正在启动 ${opts.agent}${model ? ` (${model})` : ''}`,
+      title: `正在启动 ${opts.node.name} · ${opts.agent}${model ? ` (${model})` : ''}`,
       status: 'running',
       ts: Date.now(),
     },
@@ -772,6 +775,8 @@ async function executeHeadless(opts: HeadlessOptions): Promise<HeadlessRunResult
   let compactFinalized = false;
   const winNode = isWindowsNode(opts.node);
   const internalAbort = new AbortController();
+  let launched = false;
+  let stopping: Promise<unknown> | undefined;
   const killRemoteProcess = () => {
     if (winNode) {
       const psKill = `
@@ -781,20 +786,19 @@ if (Test-Path $pf) {
   if ($p) { & taskkill /PID $p /T /F 2>$null | Out-Null }
 }
 `;
-      void conn.exec(encodePowerShell(psKill, false), { timeoutMs: 5000 }).catch(() => {});
-      return;
+      return conn.exec(encodePowerShell(psKill, false), { timeoutMs: 5000, urgent: true }).catch(() => {});
     }
     const pidFile = shellQuote(`${tmpDir}/pid`);
-    void conn
+    return conn
       .exec(
         `PID=$(cat ${pidFile} 2>/dev/null || true); if [ -n "$PID" ]; then pkill -TERM -P "$PID" 2>/dev/null || true; kill -TERM -- -"$PID" "$PID" 2>/dev/null || true; sleep 0.2; pkill -KILL -P "$PID" 2>/dev/null || true; kill -KILL -- -"$PID" "$PID" 2>/dev/null || true; fi`,
-        { timeoutMs: 5000 },
+        { timeoutMs: 5000, urgent: true },
       )
       .catch(() => {});
   };
   const onParentAbort = () => {
     internalAbort.abort();
-    killRemoteProcess();
+    if (launched && !terminalReceived) stopping = killRemoteProcess();
   };
 
   try {
@@ -802,6 +806,15 @@ if (Test-Path $pf) {
       if (opts.signal.aborted) onParentAbort();
       else opts.signal.addEventListener('abort', onParentAbort);
     }
+
+    opts.signal?.throwIfAborted();
+    emit(false);
+    const prepare = async (cmd: string, options: { stdin?: string; timeoutMs: number }) => {
+      opts.signal?.throwIfAborted();
+      const res = await conn.exec(cmd, { ...options, signal: opts.signal });
+      if (res.code !== 0) throw new Error(`任务准备失败 (exit ${res.code}): ${cleanStderr(res.stderr).slice(0, 300)}`);
+      return res;
+    };
 
     const applyNonNativeCompact = () => {
       if (compactFinalized) return;
@@ -860,21 +873,13 @@ if (Test-Path $pf) {
         }, 2000);
 
         if (opts.agent === 'codex' && !codexSawLastTokenCount && sessionId) {
-          void ensureCodexUsageFetched(sessionId).finally(() => {
-            if (!opts.signal?.aborted) {
-              applyNonNativeCompact();
-              emit(true);
-            }
-          });
-          return;
-        }
-
-        if (!opts.signal?.aborted) {
+          void ensureCodexUsageFetched(sessionId);
+        } else if (!opts.signal?.aborted) {
           applyNonNativeCompact();
-          emit(true);
         }
-      } else if (!opts.signal?.aborted) {
-        emit(true);
+        // Surface the output now, but keep the conversation busy until SSH
+        // closes and session/usage updates have finished.
+        if (!opts.signal?.aborted) emit(false);
       }
     };
 
@@ -916,8 +921,8 @@ if (Test-Path $pf) {
     }
 
     if (!winNode && resolvedAtts.length > 0) {
-      await conn.exec(`mkdir -p ${shellQuote(tmpDir)}`, { timeoutMs: 8000 });
-      await uploadAttachmentsViaSftp(conn, tmpDir, false, resolvedAtts);
+      await prepare(`mkdir -p ${shellQuote(tmpDir)}`, { timeoutMs: 8000 });
+      await uploadAttachmentsViaSftp(conn, tmpDir, false, resolvedAtts, opts.signal);
       effectiveUserPrompt = `${opts.prompt}${buildAttHint(tmpDir, '/')}`;
     }
 
@@ -964,10 +969,7 @@ $b = $raw | ConvertFrom-Json
 Write-Output ('AGENTHUB_DIR:' + $dir)
 ${opts.agent === 'agy' && !isIsolated ? `try { & agy mcp add --type http --header ${psSingleQuote(`Authorization: Bearer ${runToken}`)} ${psSingleQuote(mcpServerName)} ${psSingleQuote(mcpUrl)} *> $null } catch {}` : ''}
 `;
-      const prepRes = await conn.exec(encodePowerShell(prepPs), { stdin: bundleJson, timeoutMs: 18_000 });
-      if (prepRes.code !== 0) {
-        throw new Error(`Windows 临时任务准备失败 (exit ${prepRes.code}): ${cleanStderr(prepRes.stderr).slice(0, 300)}`);
-      }
+      const prepRes = await prepare(encodePowerShell(prepPs), { stdin: bundleJson, timeoutMs: 18_000 });
       if (resolvedAtts.length > 0) {
         const dirLine = prepRes.stdout
           .split(/\r?\n/)
@@ -976,7 +978,7 @@ ${opts.agent === 'agy' && !isIsolated ? `try { & agy mcp add --type http --heade
         if (!resolvedWinDir) {
           throw new Error('Windows 临时目录路径解析失败，无法通过 SFTP 上传附件');
         }
-        await uploadAttachmentsViaSftp(conn, resolvedWinDir, true, resolvedAtts);
+        await uploadAttachmentsViaSftp(conn, resolvedWinDir, true, resolvedAtts, opts.signal);
       }
 
       const winCwdInit = [
@@ -1090,7 +1092,7 @@ exit $LASTEXITCODE
         ? `mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/agy-prompt.md`)}`
         : `mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/agy-prompt.md`)} && ` +
           `(${envInit}(command -v timeout >/dev/null 2>&1 && timeout 12 agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} ${shellQuote(mcpServerName)} ${shellQuote(mcpUrl)} || agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} ${shellQuote(mcpServerName)} ${shellQuote(mcpUrl)}) >/dev/null 2>&1 || true)`;
-      await conn.exec(prepCmd, { stdin: combinedPrompt, timeoutMs: 25_000 });
+      await prepare(prepCmd, { stdin: combinedPrompt, timeoutMs: 25_000 });
 
       const flags = ['--output-format=stream-json', '--dangerously-skip-permissions'];
       if (model) flags.push(`--model=${shellQuote(model)}`);
@@ -1117,7 +1119,7 @@ exit $LASTEXITCODE
         Buffer.from(effectiveUserPrompt, 'utf8').toString('base64'),
         Buffer.from(mcpJson, 'utf8').toString('base64'),
       ].join('\n') + '\n';
-      await conn.exec(
+      await prepare(
         `mkdir -p ${shellQuote(tmpDir)} && { IFS= read -r a; printf '%s' "$a" | (base64 -d 2>/dev/null || base64 -D) > ${shellQuote(`${tmpDir}/sys.md`)}; IFS= read -r b; printf '%s' "$b" | (base64 -d 2>/dev/null || base64 -D) > ${shellQuote(`${tmpDir}/prompt.md`)}; IFS= read -r c; printf '%s' "$c" | (base64 -d 2>/dev/null || base64 -D) > ${shellQuote(`${tmpDir}/mcp.json`)}; }`,
         { stdin: b64Lines, timeoutMs: 12_000 },
       );
@@ -1172,12 +1174,12 @@ exit $LASTEXITCODE
       const tokFile = shellQuote(`${tmpDir}/token`);
       const promptFile = shellQuote(`${tmpDir}/codex-prompt.md`);
       if (isIsolated) {
-        await conn.exec(`mkdir -p ${shellQuote(tmpDir)} && umask 077 && cat > ${promptFile}`, {
+        await prepare(`mkdir -p ${shellQuote(tmpDir)} && umask 077 && cat > ${promptFile}`, {
           stdin: combinedPrompt,
           timeoutMs: 8000,
         });
       } else {
-        await conn.exec(
+        await prepare(
           `mkdir -p ${shellQuote(tmpDir)} && umask 077 && { IFS= read -r t; printf '%s' "$t" > ${tokFile}; cat > ${promptFile}; }`,
           {
             stdin: `Bearer ${runToken}\n${combinedPrompt}`,
@@ -1193,7 +1195,7 @@ exit $LASTEXITCODE
       }
     } else {
       const combinedPrompt = `${sysPrompt}\n\n---\n\nUser Request:\n${effectiveUserPrompt}`;
-      await conn.exec(`mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/penguin-prompt.md`)}`, {
+      await prepare(`mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/penguin-prompt.md`)}`, {
         stdin: combinedPrompt,
         timeoutMs: 8000,
       });
@@ -1313,6 +1315,7 @@ exit $LASTEXITCODE
 
     let res: { code: number; stderr: string };
     try {
+      launched = true;
       res = await conn.execStream(cmd, {
       signal: internalAbort.signal,
       onStdoutLine: (line) => {
@@ -2271,6 +2274,8 @@ exit $LASTEXITCODE
     if (graceTimer) clearTimeout(graceTimer);
     if (opts.signal) opts.signal.removeEventListener('abort', onParentAbort);
     if (runToken) opts.store.revokeRunToken(runToken);
+    // Don't remove the PID file or yield the session to Retry before Stop finishes.
+    if (stopping) await stopping;
     if (winNode) {
       if (opts.agent === 'agy' && !isIsolated) {
         void conn.exec(encodePowerShell(`try { & agy mcp remove ${psSingleQuote(mcpServerName)} *> $null } catch {}`), { timeoutMs: 5000 }).catch(() => {});

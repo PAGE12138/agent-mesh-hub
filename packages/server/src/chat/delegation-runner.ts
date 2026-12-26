@@ -2,29 +2,15 @@ import type { AgentType, DelegationRecord, NodeRecord } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { hubEvents } from '../events.js';
-import { runHeadlessAgent } from './agent-runner.js';
+import { withNodeCapacity } from './node-scheduler.js';
+import { executeHeadlessInSlot } from './agent-runner.js';
 import { runRegistry } from './run-registry.js';
 
-// Serialize concurrent delegations targeting the same (conversation, node, agent) so resumed CLI sessions never collide
-const delegationSessionLocks = new Map<string, Promise<void>>();
-
-async function withDelegationSessionLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = delegationSessionLocks.get(key) || Promise.resolve();
-  let release!: () => void;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const chained = prev.then(() => current);
-  delegationSessionLocks.set(key, chained);
-  await prev;
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (delegationSessionLocks.get(key) === chained) {
-      delegationSessionLocks.delete(key);
-    }
-  }
+// Transport loss and writer conflicts do not establish that the remote
+// session is gone. A blind replay can execute a task twice.
+function missingSession(error: string) {
+  return /(?:session|thread|conversation|rollout).{0,80}(?:not found|does not exist|unknown|invalid|missing|deleted)/i.test(error)
+    || /(?:no such|unknown|invalid|could not find|no saved|cannot find).{0,40}(?:session|thread|conversation|rollout)/i.test(error);
 }
 
 export interface PeerDelegationStartInput {
@@ -93,21 +79,18 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
   const subCtrl = new AbortController();
   runRegistry.registerDelegation(delegation.id, conversationId, subCtrl);
   const parentConv = store.getConversation(conversationId);
-  const lockKey = `${conversationId}:${targetNode.id}:${targetAgent}`;
+  const nested = fromNodeId !== '__user__';
 
   const completion: Promise<PeerDelegationCompletion> = (async () => {
     try {
-      if (fromNodeId !== '__user__' && delegationSessionLocks.has(lockKey)) {
-        throw new Error('此协同会话正在运行，请在完成后重试');
-      }
-      const result = await withDelegationSessionLock(lockKey, async () => {
+      // A preceding turn may create or replace the session while this turn waits.
+      const lookup = () => newSession ? null : store.getDelegationSession(conversationId, targetNode.id, targetAgent);
+      const result = await withNodeCapacity(store, targetNode.id, subCtrl.signal, nested, async bindSession => {
         subCtrl.signal.throwIfAborted();
         if (newSession) {
           store.clearDelegationSession(conversationId, targetNode.id, targetAgent);
         }
-        const saved = newSession
-          ? null
-          : store.getDelegationSession(conversationId, targetNode.id, targetAgent);
+        const saved = lookup();
 
         // Penguin binds model & cwd to its session; start fresh only when those explicitly changed
         const penguinMismatch =
@@ -146,11 +129,10 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
 
         let liveDelegation = delegation;
         const executeOnce = (sid: string | null, runPrompt: string) =>
-          runHeadlessAgent({
+          executeHeadlessInSlot({
             store,
             pools,
             node: targetNode,
-            nested: fromNodeId !== '__user__',
             agent: targetAgent,
             model: effectiveModel,
             cwd: effectiveCwd,
@@ -187,11 +169,12 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
                 }
               },
             },
-          });
+          }, bindSession);
 
         let runRes = await executeOnce(resumeSessionId, effectivePrompt);
         // If resuming a stale/deleted remote session failed with no output, auto-fallback once to a clean session
-        if (resumeSessionId && !subCtrl.signal.aborted && runRes.error && !runRes.content.trim()) {
+        if (resumeSessionId && !subCtrl.signal.aborted && runRes.error && !runRes.content.trim()
+            && missingSession(runRes.error)) {
           store.clearDelegationSession(conversationId, targetNode.id, targetAgent);
           runRes = await executeOnce(null, prompt);
         }
@@ -206,6 +189,9 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
           );
         }
         return runRes;
+      }, {
+        conversationId, messageId: parentMessageId, delegationId: delegation.id,
+        agent: targetAgent, lock: `peer:${conversationId}:${targetAgent}`, sessionId: () => lookup()?.remoteSessionId,
       });
 
       const abortedError = subCtrl.signal.aborted ? '已手动停止该跨机任务' : result.error;

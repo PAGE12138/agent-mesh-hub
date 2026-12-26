@@ -10,6 +10,19 @@ export interface ModelOption {
   label: string;
 }
 
+export interface QueuedRun {
+  conversationId: string;
+  messageId: string;
+  delegationId?: string;
+  reason: 'capacity' | 'session';
+}
+
+export interface NodeCapacity {
+  nodeId: string;
+  running: number;
+  queued: QueuedRun[];
+}
+
 export interface NodeRecord {
   id: string;
   name: string;
@@ -20,6 +33,9 @@ export interface NodeRecord {
   tags: string[];
   agents: string[];
   maxConcurrency: number;
+  concurrencyAuto: boolean;
+  recommendedConcurrency: number;
+  cpuCores: number | null;
   minFreeMemMb: number;
   lowMemoryMode: boolean;
   isolated?: boolean;

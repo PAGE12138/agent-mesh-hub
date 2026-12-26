@@ -646,6 +646,9 @@ agent-mesh-hub/
 - Grouped the learning files from the preceding entry and updated HANDOFF.md for GitHub main. Confirmed the remote base at 4fc5f9d. Excluded parallel frontend loading work.
 - Source tutor tests passed 17 with two Python skips. Hub build and live model verification remain pending. No deployment.
 
+### 2026-12-26 | Codex (GPT-6) | Check per-device chat concurrency
+- Updated only this log. Inspected quick-connect defaults, node scheduling, API and Fleet controls. With in-memory SQLite and a two-slot device, A1, A2 and B1 started together and A3 waited for capacity. No live node configuration inspected or changed. No build required.
+
 ### 2026-12-26 | Codex (GPT-6) | Defer chat panels and split the terminal core
 - Updated `packages/web/vite.config.ts`, `src/{App.tsx,pages/ChatPage.tsx,lib/use-deferred-panel.ts,components/ChatMessageBlocks.tsx,components/MarkdownView.tsx,index.css}`, `test/lazy-loading.test.mjs` and HANDOFF. Isolated the aliased xterm core, kept JSX with React, deferred panels and Markdown styles, and preserved the workspace on import failure. Markdown falls back to plain text until reload.
 - Isolated `3e99e2e` plus these eight web files passed three source-mapped no-emit checks, whitespace checks and 84 of 86 serial source tests. Two Python integrations skipped, zero failures. Chromium in both themes with warmed Vite dependencies measured 66 → 42 non-API requests on empty chat. Checked formulae, highlighting, history, failed and cancelled imports, draft and tab retention, simulated DECRQM and 400-message navigation with 0px switch drift.
@@ -653,3 +656,11 @@ agent-mesh-hub/
 
 ### 2026-12-26 | Codex (GPT-6) | Prepare frontend chunk changes for GitHub main
 - Selected the eight web files and two handoff documents above. Confirmed the GitHub base at 3e99e2e and reran both lazy-loading tests successfully. Excluded parallel device capacity changes. Hub production verification remains pending.
+
+### 2026-12-26 | Codex (GPT-6) | Per-device concurrency and parallel conversations
+- Updated shared src/index.ts, server src/{db/{schema.sql,store.ts},chat/{node-scheduler,agent-runner,delegation-runner}.ts,ssh/{resource-probe,health-probe,quick-connect,windows-ps,node-pool}.ts,events.ts,routes/api.ts}, web src/{App.tsx,api.ts,store.ts,pages/{FleetPage,ChatPage}.tsx,components/{ChatMessageBlocks,MeshDrawer}.tsx}, server test/{node-capacity,ssh-pool}.test.mjs, web test/chat-queues.test.mjs and HANDOFF.md. Added durable overrides, CPU and RAM recommendations, immediate admission on increases, session-aware scheduling, targeted cancellation, SSE snapshots, UI batching and SSH cleanup.
+- Node 22.24.0 passed three source-mapped no-emit checks, POSIX syntax and whitespace. Serial source tests passed 104 of 106 with zero failures and two missing-Python skips. Mock ssh2 CLI peaks were 1/2/4/8 for ten chats and 32 on seven stream connections. Raising 2 to 8 reached 8 by the next event loop turn, previously still 2 after 100 ms. Simulated 12 GiB, 8 cores and 30 ms batches gave a seven-run median 192.40 → 87.26 ms. Verified migration, reconnect and reopening temporary SQLite.
+- Chromium dark/light desktop and mobile passed controls, queued chat and delegation cancellation and SSE recovery. Developer-mode burst longest tasks fell from 1095/1088 ms in the first UI iteration to 253/296 ms. Legacy limits equal to known old defaults migrate as automatic. Hub production build, real CLI load and remote quotas remain unverified. Preserved concurrent ae1a548. No production data, remote access, deployment, restart or push by this task.
+
+### 2026-12-26 | Codex (GPT-6) | Prepare concurrency changes for GitHub main
+- Included the concurrency implementation, tests and both handoff documents listed above. Verified GitHub main at ae1a548 before publication. Rechecked the scheduler, SSH pool and web queues with 38/38 passing. Hub verification remains pending. No deployment or restart.

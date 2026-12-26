@@ -14,6 +14,8 @@ import type {
   MentionRef,
   ModelOption,
   NodeRecord,
+  NodeCapacity,
+  QueuedRun,
   PastedTextBlock,
   PermissionMode,
   SlashCommandOption,
@@ -421,6 +423,10 @@ interface AppState {
   queuePausedByChat: Record<string, boolean>;
   draftsByChat: Record<string, ChatDraft>;
   runningChatIds: Record<string, boolean>;
+  capacities: Record<string, NodeCapacity>;
+  waitingChats: Record<string, QueuedRun>;
+  waitingPeers: Record<string, QueuedRun>;
+  syncCapacity: (frame: NodeCapacity | NodeCapacity[]) => void;
   unreadChatIds: Record<string, boolean>;
   sseConnected: boolean;
   delegations: DelegationRecord[];
@@ -508,6 +514,25 @@ export const useAppStore = create<AppState>((set, get) => ({
   ...readQueues(),
   draftsByChat: readInitialDrafts(),
   runningChatIds: {},
+  capacities: {},
+  waitingChats: {},
+  waitingPeers: {},
+  // SSE opens with a full snapshot, then replaces only the changed device.
+  // HTTP refreshes and delayed PATCH responses never overwrite this state.
+  syncCapacity: (frame) => set(s => {
+    const capacities = Array.isArray(frame)
+      ? Object.fromEntries(frame.map(node => [node.nodeId, node]))
+      : { ...s.capacities, [frame.nodeId]: frame };
+    const waitingChats: Record<string, QueuedRun> = {};
+    const waitingPeers: Record<string, QueuedRun> = {};
+    for (const node of Object.values(capacities)) {
+      for (const task of node.queued) {
+        if (task.delegationId) waitingPeers[task.delegationId] = task;
+        else waitingChats[task.conversationId] = task;
+      }
+    }
+    return { capacities, waitingChats, waitingPeers };
+  }),
   unreadChatIds: readInitialUnreadChats(),
   sseConnected: false,
   delegations: [],
@@ -789,6 +814,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const selection = ++activeChatReqSeq;
     const hint = get().activeChatId;
     const before = get().messagesByChat;
+    const previousNodes = get().nodes;
+    const previousRunning = get().runningChatIds;
     set({ loadingChat: true, loadFailed: false });
     try {
       const [{ nodes }, { workspaces }, { conversations, runningChatIds }, { delegations }, { approvals }, health, prefetched] =
@@ -804,6 +831,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       saveActiveChatId(id);
       set(s => {
         const running: Record<string, boolean> = Object.fromEntries((runningChatIds || []).map(cid => [cid, true]));
+        // A background chat can enter or leave the scheduler while the
+        // initial requests are in flight, even if its messages were evicted.
+        if (s.runningChatIds !== previousRunning) {
+          for (const [cid, busy] of Object.entries(s.runningChatIds)) {
+            if (previousRunning[cid] !== busy) running[cid] = busy;
+          }
+        }
         const merged = id && result ? mergeRecent(result.messages, before[id], s.messagesByChat[id]) : null;
         if (id && merged) running[id] = merged.some(m => m.status === 'streaming');
         const unread = { ...s.unreadChatIds };
@@ -812,9 +846,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           saveUnreadChats(unread);
         }
         const local = new Map(s.conversations.map(c => [c.id, c]));
+        const liveNodes = new Map(s.nodes.filter(node => !previousNodes.includes(node)).map(node => [node.id, node]));
         return {
           bootstrapped: true, isPreviewInstance: Boolean(health?.isPreviewInstance), loadingChat: false, loadFailed: !!id && !result,
-          nodes, workspaces, delegations, approvals, activeChatId: id, unreadChatIds: unread,
+          nodes: nodes.map(node => liveNodes.get(node.id) ?? node),
+          workspaces, delegations, approvals, activeChatId: id, unreadChatIds: unread,
           conversations: conversations.map(c => {
             const recent = local.get(c.id);
             return recent && recent.updatedAt > c.updatedAt ? recent : c;

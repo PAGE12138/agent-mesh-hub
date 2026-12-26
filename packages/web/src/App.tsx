@@ -1,5 +1,6 @@
 import { createMessageDecoder, LOCAL_STUDY_NODE, type WorkspaceRecord } from '@agenthub/shared';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Check,
@@ -11,6 +12,7 @@ import {
   FolderPlus,
   GraduationCap,
   History,
+  Hourglass,
   Loader2,
   MessageSquare,
   Moon,
@@ -27,7 +29,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { AgentType, ApprovalRecord, ChatMessageRecord, ConversationRecord, DelegationRecord, NodeRecord } from '@agenthub/shared';
+import type { AgentType, ApprovalRecord, ChatMessageRecord, ConversationRecord, DelegationRecord, NodeCapacity, NodeRecord } from '@agenthub/shared';
 import { api } from './api';
 import { useAppStore, watchQueues, type NavTab } from './store';
 import { AgentIcon } from './components/AgentIcon';
@@ -50,42 +52,22 @@ const NAV_ITEMS: { key: NavTab; label: string; icon: typeof MessageSquare }[] = 
 ];
 
 export function App() {
+  // Token updates in background chats must not redraw the entire sidebar.
   const {
-    isPreviewInstance,
-    tab,
-    setTab,
-    setConfigSubTab,
-    openSkillLibrary,
-    theme,
-    toggleTheme,
-    sidebarCollapsed,
-    toggleSidebar,
-    nodes,
-    workspaces,
-    conversations,
-    runningChatIds,
-    unreadChatIds,
-    approvals,
-    meshDrawerOpen,
-    setMeshDrawerOpen,
-    activeChatId,
-    setActiveChatId,
-    createNewChat,
-    toast,
-    refreshAll,
-    upsertNodeLocal,
-    upsertWorkspaceLocal,
-    removeWorkspaceLocal,
-    upsertConversationLocal,
-    removeConversationLocal,
-    upsertMessageLocal,
-    upsertMessagesBatchLocal,
-    upsertDelegationLocal,
-    upsertApprovalLocal,
-    sseConnected,
-    setSseConnected,
-    showToast,
-  } = useAppStore();
+    isPreviewInstance, tab, theme, sidebarCollapsed, nodes, workspaces, conversations,
+    runningChatIds, waitingChats, waitingPeers, unreadChatIds, approvals, meshDrawerOpen, activeChatId, toast, sseConnected,
+  } = useAppStore(useShallow(s => ({
+    isPreviewInstance: s.isPreviewInstance, tab: s.tab, theme: s.theme, sidebarCollapsed: s.sidebarCollapsed,
+    nodes: s.nodes, workspaces: s.workspaces, conversations: s.conversations, runningChatIds: s.runningChatIds,
+    waitingChats: s.waitingChats, waitingPeers: s.waitingPeers, unreadChatIds: s.unreadChatIds, approvals: s.approvals,
+    meshDrawerOpen: s.meshDrawerOpen, activeChatId: s.activeChatId, toast: s.toast, sseConnected: s.sseConnected,
+  })));
+  const {
+    setTab, setConfigSubTab, openSkillLibrary, toggleTheme, toggleSidebar, syncCapacity, setMeshDrawerOpen,
+    setActiveChatId, createNewChat, refreshAll, upsertNodeLocal, upsertWorkspaceLocal, removeWorkspaceLocal,
+    upsertConversationLocal, removeConversationLocal, upsertMessageLocal, upsertMessagesBatchLocal,
+    upsertDelegationLocal, upsertApprovalLocal, setSseConnected, showToast,
+  } = useAppStore.getState();
 
   const MeshDrawer = useDeferredPanel(tab === 'chat' && meshDrawerOpen, loadMeshDrawer, setMeshDrawerOpen);
   useEffect(watchQueues, []);
@@ -140,6 +122,8 @@ export function App() {
   const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null);
   const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const openConnect = useCallback(() => setConnectOpen(true), []);
+  const openMobileMenu = useCallback(() => setMobileMenuOpen(true), []);
   const [chatSearch, setChatSearch] = useState('');
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   const [draggingChatId, setDraggingChatId] = useState<string | null>(null);
@@ -226,20 +210,27 @@ export function App() {
     void refreshAll();
     const es = new EventSource('/api/events?delta=1');
     let decode = createMessageDecoder();
-    const pendingStreamingMsgs = new Map<string, ChatMessageRecord>();
+    // Merge a burst of background conversations and capacity changes into
+    // one render. Keep ordering for short runs that start and finish together.
+    const pendingMessages = new Map<string, ChatMessageRecord>();
+    const pendingCapacity = new Map<string, NodeCapacity>();
     let flushTimer: number | null = null;
 
-    const flushStreamingMsgs = () => {
+    const flush = () => {
       flushTimer = null;
-      if (pendingStreamingMsgs.size === 0) return;
-      const batch = Array.from(pendingStreamingMsgs.values());
-      pendingStreamingMsgs.clear();
-      upsertMessagesBatchLocal(batch);
+      for (const capacity of pendingCapacity.values()) syncCapacity(capacity);
+      pendingCapacity.clear();
+      if (pendingMessages.size) upsertMessagesBatchLocal(Array.from(pendingMessages.values()));
+      pendingMessages.clear();
+    };
+    const scheduleFlush = () => {
+      if (flushTimer === null) flushTimer = window.setTimeout(flush, 32);
     };
 
     es.onopen = () => {
       decode = createMessageDecoder();
-      pendingStreamingMsgs.clear();
+      pendingMessages.clear();
+      pendingCapacity.clear();
       if (hasConnectedOnceRef.current) {
         void refreshAll();
       } else {
@@ -253,22 +244,34 @@ export function App() {
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data) as { type: string; payload: unknown };
+        if (msg.type === 'connected') syncCapacity((msg.payload ?? []) as NodeCapacity[]);
+        if (msg.type === 'node.capacity') {
+          const capacity = msg.payload as NodeCapacity;
+          pendingCapacity.set(capacity.nodeId, capacity);
+          scheduleFlush();
+        }
         if (msg.type === 'node.updated') upsertNodeLocal(msg.payload as NodeRecord);
         if (msg.type === 'workspace.updated') upsertWorkspaceLocal(msg.payload as WorkspaceRecord);
         if (msg.type === 'conversation.updated') upsertConversationLocal(msg.payload as ConversationRecord);
         if (msg.type === 'message.updated') {
           const payload = decode(msg.payload as Parameters<typeof decode>[0]);
           if (!payload) return;
-          // Mark a new run busy before another tab removes its queue head.
-          // Only subsequent chunks of the same run need batching.
-          if (payload.status === 'streaming' && useAppStore.getState().runningChatIds[payload.conversationId]) {
-            pendingStreamingMsgs.set(payload.id, payload);
-            if (flushTimer === null) {
-              flushTimer = window.setTimeout(flushStreamingMsgs, 64);
-            }
-          } else {
-            pendingStreamingMsgs.delete(payload.id);
+          const state = useAppStore.getState();
+          const id = payload.conversationId;
+          const foreground = id === state.activeChatId || state.queuedByChat[id]?.length;
+          // Mark an active run busy before another tab removes its queue head.
+          // Never let a buffered chunk overwrite a terminal event.
+          if (foreground && (payload.status !== 'streaming' || !state.runningChatIds[id])) {
+            pendingMessages.delete(payload.id);
             upsertMessageLocal(payload);
+          } else {
+            // Keep the initial busy transition for unread tracking on short turns.
+            if (payload.status !== 'streaming' && pendingMessages.has(payload.id)) {
+              pendingMessages.set(payload.id + ':end', payload);
+            } else {
+              pendingMessages.set(payload.id, payload);
+            }
+            scheduleFlush();
           }
         }
         if (msg.type === 'delegation.updated') upsertDelegationLocal(msg.payload as DelegationRecord);
@@ -281,6 +284,7 @@ export function App() {
     };
   }, [
     refreshAll,
+    syncCapacity,
     setSseConnected,
     upsertNodeLocal,
     upsertWorkspaceLocal,
@@ -304,11 +308,15 @@ export function App() {
     }
   };
 
+  const peerWaits = useMemo(() => new Set(Object.values(waitingPeers).map(task => task.conversationId)), [waitingPeers]);
+
   const renderConversationRow = (c: ConversationRecord) => {
     const active = tab === 'chat' && activeChatId === c.id;
     const node = nodes.find((n) => n.id === c.nodeId);
     const isRenaming = renamingId === c.id;
-    const isRunning = Boolean(runningChatIds[c.id]);
+    const waiting = waitingChats[c.id];
+    const peerQueued = !waiting && !runningChatIds[c.id] && peerWaits.has(c.id);
+    const isRunning = Boolean(runningChatIds[c.id] || waiting || peerQueued);
     const isUnread = !active && !isRunning && Boolean(unreadChatIds[c.id]);
     const isDragging = draggingChatId === c.id;
     const pendingApprovals = approvals.filter((a) => a.conversationId === c.id && a.status === 'pending').length;
@@ -371,7 +379,9 @@ export function App() {
       >
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-white/[0.05]">
-            {isRunning ? (
+            {waiting || peerQueued ? (
+              <Hourglass className="h-3.5 w-3.5 text-amber-400" />
+            ) : isRunning ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
             ) : (
               <AgentIcon agent={c.agent} className="h-3.5 w-3.5" />
@@ -396,6 +406,11 @@ export function App() {
                 <span className={`truncate text-[13px] leading-snug ${active ? 'font-semibold' : 'font-medium'}`}>
                   {c.title}
                 </span>
+                {(waiting || peerQueued) && (
+                  <span className="shrink-0 whitespace-nowrap text-[11px] text-amber-400">
+                    {peerQueued ? '协同排队' : waiting?.reason === 'session' ? '等待会话' : '排队中'}
+                  </span>
+                )}
                 {pendingApprovals > 0 && (
                   <span
                     className="h-2 w-2 shrink-0 rounded-full bg-amber-400 animate-pulse"
@@ -1027,8 +1042,8 @@ export function App() {
           >
             <Suspense fallback={null}>
               <FleetPage
-                onOpenConnect={() => setConnectOpen(true)}
-                onOpenMobileMenu={() => setMobileMenuOpen(true)}
+                onOpenConnect={openConnect}
+                onOpenMobileMenu={openMobileMenu}
               />
             </Suspense>
           </motion.div>

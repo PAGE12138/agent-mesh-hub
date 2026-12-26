@@ -141,3 +141,20 @@ test('failed persistence keeps a queued message available in memory', t => {
   state().enqueueMessage('a', item('keep'));
   assert.deepEqual(syncQueues().queuedByChat.a, [item('keep')]);
 });
+
+test('device snapshots keep follow-up drafts independent and replace stale waits on reconnect', () => {
+  const drafts = state().draftsByChat;
+  const primary = { conversationId:'chat', messageId:'msg', reason:'capacity' };
+  const peer = { ...primary, delegationId:'peer', reason:'session' };
+  state().syncCapacity([{nodeId:'a', running:2, queued:[primary]}, {nodeId:'b', running:1, queued:[peer]}]);
+  assert.equal(state().waitingChats.chat, primary);
+  assert.equal(state().waitingPeers.peer, peer);
+  state().syncCapacity({nodeId:'a', running:3, queued:[]});
+  assert.deepEqual(state().waitingChats, {});
+  assert.equal(state().waitingPeers.peer, peer);
+  assert.equal(state().capacities.a.running, 3);
+  state().syncCapacity([]);
+  assert.deepEqual(state().capacities, {});
+  assert.deepEqual(state().waitingPeers, {});
+  assert.equal(state().draftsByChat, drafts);
+});
