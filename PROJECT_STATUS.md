@@ -802,6 +802,11 @@ agent-mesh-hub/
 - **Verification**: `FIXED=1 bash .git/ovis-ui4/run.sh .git/ovis-ui4/ui.mjs` 通过。深色和浅色均覆盖 360、320、768、1440 宽度，输入法、草稿、上传、协同重试和响应错误场景均通过，无 pageerror。主题切换动画本身未在该脚本中做逐帧截图断言。
 - **Notes / Next**: 当前容器完成自动化视觉布局复查，尚未连接真实手机或生产 Hub，未部署或重启。
 
+### 2026-12-26 | Codex (GPT-6) | 提交并推送主题与工作区改动
+- **Changes**: 提交当前工作区的主题过渡、石墨灰深色表面、可靠消息投递、学习复练、测试和交接文档，提交为 `df5e1f2`。
+- **Verification**: 全量 `npm run build` 通过。串行回归 171 项，169 通过、2 项因缺少 `python3` 跳过、0 失败。`git diff --check` 通过，首次推送已到 `origin/main`。
+- **Notes / Next**: 当前仍未部署或重启 Hub。日志更新需再提交一次以保持交接记录完整。
+
 ### 2026-12-26 | Codex (GPT-6) | 主对话发送确认与核心功能复查
 - 新增 `packages/web/src/lib/chat-delivery.ts`，更新 `packages/web/src/{store.ts,pages/ChatPage.tsx}`、`packages/server/src/routes/api.ts`、服务端 chat-lifecycle 和前端 chat-queues 测试、README、HANDOFF 与本日志。主输入框和排队消息在发送前保留请求编号，刷新后可手动确认。工作区模式变化时暂停，主控忙碌时仅在确认有运行中回复后等待自动续发。保留并行学习与主题改动。
 - 隔离容器 Node 22.24.0 三包源码映射 no-emit、空白检查通过。全仓串行源码回归 169/171 通过，0 失败，缺 Python 3 跳过 2 项。仅叠加本批代码的 `6d93d7e` 快照通过三包 no-emit 和 41/41 相关测试。Chromium、临时 SQLite 和模拟执行器验证响应丢失后原样重试只执行一次，模式冲突 700 ms 内请求 4 → 1，深浅主题刷新、保留新稿和慢请求顺序通过。双标签页有无 Web Locks 各 6/6。
