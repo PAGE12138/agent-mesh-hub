@@ -540,7 +540,7 @@ export function RemoteHistoryModal({
                       ) : previewMessages.length === 0 ? (
                         <div className="flex flex-col items-center justify-center py-20 text-xs text-zinc-500 gap-1.5">
                           <span>该会话暂未解析出文本对话内容（可能仅包含工具调用或为空会话）</span>
-                          <span className="text-[11px] opacity-75">你仍可点击右上角导入并直接绑定该原生 Session ID 续聊</span>
+                          <span className="text-[11px]">你仍可点击右上角导入并直接绑定该原生 Session ID 续聊</span>
                         </div>
                       ) : (
                         previewMessages.map((m, idx) =>

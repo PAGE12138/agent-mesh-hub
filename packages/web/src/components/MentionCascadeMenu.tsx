@@ -25,7 +25,7 @@ export function MentionCascadeMenu({
   onSelect: (sel: MentionSelection) => void;
   onClose: () => void;
 }) {
-  const { modelsCache, loadNodeModels } = useAppStore();
+  const { loadNodeModels } = useAppStore.getState();
   const cleanQuery = query.trim().toLowerCase();
 
   const visibleNodes = useMemo(() => {
@@ -56,7 +56,7 @@ export function MentionCascadeMenu({
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const cacheKey = activeNode ? `${activeNode.id}:${resolvedAgent}` : '';
-  const entry = cacheKey ? modelsCache[cacheKey] : undefined;
+  const entry = useAppStore(s => cacheKey ? s.modelsCache[cacheKey] : undefined);
   const models = entry?.models || [];
   const loadingModels = Boolean(entry?.loading);
 

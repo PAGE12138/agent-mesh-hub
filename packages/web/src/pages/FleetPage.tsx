@@ -55,7 +55,7 @@ function ConcurrencyControl({ node }: { node: NodeRecord }) {
           aria-pressed={node.concurrencyAuto} disabled={saving || node.concurrencyAuto}
           onClick={() => void save(null)}
           className={`h-7 shrink-0 whitespace-nowrap rounded-lg px-2 text-[11px] transition-colors ${node.concurrencyAuto
-            ? 'ovis-active-chip text-zinc-200' : 'cursor-pointer text-zinc-400 hover:text-zinc-100'}`}>
+            ? 'ovis-active-chip' : 'cursor-pointer text-zinc-400 hover:text-zinc-100'}`}>
           {autoLabel}
         </button>
         <div className="ovis-tonal-well flex items-center rounded-lg">

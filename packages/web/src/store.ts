@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { shallow } from 'zustand/vanilla/shallow';
 import { chatTurnLabel } from '@agenthub/shared';
 import type {
   AgentConfigData,
@@ -453,6 +454,7 @@ interface AppState {
   toggleSidebar: () => void;
   setSseConnected: (connected: boolean) => void;
   setMeshDrawerOpen: (open: boolean) => void;
+  setSelectedDelegationId: (id: string | null) => void;
   openDelegationDrawer: (id?: string) => void;
   loadNodeModels: (nodeId: string, agent: AgentType, forceRefresh?: boolean) => Promise<void>;
   invalidateNodeModels: (nodeId: string, agent: AgentType) => void;
@@ -464,7 +466,6 @@ interface AppState {
   setAgentFetchedModelsCache: (key: string, models: ModelOption[], sourceUrl: string) => void;
   setActiveChatId: (id: string | null) => Promise<void>;
   loadOlderMessages: (chatId: string, before?: string) => Promise<boolean>;
-  setSelectedDelegationId: (id: string | null) => void;
   showToast: (msg: string) => void;
 
   refreshAll: () => Promise<void>;
@@ -486,6 +487,7 @@ interface AppState {
   setMessagesLocal: (chatId: string, messages: ChatMessageRecord[], preservePage?: boolean) => void;
   upsertMessageLocal: (msg: ChatMessageRecord) => void;
   upsertMessagesBatchLocal: (msgs: ChatMessageRecord[]) => void;
+  acceptSentTurn: (turn: Awaited<ReturnType<typeof api.sendMessage>>) => void;
   enqueueMessage: (chatId: string, item: QueuedMessage) => void;
   shiftQueuedMessage: (chatId: string) => QueuedMessage | null;
   removeQueuedMessage: (chatId: string, itemId: string) => void;
@@ -494,6 +496,159 @@ interface AppState {
   clearChatDraft: (chatKey: string) => void;
   upsertDelegationLocal: (d: DelegationRecord) => void;
   upsertApprovalLocal: (a: ApprovalRecord) => void;
+}
+
+function capacityPatch(s: AppState, frames: Iterable<NodeCapacity>, reset = false) {
+  const capacities: Record<string, NodeCapacity> = reset ? {} : { ...s.capacities };
+  for (const frame of frames) capacities[frame.nodeId] = frame;
+  const waitingChats: Record<string, QueuedRun> = {};
+  const waitingPeers: Record<string, QueuedRun> = {};
+  for (const node of Object.values(capacities)) {
+    for (const task of node.queued) {
+      const key = task.delegationId || task.conversationId;
+      const previous = (task.delegationId ? s.waitingPeers : s.waitingChats)[key];
+      const target = task.delegationId ? waitingPeers : waitingChats;
+      // Capacity snapshots repeat all waiters, including unrelated chats.
+      target[key] = previous && previous.messageId === task.messageId &&
+        previous.conversationId === task.conversationId && previous.reason === task.reason ? previous : task;
+    }
+  }
+  return {
+    capacities,
+    waitingChats: shallow(waitingChats, s.waitingChats) ? s.waitingChats : waitingChats,
+    waitingPeers: shallow(waitingPeers, s.waitingPeers) ? s.waitingPeers : waitingPeers,
+  };
+}
+
+function mergeDelegations(previous: DelegationRecord[], changes: ReadonlyMap<string, DelegationRecord>) {
+  const added = new Map(changes);
+  let next = previous;
+  for (let i = 0; i < previous.length; i++) {
+    const current = previous[i];
+    const update = added.get(current.id);
+    if (!update) continue;
+    added.delete(current.id);
+    if (update.status === 'running' && current.status !== 'running') continue;
+    if (next === previous) next = previous.slice();
+    next[i] = update;
+  }
+  if (added.size) next = [...Array.from(added.values()).reverse(), ...next];
+  return next.length > 300 ? next.slice(0, 300) : next;
+}
+
+function messagePatch(s: AppState, msgs: Iterable<ChatMessageRecord>) {
+  const nextMessagesByChat = { ...s.messagesByChat };
+  let nextRunning = s.runningChatIds;
+  let nextUnread = s.unreadChatIds;
+  const bumpedUpdatedAt = new Map<string, number>();
+
+  for (const msg of msgs) {
+    const cid = msg.conversationId;
+    const list = nextMessagesByChat[cid] || [];
+    const idx = list.at(-1)?.id === msg.id ? list.length - 1 : list.findIndex(m => m.id === msg.id);
+    if (idx !== -1 && msg.status === 'streaming' && list[idx].status !== 'streaming') continue;
+    let nextList: ChatMessageRecord[];
+    if (idx === -1) {
+      nextList = [...list, msg];
+      if (list.length && list[list.length - 1].createdAt > msg.createdAt) {
+        nextList.sort((a, b) => a.createdAt - b.createdAt);
+      }
+    } else {
+      nextList = list.slice();
+      nextList[idx] = msg;
+    }
+    nextMessagesByChat[cid] = nextList;
+
+    if (idx < 0 && msg.createdAt > (bumpedUpdatedAt.get(cid) ?? 0)) bumpedUpdatedAt.set(cid, msg.createdAt);
+
+    if (msg.role === 'assistant') {
+      const wasRunning = Boolean(nextRunning[cid]);
+      if (msg.status === 'streaming') {
+        if (!wasRunning) {
+          if (nextRunning === s.runningChatIds) nextRunning = { ...nextRunning };
+          nextRunning[cid] = true;
+        }
+        if (nextUnread[cid]) {
+          if (nextUnread === s.unreadChatIds) nextUnread = { ...nextUnread };
+          delete nextUnread[cid];
+        }
+      } else {
+        const stillStreaming = nextList.some((m) => m.status === 'streaming');
+        if (wasRunning !== stillStreaming) {
+          if (nextRunning === s.runningChatIds) nextRunning = { ...nextRunning };
+          nextRunning[cid] = stillStreaming;
+        }
+        if (!stillStreaming && wasRunning && (s.tab !== 'chat' || s.activeChatId !== cid)) {
+          if (nextUnread === s.unreadChatIds) nextUnread = { ...nextUnread };
+          nextUnread[cid] = true;
+        }
+      }
+    }
+  }
+
+  if (nextUnread !== s.unreadChatIds) saveUnreadChats(nextUnread);
+
+  let nextConversations = s.conversations;
+  for (let i = 0; bumpedUpdatedAt.size && i < s.conversations.length; i++) {
+    const c = s.conversations[i];
+    const ts = bumpedUpdatedAt.get(c.id);
+    if (ts && ts > c.updatedAt) {
+      if (nextConversations === s.conversations) nextConversations = s.conversations.slice();
+      nextConversations[i] = { ...c, updatedAt: ts };
+    }
+  }
+
+  const patch: Partial<AppState> = limitHistoryCache(s.activeChatId, nextMessagesByChat, s.messagePagesByChat);
+  if (nextConversations !== s.conversations) patch.conversations = nextConversations;
+  if (nextRunning !== s.runningChatIds) patch.runningChatIds = nextRunning;
+  if (nextUnread !== s.unreadChatIds) patch.unreadChatIds = nextUnread;
+  return patch;
+}
+
+export interface ChatEventBatch {
+  capacities: Map<string, NodeCapacity>;
+  messages: Map<string, ChatMessageRecord>;
+  delegations: Map<string, DelegationRecord>;
+  conversations: Map<string, { before?: ConversationRecord; update: ConversationRecord }>;
+}
+
+// Publish all frames collected in the same window in one store notification.
+export function applyChatBatch(batch: ChatEventBatch) {
+  useAppStore.setState(s => {
+    const patch: Partial<AppState> = {};
+    if (batch.capacities.size) Object.assign(patch, capacityPatch(s, batch.capacities.values()));
+    if (batch.delegations.size) {
+      const delegations = mergeDelegations(s.delegations, batch.delegations);
+      if (delegations !== s.delegations) patch.delegations = delegations;
+    }
+    if (batch.conversations.size) {
+      const current = new Map(s.conversations.map(c => [c.id, c]));
+      const changes = new Map<string, ConversationRecord>();
+      for (const [id, { before, update }] of batch.conversations) {
+        const local = current.get(id);
+        // A delete, rename or refresh can complete during the batching window.
+        if (local !== before && (!local || local.updatedAt >= update.updatedAt)) continue;
+        changes.set(id, update);
+      }
+      if (changes.size) patch.conversations = mergeConversations(s.conversations, changes);
+    }
+    if (batch.messages.size) {
+      const base = patch.conversations ? { ...s, conversations: patch.conversations } : s;
+      Object.assign(patch, messagePatch(base, batch.messages.values()));
+    }
+    return Object.keys(patch).length ? patch : s;
+  });
+}
+
+function mergeConversations(previous: ConversationRecord[], updates: Map<string, ConversationRecord>) {
+  const additions = new Map(updates);
+  const rows = previous.map(c => {
+    additions.delete(c.id);
+    return updates.get(c.id) ?? c;
+  });
+  return [...Array.from(additions.values()).reverse(), ...rows].sort(
+    (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt,
+  );
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -519,20 +674,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   waitingPeers: {},
   // SSE opens with a full snapshot, then replaces only the changed device.
   // HTTP refreshes and delayed PATCH responses never overwrite this state.
-  syncCapacity: (frame) => set(s => {
-    const capacities = Array.isArray(frame)
-      ? Object.fromEntries(frame.map(node => [node.nodeId, node]))
-      : { ...s.capacities, [frame.nodeId]: frame };
-    const waitingChats: Record<string, QueuedRun> = {};
-    const waitingPeers: Record<string, QueuedRun> = {};
-    for (const node of Object.values(capacities)) {
-      for (const task of node.queued) {
-        if (task.delegationId) waitingPeers[task.delegationId] = task;
-        else waitingChats[task.conversationId] = task;
-      }
-    }
-    return { capacities, waitingChats, waitingPeers };
-  }),
+  syncCapacity: frame => set(s => Array.isArray(frame)
+    ? capacityPatch(s, frame, true)
+    : capacityPatch(s, [frame])),
   unreadChatIds: readInitialUnreadChats(),
   sseConnected: false,
   delegations: [],
@@ -564,13 +708,15 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setSseConnected: (sseConnected) => set({ sseConnected }),
 
-  setMeshDrawerOpen: (meshDrawerOpen) => set({ meshDrawerOpen }),
+  setMeshDrawerOpen: (meshDrawerOpen) => set({ meshDrawerOpen, selectedDelegationId: null }),
+
+  setSelectedDelegationId: (selectedDelegationId) => set({ selectedDelegationId }),
 
   openDelegationDrawer: (id) =>
-    set((s) => ({
+    set({
       meshDrawerOpen: true,
-      selectedDelegationId: id ?? s.selectedDelegationId,
-    })),
+      selectedDelegationId: id ?? null,
+    }),
 
   setTheme: (theme) => {
     try {
@@ -800,8 +946,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setSelectedDelegationId: (selectedDelegationId) => set({ selectedDelegationId }),
-
   showToast: (msg) => {
     set({ toast: msg });
     setTimeout(() => {
@@ -816,6 +960,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const before = get().messagesByChat;
     const previousNodes = get().nodes;
     const previousRunning = get().runningChatIds;
+    const previousDelegations = get().delegations;
+    const previousChats = get().conversations;
     set({ loadingChat: true, loadFailed: false });
     try {
       const [{ nodes }, { workspaces }, { conversations, runningChatIds }, { delegations }, { approvals }, health, prefetched] =
@@ -845,16 +991,33 @@ export const useAppStore = create<AppState>((set, get) => ({
           delete unread[id];
           saveUnreadChats(unread);
         }
-        const local = new Map(s.conversations.map(c => [c.id, c]));
+        // Other chats can be created or finish peer work while these GETs
+        // are in flight. Only replay changes received since the request.
+        let peers = delegations;
+        if (s.delegations !== previousDelegations) {
+          const prior = new Set(previousDelegations);
+          const updates = s.delegations.filter(d => !prior.has(d)).reverse();
+          peers = mergeDelegations(delegations, new Map(updates.map(d => [d.id, d])));
+        }
+        let chats = conversations;
+        if (s.conversations !== previousChats) {
+          const prior = new Map(previousChats.map(c => [c.id, c]));
+          const fetched = new Map(conversations.map(c => [c.id, c]));
+          const updates = new Map<string, ConversationRecord>();
+          for (const c of s.conversations) {
+            const remote = fetched.get(c.id);
+            if (prior.get(c.id) !== c && (remote ? c.updatedAt >= remote.updatedAt : !prior.has(c.id))) {
+              updates.set(c.id, c);
+            }
+          }
+          if (updates.size) chats = mergeConversations(conversations, updates);
+        }
         const liveNodes = new Map(s.nodes.filter(node => !previousNodes.includes(node)).map(node => [node.id, node]));
         return {
           bootstrapped: true, isPreviewInstance: Boolean(health?.isPreviewInstance), loadingChat: false, loadFailed: !!id && !result,
           nodes: nodes.map(node => liveNodes.get(node.id) ?? node),
-          workspaces, delegations, approvals, activeChatId: id, unreadChatIds: unread,
-          conversations: conversations.map(c => {
-            const recent = local.get(c.id);
-            return recent && recent.updatedAt > c.updatedAt ? recent : c;
-          }),
+          workspaces, delegations: peers, approvals, activeChatId: id, unreadChatIds: unread,
+          conversations: chats,
           messagesByChat: id && merged ? { ...s.messagesByChat, [id]: merged } : s.messagesByChat,
           messagePagesByChat: id && result
             ? {
@@ -956,17 +1119,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       conversations: s.conversations.map((c) => (c.workspaceId === id ? { ...c, workspaceId: null } : c)),
     })),
 
-  upsertConversationLocal: (conv) =>
-    set((s) => {
-      const exists = s.conversations.some((c) => c.id === conv.id);
-      const next = exists
-        ? s.conversations.map((c) => (c.id === conv.id ? conv : c))
-        : [conv, ...s.conversations];
-      next.sort(
-        (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt,
-      );
-      return { conversations: next };
-    }),
+  upsertConversationLocal: conv =>
+    set(s => ({ conversations: mergeConversations(s.conversations, new Map([[conv.id, conv]])) })),
 
   removeConversationLocal: (id) => {
     const prevActive = get().activeChatId;
@@ -1025,88 +1179,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   upsertMessageLocal: (msg) => get().upsertMessagesBatchLocal([msg]),
 
   upsertMessagesBatchLocal: (msgs) => {
-    if (msgs.length === 0) return;
-    set((s) => {
-      const nextMessagesByChat = { ...s.messagesByChat };
-      let nextRunning = s.runningChatIds;
-      let runningCloned = false;
-      let nextUnread = s.unreadChatIds;
-      let unreadChanged = false;
-      const bumpedUpdatedAt = new Map<string, number>();
+    if (msgs.length) set(s => messagePatch(s, msgs));
+  },
 
-      for (const msg of msgs) {
-        const cid = msg.conversationId;
-        const list = nextMessagesByChat[cid] || [];
-        const idx = list.findIndex((m) => m.id === msg.id);
-        if (idx !== -1 && msg.status === 'streaming' && list[idx].status !== 'streaming') continue;
-        let nextList: ChatMessageRecord[];
-        if (idx === -1) {
-          nextList = [...list, msg];
-          nextList.sort((a, b) => a.createdAt - b.createdAt);
-        } else {
-          nextList = list.slice();
-          nextList[idx] = msg;
-        }
-        nextMessagesByChat[cid] = nextList;
-
-        const prevBump = bumpedUpdatedAt.get(cid) || 0;
-        if (msg.createdAt > prevBump) bumpedUpdatedAt.set(cid, msg.createdAt);
-
-        if (msg.role === 'assistant') {
-          const wasRunning = Boolean(nextRunning[cid]);
-          if (msg.status === 'streaming') {
-            if (!wasRunning) {
-              if (!runningCloned) {
-                nextRunning = { ...nextRunning };
-                runningCloned = true;
-              }
-              nextRunning[cid] = true;
-            }
-            if (nextUnread[cid]) {
-              if (!unreadChanged) nextUnread = { ...nextUnread };
-              delete nextUnread[cid];
-              unreadChanged = true;
-            }
-          } else {
-            const stillStreaming = nextList.some((m) => m.status === 'streaming');
-            if (wasRunning !== stillStreaming) {
-              if (!runningCloned) {
-                nextRunning = { ...nextRunning };
-                runningCloned = true;
-              }
-              nextRunning[cid] = stillStreaming;
-            }
-            if (!stillStreaming && wasRunning && (s.tab !== 'chat' || s.activeChatId !== cid)) {
-              if (!unreadChanged) nextUnread = { ...nextUnread };
-              nextUnread[cid] = true;
-              unreadChanged = true;
-            }
-          }
-        }
-      }
-
-      if (unreadChanged) saveUnreadChats(nextUnread);
-
-      let nextConversations = s.conversations;
-      let convsCloned = false;
-      for (let i = 0; i < s.conversations.length; i++) {
-        const c = s.conversations[i];
-        const ts = bumpedUpdatedAt.get(c.id);
-        if (ts && ts > c.updatedAt) {
-          if (!convsCloned) {
-            nextConversations = s.conversations.slice();
-            convsCloned = true;
-          }
-          nextConversations[i] = { ...c, updatedAt: ts };
-        }
-      }
-
-      const patch: Partial<AppState> = limitHistoryCache(s.activeChatId, nextMessagesByChat, s.messagePagesByChat);
-      if (convsCloned) patch.conversations = nextConversations;
-      if (runningCloned) patch.runningChatIds = nextRunning;
-      if (unreadChanged) patch.unreadChatIds = nextUnread;
-      return patch;
+  acceptSentTurn: ({ userMessage, assistantMessage }) => {
+    // SSE may have already delivered both messages and started appending
+    // content before the POST response reaches this tab.
+    const cached = get().messagesByChat[userMessage.conversationId] ?? [];
+    const missing = [userMessage, assistantMessage].filter(msg => {
+      const current = cached.find(m => m.id === msg.id);
+      return !current || (current.status === 'streaming' && msg.status !== 'streaming');
     });
+    get().upsertMessagesBatchLocal(missing);
   },
 
   enqueueMessage: (chatId, item) => {
@@ -1153,12 +1237,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { draftsByChat: next };
     }),
 
-  upsertDelegationLocal: (d) =>
-    set((s) => {
-      const idx = s.delegations.findIndex((x) => x.id === d.id);
-      const next = idx === -1 ? [d, ...s.delegations] : s.delegations.map((x, i) => (i === idx ? d : x));
-      return { delegations: next.slice(0, 300) };
-    }),
+  upsertDelegationLocal: d => set(s => {
+    const delegations = mergeDelegations(s.delegations, new Map([[d.id, d]]));
+    return delegations === s.delegations ? s : { delegations };
+  }),
 
   setAgentConfigCache: (nodeId, agent, config) =>
     set((s) => {

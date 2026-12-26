@@ -408,7 +408,7 @@ export function WorktreeModal({
                   <GitBranch className="h-3.5 w-3.5" />
                   <span>并行分支</span>
                   {state?.worktrees.length ? (
-                    <span className="tabular-nums opacity-70">{state.worktrees.length}</span>
+                    <span className="tabular-nums">{state.worktrees.length}</span>
                   ) : null}
                 </button>
                 <button

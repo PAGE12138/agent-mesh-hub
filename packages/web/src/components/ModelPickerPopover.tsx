@@ -20,15 +20,14 @@ export function ModelPickerPopover({
   placement?: 'top' | 'bottom';
   compact?: boolean;
 }) {
-  const { modelsCache, loadNodeModels } = useAppStore();
+  const { loadNodeModels } = useAppStore.getState();
   const [open, setOpen] = useState(false);
   const [filterText, setFilterText] = useState('');
   const [customModel, setCustomModel] = useState('');
   const ref = useRef<HTMLDivElement | null>(null);
   useEscapeKey(open, () => setOpen(false));
 
-  const cacheKey = `${nodeId}:${agent}`;
-  const entry = modelsCache[cacheKey];
+  const entry = useAppStore(s => s.modelsCache[`${nodeId}:${agent}`]);
   const models = entry?.models || [];
   const loading = Boolean(entry?.loading);
   const isLive = Boolean(entry?.live);
@@ -140,7 +139,7 @@ export function ModelPickerPopover({
                 }}
                 className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
                   selectedModel === ''
-                    ? 'bg-white/[0.09] text-zinc-100'
+                    ? 'bg-sky-400/15 text-sky-200'
                     : 'text-zinc-300 hover:bg-white/[0.05]'
                 }`}
               >

@@ -9,6 +9,7 @@ export function WorkspaceModal({ open, onClose }: { open: boolean; onClose: () =
   const { nodes, upsertWorkspaceLocal, createNewChat, showToast } = useAppStore();
   const [nodeId, setNodeId] = useState('');
   const [defaultAgent, setDefaultAgent] = useState<AgentType>('agy');
+  const [learningMode, setLearningMode] = useState(false);
   const [name, setName] = useState('');
   const [studyPath, setStudyPath] = useState('');
   const [currentPath, setCurrentPath] = useState('~');
@@ -43,6 +44,7 @@ export function WorkspaceModal({ open, onClose }: { open: boolean; onClose: () =
     if (initNode) {
       setNodeId(initNode.id);
       setDefaultAgent((initNode.agents[0] as AgentType) || 'agy');
+      setLearningMode(false);
       setName('');
       void browse(initNode.id, '~');
     }
@@ -65,6 +67,7 @@ export function WorkspaceModal({ open, onClose }: { open: boolean; onClose: () =
         nodeId: selectedNode.id,
         path: currentPath.trim() || '~',
         defaultAgent,
+        learning: learningMode,
       });
       upsertWorkspaceLocal(workspace);
       await createNewChat({ workspaceId: workspace.id });
@@ -148,6 +151,16 @@ export function WorkspaceModal({ open, onClose }: { open: boolean; onClose: () =
             </div>
           </div>
         )}
+
+        <button type="button" onClick={() => setLearningMode(value => !value)}
+          aria-pressed={learningMode}
+          className={`flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${learningMode
+            ? 'border-sky-400/40 bg-sky-400/12 text-sky-200'
+            : 'border-white/[0.08] bg-white/[0.02] text-zinc-400 hover:text-zinc-200'}`}>
+          <GraduationCap className="h-4 w-4 shrink-0" />
+          <span className="font-medium">学习模式</span>
+          <span className="ml-auto text-[11px]">{learningMode ? '已启用' : '关闭'}</span>
+        </button>
 
         {/* Step 2: Live Remote Directory Browser */}
         <div className="space-y-2">

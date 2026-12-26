@@ -225,14 +225,14 @@ export const api = {
     req<{ workspace: WorkspaceRecord; progress: StudyOverview | null }>(`/api/workspaces/${encodeURIComponent(id)}/learning`,
       { method: 'PATCH', body: JSON.stringify({ enabled }) }),
   studyOverview: (id: string) =>
-    req<{ progress: StudyOverview }>(`/api/workspaces/${encodeURIComponent(id)}/learning`),
+    req<{ progress: StudyOverview | null }>(`/api/workspaces/${encodeURIComponent(id)}/learning`),
   setTutor: (id: string, profileId: string | null) =>
     req<{ progress: StudyOverview }>(`/api/workspaces/${encodeURIComponent(id)}/learning/tutor`,
       { method: 'PATCH', body: JSON.stringify({ profileId }) }),
   runExercise: (id: string, key: string, source: string, signal: AbortSignal) =>
     req<{ result: StudyRun }>(`/api/workspaces/${encodeURIComponent(id)}/learning/run`,
       { method: 'POST', signal, body: JSON.stringify({ key, source }) }),
-  createWorkspace: (body: { name?: string; nodeId: string; path: string; defaultAgent?: AgentType }) =>
+  createWorkspace: (body: { name?: string; nodeId: string; path: string; defaultAgent?: AgentType; learning?: boolean }) =>
     req<{ workspace: WorkspaceRecord }>('/api/workspaces', { method: 'POST', body: JSON.stringify(body) }),
   deleteWorkspace: (id: string) =>
     req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' }),

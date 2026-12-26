@@ -1108,7 +1108,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
   app.get('/api/workspaces', async () => ({ workspaces: store.listWorkspaces() }));
 
   app.post('/api/workspaces', async (request, reply) => {
-    const b = (request.body || {}) as { name?: string; nodeId?: string; path?: string; defaultAgent?: AgentType };
+    const b = (request.body || {}) as { name?: string; nodeId?: string; path?: string; defaultAgent?: AgentType; learning?: boolean };
     const nodeId = String(b.nodeId || '').trim();
     const rawPath = String(b.path || '').trim() || '~';
     if (!nodeId) return reply.code(400).send({ error: 'nodeId is required' });
@@ -1119,7 +1119,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       rawPath.replace(/\/+$/, '').split('/').pop() ||
       node.name;
     const defaultAgent = b.defaultAgent || (node.agents[0] as AgentType) || 'agy';
-    const ws = store.createWorkspace({ name: cleanName, nodeId, path: rawPath, defaultAgent });
+    let ws = store.createWorkspace({ name: cleanName, nodeId, path: rawPath, defaultAgent });
+    if (b.learning === true) ws = store.setLearning(ws.id, true);
     return { workspace: ws };
   });
 
@@ -1306,6 +1307,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     attachments?: ChatAttachment[],
   ) => {
     const study = studyWorkspace(store, activeConv);
+    // Remote learning workspaces use the selected node/agent like a normal
+    // chat. Only the Hub-local study workspace has the local exercise engine.
     if (study) return startStudyTurn(store, activeConv, study, promptText);
     const node = store.getNode(activeConv.nodeId);
     if (!node) throw new Error(`目标设备 ${activeConv.nodeId} 不存在`);
@@ -1313,10 +1316,22 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const isCompactCmd = /^\/compact(?:\s|$)/i.test(promptText.trim());
     const cachedCmds = slashCommandsCache.get(`${activeConv.nodeId}:${activeConv.agent}:${activeConv.cwd}`)?.commands;
     const expandedPrompt = expandSlashCommandPrompt(activeConv.agent, promptText, cachedCmds);
+    const learningMode = activeConv.workspaceId
+      ? Boolean(store.getWorkspace(activeConv.workspaceId)?.learning)
+      : false;
+    const learningPrompt = learningMode
+      ? [
+          '[Ovis 学习模式]',
+          '你是当前学习者选择的 Agent 老师。先理解学习目标和当前问题，再用清晰的小步讲解，必要时通过提问检查理解。',
+          '当前工作目录就是学习项目目录。可以按用户要求阅读、创建和修改其中的文件，也可以运行代码验证结果。涉及修改时先说明将改什么并直接完成，最后总结文件和验证结果。',
+          '用户可以要求写代码、调试代码、解释概念、做题或批改答案。需要练习时先给题目和思路提示，用户明确要求完整实现时再提供完整代码。',
+        ].join('\n') + '\n\n'
+      : '';
+    const promptForAgent = learningPrompt + expandedPrompt;
 
     const buildReplayedPrompt = (): string => {
       const prior = store.listRecentMessagesForReplay(activeConv.id, userMessageId, 60);
-      if (prior.length === 0) return expandedPrompt;
+      if (prior.length === 0) return promptForAgent;
 
       // After a SUCCEEDED /compact, seed the fresh remote session strictly from the compaction summary onward
       let lastCompactUserIdx = -1;
@@ -1342,7 +1357,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
             summaryMsg.content.slice(0, 6000),
             '</compacted_context_summary>',
             restTranscript ? `\n<recent_messages_after_compaction>\n${restTranscript}\n</recent_messages_after_compaction>` : '',
-            `\nCurrent User Request:\n${expandedPrompt}`,
+            `\nCurrent User Request:\n${promptForAgent}`,
           ]
             .filter(Boolean)
             .join('\n');
@@ -1353,12 +1368,12 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       const transcript = recent
         .map((m) => `[${m.role === 'user' ? 'User' : `Assistant (${m.agent})`}]: ${m.content.slice(0, 1800)}`)
         .join('\n\n');
-      return `<prior_conversation_history>\n${transcript}\n</prior_conversation_history>\n\nCurrent User Request:\n${expandedPrompt}`;
+      return `<prior_conversation_history>\n${transcript}\n</prior_conversation_history>\n\nCurrent User Request:\n${promptForAgent}`;
     };
 
     // If remoteSessionId is null (e.g. after rollback / branch / edit-rerun / node switch),
     // replay prior conversation turns concisely so the agent has complete memory!
-    const effectivePrompt = activeConv.remoteSessionId ? expandedPrompt : buildReplayedPrompt();
+    const effectivePrompt = activeConv.remoteSessionId ? promptForAgent : buildReplayedPrompt();
 
     // Ordinary sends must not cancel independent peer work or pending handoffs.
 
@@ -1642,8 +1657,9 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       if (previous) return previous;
     }
     if (store.hasStreamingMessage(id)) return reply.code(409).send({ error: '对话仍在运行，消息未发送' });
+    const learningWorkspace = conv.workspaceId ? store.getWorkspace(conv.workspaceId)?.learning === true : false;
     const study = studyWorkspace(store, conv);
-    if (b.learning !== undefined && b.learning !== Boolean(study)) {
+    if (b.learning !== undefined && b.learning !== learningWorkspace) {
       return reply.code(409).send({ error: '工作区模式已变化，请重新确认消息' });
     }
     const attachments = b.attachments ?? [];

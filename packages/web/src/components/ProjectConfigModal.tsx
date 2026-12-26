@@ -334,7 +334,7 @@ export function ProjectConfigModal({
                   >
                     <Sparkles className="h-3 w-3" />
                     <span>可用 Skills</span>
-                    <span className="font-mono-code text-[11px] opacity-75 tabular-nums">
+                    <span className="font-mono-code text-[11px] tabular-nums">
                       {effectiveSet.size}/{skills.length}
                     </span>
                   </button>

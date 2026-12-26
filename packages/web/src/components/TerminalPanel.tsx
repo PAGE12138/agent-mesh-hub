@@ -115,7 +115,8 @@ export function TerminalPanel({
   onClose: () => void;
   onCountChange?: (runningCount: number) => void;
 }) {
-  const { theme, showToast } = useAppStore();
+  const theme = useAppStore(s => s.theme);
+  const { showToast } = useAppStore.getState();
   const [sessions, setSessions] = useState<TerminalSessionSummary[]>([]);
   const [activeId, setActiveId] = useState<string>('');
   const [creating, setCreating] = useState(false);
@@ -482,7 +483,7 @@ export function TerminalPanel({
         onMouseDown={handleDragStart}
         className="group/resize absolute -top-1.5 left-0 right-0 z-30 flex h-3 cursor-ns-resize items-center justify-center"
       >
-        <div className="h-[2px] w-12 rounded-full bg-white/[0.12] transition-all group-hover/resize:w-20 group-hover/resize:bg-sky-400/70" />
+        <div className="h-[2px] w-12 rounded-full bg-zinc-500 transition-all group-hover/resize:w-20 group-hover/resize:bg-sky-400/70" />
       </div>
 
       {/* Multi-Tab Header Bar */}

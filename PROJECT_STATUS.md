@@ -11,7 +11,7 @@
 
 - **One Hub, Zero Worker Daemons**: Only the central Hub runs a single Node 22 process (Fastify + `node:sqlite` + built React SPA). Worker devices only need `sshd` + their native CLI agent (`agy`, `claude`, `codex`, or `penguin`).
 - **In-Chat Cross-Device `@` Delegation**: Type `@` to open a 3-column cascade menu (**Device → Agent → Model**) and insert `@node/agent` or `@node/agent#model`. The primary agent automatically calls Hub's Stateless Streamable HTTP MCP (`POST /mcp` -> `dispatch_to_agent`) to delegate subtasks over SSH to peer machines.
-- **Collapsible "协同脉络" Right Drawer**: Appears when cross-device tasks exist; visualizes the live node graph, elapsed timers, real-time remote step logs, streaming results, and supports per-delegation **Stop** (kills remote SSH PID tree).
+- **协同脉络** opens a searchable collaboration dialog with directed device links, live steps, streamed replies and a separate command history. Users can cancel queued requests, stop running agents, follow up with a peer or return a result to the primary agent.
 
 ---
 
@@ -53,7 +53,9 @@ agent-mesh-hub/
 │       └── components/
 │           ├── MentionCascadeMenu.tsx  # Fixed-height 3-column @ menu (Device -> Agent -> Model)
 │           ├── SlashCommandMenu.tsx    # Per-agent / slash command & remote custom prompt/skill autocomplete menu
-│           ├── MeshDrawer.tsx          # Collapsible right-side "协同脉络" live link graph & delegation inspector
+│           ├── MeshDrawer.tsx          # Collaboration dialog, virtualized exchanges and command details
+│           ├── MeshNavigation.tsx      # Searchable task list, status filters and directed topology
+│           ├── MeshComposer.tsx        # Peer targeting, drafts and follow-ups
 │           ├── MarkdownView.tsx        # GFM tables, TSV auto-table, KaTeX ($, $$, \(, \[), hljs, inline & remote HTML/SVG preview
 │           ├── ArtifactPreviewModal.tsx # Fullscreen sandboxed HTML/SVG preview + light/dark readable source code
 │           ├── ModelPickerPopover.tsx  # Persistent cached model picker with search & manual Refresh
@@ -98,7 +100,7 @@ agent-mesh-hub/
 
 - [x] Per-agent `/` slash command autocomplete palette (`agy`, `claude`, `codex`, `penguin` native commands, remote custom commands/prompts/skills, and Ovis built-ins).
 - [x] Git Diff review and Git Worktree management from chat.
-- [ ] Live Token usage & context window meter in chat header.
+- [x] Live Token usage & context window meter in chat header.
 - [ ] Optional per-conversation Codex reasoning effort override (`low` / `medium` / `high` / `xhigh`) in the chat toolbar.
 - [ ] Optional `HUB_ADMIN_TOKEN` login gate UI for public-facing deployments.
 - [ ] Export conversation as Markdown / HTML report.
@@ -664,3 +666,48 @@ agent-mesh-hub/
 
 ### 2026-12-26 | Codex (GPT-6) | Prepare concurrency changes for GitHub main
 - Included the concurrency implementation, tests and both handoff documents listed above. Verified GitHub main at ae1a548 before publication. Rechecked the scheduler, SSH pool and web queues with 38/38 passing. Hub verification remains pending. No deployment or restart.
+
+### 2026-12-26 | Codex (GPT-6) | 浅色选中态与协同计数
+- 修改 packages/web/src/{index.css,pages/FleetPage.tsx,pages/ChatPage.tsx}。浅色共享选中按钮改为浅蓝底深蓝字，去掉自动推荐的冲突字色，协同运行计数用白字，结束计数用浅灰底。
+- 容器源码映射前端 tsc --noEmit、前端回归 21/21、git diff --check 通过。Chromium 内存库模拟设备，1440×900 和 360×800 双主题验证自动推荐与协同页签，移动端验证两种角标。原图路径不可用，未核对截图。Hub 生产构建与实机验证待办，未部署。
+
+### 2026-12-26 | Codex (GPT-6) | 全局双主题检查
+- 修改 packages/web/src/{index.css,App.tsx,pages/ChatPage.tsx,components/{MeshDrawer,ModelPickerPopover,ProjectConfigModal,RemoteHistoryModal,TerminalPanel,WorktreeModal}.tsx}。调整浅色主按钮、模型选中项、分隔线、标签、附件移除、双主题悬停、计数文字和 Markdown 高亮。保留并行聊天重构和学习相关改动。
+- 前端源码映射 tsc --noEmit、串行回归 21/21 和 git diff --check 通过。容器线程不足后限核，Chromium 两主题分开运行。内存库模拟设备，检查桌面聊天、1440 和 360 宽度的配置、连接弹窗、Skill 库、预览与发布及主题切换。另用样例测试高亮和按钮悬停。侧栏数量修前 4.06:1，修后抽样非禁用文字最低深色 5.09:1、浅色 5.01:1。未逐一实测全部弹窗与设备状态，未构建生产包或部署。
+
+### 2026-12-26 | Codex (GPT-6) | 优化上下文与 Token 用量仪表
+- 新增 `packages/web/src/lib/token-usage.ts`，将上下文窗口推断、Token 估算、压缩边界、流式记录去重、旧 Codex 累计值过滤和输入/输出/缓存/思考/速度汇总合并为一次遍历。失败的 `/compact` 不再覆盖此前有效上下文，精确值与估算值混合时分别标记。
+- 新增 `packages/web/src/components/TokenUsageSummary.tsx` 并接入 `ChatPage.tsx`。底部仪表保持紧凑，增加上下文标签、剩余量、可访问名称和暗色/浅色兼容的点击压缩入口。新增 `packages/web/test/token-usage.test.mjs` 覆盖精确、估算、流式、压缩和旧数据场景。为修复当前工作区既有的 `MeshDrawer` 类型阻断，在 `packages/web/src/store.ts` 补回 `setSelectedDelegationId` 实现。
+- `npm run build` 通过，前端串行回归 26/26 通过，`git diff --check` 通过。全仓串行回归 124 项中 121 通过、2 项因缺少 Python 跳过，1 项首次因隔离容器 `spawn /usr/local/bin/node EAGAIN` 失败，单独重跑该用例通过。未部署、重启或访问生产数据。
+
+### 2026-12-26 | Codex (GPT-6) | Normal Agent learning workspaces
+- **Changes**:
+  - Updated `packages/server/src/learning/chat.ts` and `packages/server/src/routes/api.ts` so remote learning workspaces use the selected SSH node/Agent and cwd through the ordinary chat runner. Added a learning-mode prompt that guides teaching, code exercises, answers, file reading, file edits, and verification. Hub-local exercise/quiz workspaces remain backward compatible.
+  - Updated `packages/web/src/pages/ChatPage.tsx`, `packages/web/src/api.ts`, and `packages/web/src/App.tsx` so remote learning chats keep AgentPicker, folder selection, attachments, slash commands, model controls, and normal send behavior. Added learning starter actions for project explanation and exercises. Local-only exercise panels still use the local tutor flow.
+  - Added the missing `setSelectedDelegationId` AppState declaration needed by the existing frontend refactor in `packages/web/src/store.ts`.
+- **Verification**:
+  - `npm run build` passed for shared, server, and web.
+  - `node --test packages/server/test/learning.test.mjs` passed 17 tests with 2 Python skips.
+  - `git diff --check` passed.
+- **Notes / Next**:
+  - A remote node uses ordinary Agent execution once it is online. Offline nodes retain the legacy local study fallback only when a Hub-visible absolute path already has a saved local study session, preserving mounted-course compatibility without hijacking new remote workspaces.
+  - No live SSH device or production Hub restart was performed in this isolated sandbox.
+
+### 2026-12-26 | Codex (GPT-6) | Learning workspace creation flow
+- **Changes**: Added an explicit `学习模式` switch to `WorkspaceModal`, passed `learning` through `packages/web/src/api.ts` and the workspace creation route, and kept remote workspaces on the selected Agent path.
+- **Verification**: Re-ran `npm run build`, learning tests (17 passed, 2 Python skips), and `git diff --check` successfully.
+- **Notes / Next**: Existing local-study API remains for old mounted courses. No live node access or deployment was performed.
+
+### 2026-12-26 | Codex (GPT-6) | 多对话并发时的前端响应与重连
+- 修改 `packages/web/src/{App.tsx,store.ts,pages/ChatPage.tsx,lib/chat-events.ts,components/{ConversationRow,AgentConfigModal,AgyQuotaPopover,ApprovalCard,MentionCascadeMenu,MeshDrawer,ModelPickerPopover,TerminalPanel}.tsx}`、`packages/web/test/chat-pages.test.mjs` 和 `HANDOFF.md`。合并 SSE 更新、按当前对话订阅、复用侧栏行，保护迟到的 HTTP 响应与重连期间的实时结果。保留并行面板、主题、用量与学习改动。
+- Node 22.24.0 三包源码映射类型检查和空白检查通过，串行源码回归 122/124 通过，0 失败，缺 Python 3 跳过 2 项。Chromium 开发模式、模拟 SSH，10 个后台对话 50 次协同进度触发当前聊天页渲染 100 → 0 次。另有 60 个空闲对话时，3 轮突发提交最长任务的中位数 298 → 62 ms。双主题桌面与手机调额、取消、重连、侧栏交互、双标签队列有无 Web Locks 各 6 项通过。
+- 仍有浏览器长任务，生产包和真实设备性能待授权 Hub 验证。本批未构建生产包、部署、重启或推送。
+
+### 2026-12-26 | Codex (GPT-6) | 协同脉络目录与定向追问
+- 更新 `packages/web/src/{components/{MeshDrawer,MeshNavigation,MeshComposer,ChatTimeline,ChatMessageBlocks}.tsx,lib/{mesh,use-timeline-window}.ts,store.ts}`、`packages/web/test/mesh.test.mjs`、`README.md`、`HANDOFF.md` 及本文件。增加任务检索、状态筛选、有向拓扑、命令定位、步骤详情和独立追问草稿。协同与主聊天复用动态测高。
+- Node 22.24.0 三包源码映射 no-emit 及空白检查通过。全仓串行源码回归 122/124 通过，含 6 项新增测试，0 失败，缺 Python 3 跳过 2 项。错开浏览器后复测无端口冲突。Chromium 双主题 1440×900、360×800 和 320×568 宽度检查通过。内存库、回环 SSE 和模拟 SSH 验证跳转、输入、409 恢复、取消与回传。125 条协同记录打开时挂载 4 条正文，阅读旧记录时 SSE 位移 0px。400 条主聊天回归通过。
+- 检索范围为已加载记录，追问草稿只在当前聊天页内保留。保留并行前端与学习改动。本次未构建生产包、连接真实设备、部署或推送，实机表现待授权 Hub 验证。
+
+### 2026-12-26 | Codex (GPT-6) | 汇总全部工作区改动发布至 GitHub
+- 汇总上述仪表、双主题、协同面板、学习模式和多对话性能改动，涉及 packages/server/src、packages/web/src、packages/web/test、README.md、HANDOFF.md 与本日志，共 35 个文件。
+- 已核对 GitHub main 基线 71a1bb6。三包源码映射类型检查、暂存区空白检查通过，串行源码回归 122 项通过，0 失败，缺少 Python 跳过 2 项。真实设备及 Python 集成验证待办，未部署或重启。

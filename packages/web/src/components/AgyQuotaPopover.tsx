@@ -78,12 +78,12 @@ export function AgyQuotaPopover({
   placement?: 'top' | 'bottom';
   compact?: boolean;
 }) {
-  const { quotaCache, loadNodeQuota } = useAppStore();
+  const { loadNodeQuota } = useAppStore.getState();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
   useEscapeKey(open, () => setOpen(false));
 
-  const entry = nodeId ? quotaCache[nodeId] : undefined;
+  const entry = useAppStore(s => nodeId ? s.quotaCache[nodeId] : undefined);
   const quota = entry?.quota || null;
   const loading = Boolean(entry?.loading);
   const error = entry?.error || null;

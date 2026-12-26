@@ -14,6 +14,7 @@ import {
   Pencil,
   RefreshCw,
   RotateCcw,
+  Square,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -25,6 +26,7 @@ import type {
   NodeRecord,
 } from '@agenthub/shared';
 import type { PreviewArtifact } from '../lib/preview-doc';
+import { isSshCommandDelegation, meshFocus, meshStatus } from '../lib/mesh';
 import { useAppStore } from '../store';
 import { AgentActivityFeed } from './AgentActivityFeed';
 import { AgentIcon } from './AgentIcon';
@@ -141,13 +143,13 @@ export const DelegationSummaryCard = memo(function DelegationSummaryCard({
     () => delegations.slice().sort((a, b) => a.startedAt - b.startedAt),
     [delegations],
   );
-  const agentSorted = useMemo(() => sorted.filter((d) => !d.prompt.startsWith('[SSH] ')), [sorted]);
-  const sshSorted = useMemo(() => sorted.filter((d) => d.prompt.startsWith('[SSH] ')), [sorted]);
+  const agentSorted = useMemo(() => sorted.filter((d) => !isSshCommandDelegation(d)), [sorted]);
+  const sshSorted = useMemo(() => sorted.filter(isSshCommandDelegation), [sorted]);
   const runningList = sorted.filter((d) => d.status === 'running');
-  const errorCount = sorted.filter((d) => d.status === 'error').length;
+  const stopped = sorted.filter(d => meshStatus(d) === 'stopped').length;
+  const errorCount = sorted.filter(d => d.status === 'error').length - stopped;
   const runningCount = runningList.length;
   const queued = useAppStore(s => runningList.filter(d => s.waitingPeers[d.id]).length);
-  const totalCount = sorted.length;
 
   const peers = useMemo(() => {
     const source = agentSorted.length > 0 ? agentSorted : sshSorted;
@@ -174,12 +176,7 @@ export const DelegationSummaryCard = memo(function DelegationSummaryCard({
     return maxEnd > minStart ? maxEnd - minStart : sorted.reduce((acc, d) => acc + (d.durationMs || 0), 0) || null;
   }, [sorted]);
 
-  const focusId =
-    runningList.find((d) => !d.prompt.startsWith('[SSH] '))?.id ||
-    agentSorted[0]?.id ||
-    runningList[0]?.id ||
-    sorted[0]?.id ||
-    '';
+  const focusId = meshFocus(sorted)?.id || '';
   const visiblePeers = peers.slice(0, 3);
   const extraPeerCount = Math.max(0, peers.length - visiblePeers.length);
 
@@ -197,7 +194,7 @@ export const DelegationSummaryCard = memo(function DelegationSummaryCard({
     <button
       type="button"
       onClick={() => onOpen(focusId)}
-      className={`ovis-tonal-card group/del flex w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left transition-colors cursor-pointer active:scale-[0.995] ${
+      className={`ovis-tonal-card group/del flex w-full shrink-0 whitespace-nowrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-left transition-colors cursor-pointer active:scale-[0.995] ${
         runningCount > 0 ? 'ring-1 ring-sky-400/35' : ''
       }`}
     >
@@ -207,18 +204,21 @@ export const DelegationSummaryCard = memo(function DelegationSummaryCard({
             <Hourglass className="h-3.5 w-3.5 text-amber-400" />
           ) : runningCount > 0 ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : errorCount > 0 && errorCount === totalCount ? (
+          ) : errorCount > 0 ? (
             <XCircle className="h-3.5 w-3.5 text-red-400" />
+          ) : stopped ? (
+            <Square className="h-3 w-3 text-zinc-400" />
           ) : (
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
           )}
         </span>
 
-        <div className="flex min-w-0 items-center gap-2 text-xs">
-          <span className="shrink-0 font-medium text-zinc-100">{summaryTitle}</span>
-          {errorCount > 0 && runningCount === 0 && (
-            <span className="shrink-0 text-[11px] text-red-400">· {errorCount} 失败</span>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          <span className="whitespace-normal font-medium text-zinc-100">{summaryTitle}</span>
+          {errorCount > 0 && (
+            <span className="shrink-0 text-[11px] text-red-400">{errorCount} 失败</span>
           )}
+          {stopped > 0 && <span className="text-[11px] text-zinc-400">{stopped} 已停止</span>}
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -243,7 +243,7 @@ export const DelegationSummaryCard = memo(function DelegationSummaryCard({
             {(totalSpanMs / 1000).toFixed(1)}s
           </span>
         )}
-        <span className="shrink-0 whitespace-nowrap font-medium text-[11.5px] text-sky-400">
+        <span className="sr-only shrink-0 whitespace-nowrap font-medium text-[11.5px] text-sky-400 sm:not-sr-only">
           协同脉络
         </span>
         <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-hover/del:translate-x-0.5 group-hover/del:text-sky-400" />

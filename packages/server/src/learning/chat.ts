@@ -1,6 +1,7 @@
 import { LOCAL_STUDY_NODE, type ConversationRecord, type StudyAction, type WorkspaceRecord } from '@agenthub/shared';
 import type { FastifyInstance } from 'fastify';
 import path from 'node:path';
+import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import { runRegistry } from '../chat/run-registry.js';
 import type { HubStore } from '../db/store.js';
@@ -12,7 +13,18 @@ import { studyRoot } from './workspace.js';
 
 export function studyWorkspace(db: HubStore, conv: ConversationRecord) {
   const ws = conv.workspaceId && db.getWorkspace(conv.workspaceId);
-  return ws && ws.learning ? ws : null;
+  // Remote workspaces retain the learning badge but run through the ordinary
+  // SSH agent path so the chosen Agent can teach, inspect, and edit its cwd.
+  return ws && ws.learning && canUseLocalStudy(db, ws) ? ws : null;
+}
+
+// Keep old local fixtures and manually mounted offline nodes usable. Once a
+// node is online, its learning chat always uses the selected remote Agent.
+export function canUseLocalStudy(db: HubStore, ws: WorkspaceRecord) {
+  if (ws.nodeId === LOCAL_STUDY_NODE) return true;
+  const node = db.getNode(ws.nodeId);
+  return node?.status === 'offline' && path.isAbsolute(ws.path) && existsSync(ws.path) &&
+    Boolean(db.loadStudy(path.resolve(ws.path)));
 }
 
 export function workspaceRunning(db: HubStore, id: string) {
@@ -43,7 +55,10 @@ export function registerStudyRoutes(app: FastifyInstance, db: HubStore) {
     if (!input.data.enabled && ws.nodeId === LOCAL_STUDY_NODE) return reply.code(400).send({ error: '该本地工作区仅用于学习' });
     if (workspaceRunning(db, ws.id)) return reply.code(409).send({ error: '请先等待工作区任务结束' });
     try {
-      const progress = input.data.enabled ? overview(db, studyRoot(ws.path)) : null;
+      // Remote learning workspaces use the selected node/agent as a normal
+      // chat. The local exercise engine is only available to Hub-local paths.
+      const progress = input.data.enabled && canUseLocalStudy(db, ws)
+        ? overview(db, studyRoot(ws.path)) : null;
       const workspace = db.setLearning(ws.id, input.data.enabled);
       hubEvents.broadcast('workspace.updated', workspace);
       return { workspace, progress };
@@ -52,7 +67,10 @@ export function registerStudyRoutes(app: FastifyInstance, db: HubStore) {
   app.get('/api/workspaces/:id/learning', async (request, reply) => {
     const ws = db.getWorkspace((request.params as { id: string }).id);
     if (!ws?.learning) return reply.code(404).send({ error: '未启用学习模式' });
-    try { return { progress: overview(db, studyRoot(ws.path)) }; }
+    try {
+      if (!canUseLocalStudy(db, ws)) return { progress: null };
+      return { progress: overview(db, studyRoot(ws.path)) };
+    }
     catch (e) { return reply.code(400).send({ error: message(e) }); }
   });
   app.patch('/api/workspaces/:id/learning/tutor', async (request, reply) => {

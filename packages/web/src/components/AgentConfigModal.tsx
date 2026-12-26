@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   BookmarkPlus,
   Check,
@@ -325,17 +326,17 @@ export function AgentConfigModal({
   open: boolean;
   onClose: () => void;
 }) {
+  const { modelsCache, agentConfigCache, agentProfilesCache, agentFetchedModelsCache } = useAppStore(useShallow(s => ({
+    modelsCache: s.modelsCache, agentConfigCache: s.agentConfigCache, agentProfilesCache: s.agentProfilesCache,
+    agentFetchedModelsCache: s.agentFetchedModelsCache,
+  })));
   const {
-    modelsCache,
-    agentConfigCache,
-    agentProfilesCache,
-    agentFetchedModelsCache,
     setAgentConfigCache,
     setAgentProfilesCache,
     setAgentFetchedModelsCache,
     invalidateNodeModels,
     showToast,
-  } = useAppStore();
+  } = useAppStore.getState();
 
   // Active selected Agent inside the modal (switchable via custom dropdown!)
   const [selectedAgent, setSelectedAgent] = useState<string>(initialAgent || 'claude');

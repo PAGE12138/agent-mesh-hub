@@ -1,5 +1,5 @@
 import { useShallow } from 'zustand/react/shallow';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUp,
@@ -23,9 +23,8 @@ import {
   Square,
   TerminalSquare,
   X,
-  Zap,
 } from 'lucide-react';
-import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, PastedTextBlock, PermissionMode, SlashCommandOption } from '@agenthub/shared';
+import { LOCAL_STUDY_NODE, type AgentType, type ApprovalRecord, type ChatAttachment, type ChatMessageRecord, type DelegationRecord, type MentionRef, type PastedTextBlock, type PermissionMode, type SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
 import type { StudyAction, StudyOverview } from '@agenthub/shared';
 import { conversationMarkdown } from '../lib/conversation-markdown';
@@ -57,12 +56,14 @@ const WorktreeModal = lazy(() =>
   import('../components/WorktreeModal').then((m) => ({ default: m.WorktreeModal })),
 );
 import { ChatTimeline, type TimelineHandle } from '../components/ChatTimeline';
+import { TokenUsageSummary } from '../components/TokenUsageSummary';
 import { MentionCascadeMenu, type MentionSelection } from '../components/MentionCascadeMenu';
 import { SlashCommandMenu } from '../components/SlashCommandMenu';
 import { SheepLogo } from '../components/SheepLogo';
 import { Button, Modal, useBackdropClose, useEscapeKey } from '../components/ui/primitives';
 import { useDeferredPanel } from '../lib/use-deferred-panel';
 import { copyToClipboard } from '../lib/clipboard';
+import { deriveTokenUsageSummary } from '../lib/token-usage';
 
 const PASTE_CHIP_MIN_CHARS = 600;
 const PASTE_CHIP_MIN_LINES = 12;
@@ -80,41 +81,6 @@ function composeOutgoingContent(typedText: string, blocks?: PastedTextBlock[]): 
   const cleanTyped = typedText.trim().replace(/^\/goal\s+/i, 'Goal: ');
   if (cleanTyped) parts.push(cleanTyped);
   return parts.join('\n\n');
-}
-
-function formatCompactTokens(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '0';
-  if (n >= 1_000_000) {
-    const v = n / 1_000_000;
-    return `${v >= 10 || Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1).replace(/\.0$/, '')}M`;
-  }
-  if (n >= 10_000) return `${(n / 1000).toFixed(0)}k`;
-  if (n >= 1_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
-  return `${Math.round(n)}`;
-}
-
-function inferClientContextWindow(agent: AgentType, model: string): number {
-  const m = (model || '').toLowerCase();
-  if (m.includes('gemini')) return 1_000_000;
-  if (m.includes('claude')) return 200_000;
-  if (m.includes('gpt-5') || m.includes('codex')) return 200_000;
-  if (m.includes('gpt-4.1')) return 1_000_000;
-  if (m.includes('o1') || m.includes('o3') || m.includes('o4')) return 200_000;
-  if (agent === 'agy') return 1_000_000;
-  if (agent === 'claude') return 200_000;
-  if (agent === 'codex') return 200_000;
-  return 128_000;
-}
-
-function estimateClientTokens(text: string): number {
-  if (!text) return 0;
-  let cjk = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code >= 0x4e00 && code <= 0x9fff) cjk++;
-  }
-  const rest = text.length - cjk;
-  return Math.max(1, Math.round(cjk * 1.45 + rest / 3.7));
 }
 
 function htmlTableToMarkdown(table: Element): string {
@@ -175,7 +141,7 @@ function ChatLoading() {
   );
 }
 
-export function ChatPage({
+export const ChatPage = memo(function ChatPage({
   onOpenConnect,
   onOpenHistory,
   onOpenSkills,
@@ -187,28 +153,30 @@ export function ChatPage({
   onOpenMobileMenu?: () => void;
 }) {
   const {
-    bootstrapped, loadingChat, loadFailed, sseConnected, nodes, workspaces, conversations, activeChatId,
-    activeMessages, messagePage, running, waiting, queuedByChat, queuePausedByChat, draftsByChat,
-    delegations, approvals, commandsCache, meshDrawerOpen,
+    bootstrapped, loadingChat, loadFailed, sseConnected, nodes, workspaces, activeConv, activeChatId,
+    activeMessages, messagePage, running, waiting, queue, queuePaused, activeDraft, commandsCache, meshDrawerOpen,
   } = useAppStore(useShallow(s => ({
     bootstrapped: s.bootstrapped, loadingChat: s.loadingChat, loadFailed: s.loadFailed, sseConnected: s.sseConnected,
-    nodes: s.nodes, workspaces: s.workspaces, conversations: s.conversations, activeChatId: s.activeChatId,
+    nodes: s.nodes, workspaces: s.workspaces, activeChatId: s.activeChatId,
+    activeConv: s.conversations.find(c => c.id === s.activeChatId),
     activeMessages: s.activeChatId ? s.messagesByChat[s.activeChatId] : undefined,
     messagePage: s.activeChatId ? s.messagePagesByChat[s.activeChatId] : undefined,
     running: s.activeChatId && s.runningChatIds[s.activeChatId],
     waiting: s.activeChatId ? s.waitingChats[s.activeChatId] : undefined,
-    queuedByChat: s.queuedByChat, queuePausedByChat: s.queuePausedByChat, draftsByChat: s.draftsByChat,
-    delegations: s.delegations, approvals: s.approvals, commandsCache: s.commandsCache, meshDrawerOpen: s.meshDrawerOpen,
+    queue: s.activeChatId ? s.queuedByChat[s.activeChatId] : undefined,
+    queuePaused: Boolean(s.activeChatId && s.queuePausedByChat[s.activeChatId]),
+    activeDraft: s.draftsByChat[s.activeChatId || '__new__'] ?? EMPTY_DRAFT,
+    commandsCache: s.commandsCache, meshDrawerOpen: s.meshDrawerOpen,
   })));
+  const chatDelegations = useAppStore(useShallow(s => s.delegations.filter(d => d.conversationId === s.activeChatId)));
+  const chatApprovals = useAppStore(useShallow(s => s.approvals.filter(a => a.conversationId === s.activeChatId)));
   const {
     refreshAll, setChatDraft, clearChatDraft, loadNodeCommands, setMeshDrawerOpen, openDelegationDrawer,
-    createNewChat, setActiveChatId, loadOlderMessages, setMessagesLocal, upsertMessageLocal, enqueueMessage,
+    createNewChat, setActiveChatId, loadOlderMessages, setMessagesLocal, upsertMessageLocal, acceptSentTurn, enqueueMessage,
     removeQueuedMessage, setQueuePaused, upsertConversationLocal, showToast,
   } = useAppStore.getState();
 
-  const activeConv = conversations.find((c) => c.id === activeChatId) || null;
   const draftKey = activeChatId || '__new__';
-  const activeDraft = draftsByChat[draftKey] || EMPTY_DRAFT;
   const input = activeDraft.text;
   const pendingAttachments = activeDraft.attachments;
   const pastedBlocks = activeDraft.pastedBlocks;
@@ -250,8 +218,7 @@ export function ChatPage({
   const hasLoadedChatMessages = !activeChatId || activeMessages !== undefined;
   const isLoadingInitialView = !bootstrapped || (Boolean(activeChatId) && !hasLoadedChatMessages);
   const messages = activeMessages ?? [];
-  const chatQueue = activeChatId ? queuedByChat[activeChatId] || [] : [];
-  const queuePaused = activeChatId ? Boolean(queuePausedByChat[activeChatId]) : false;
+  const chatQueue = queue ?? [];
   const streamingMsg = messages.find((m) => m.status === 'streaming') || null;
   const isStreaming = Boolean(waiting || streamingMsg || running);
   const canDispatch = !!activeConv && !loadingChat && !loadFailed && !isLoadingInitialView && sseConnected;
@@ -309,6 +276,7 @@ export function ChatPage({
   const selectedCwd = (activeConv ? activeConv.cwd : draftCwd).trim() || '~';
   const selectedWorkspaceId = activeConv ? activeConv.workspaceId : draftWorkspaceId;
   const study = workspaces.find(w => w.id === selectedWorkspaceId && w.learning);
+  const localStudy = study?.nodeId === LOCAL_STUDY_NODE;
   const [overview, setOverview] = useState<StudyOverview | null>(null);
   const [progressOpen, setProgressOpen] = useState(false);
   const [tutorOpen, setTutorOpen] = useState(false);
@@ -316,20 +284,20 @@ export function ChatPage({
   const [studySending, setStudySending] = useState(false);
   const quizKey = overview?.quiz?.key;
   const exerciseKey = overview?.exercises[0]?.key;
-  const panelVisible = !!(panelOpen && study && overview && (quizKey || exerciseKey));
+  const panelVisible = !!(panelOpen && localStudy && study && overview && (quizKey || exerciseKey));
   useEffect(() => {
     setProgressOpen(false);
     setTutorOpen(false);
     setPanelOpen(false);
     setOverview(null);
-    if (study) {
+    if (localStudy) {
       setSlashQuery(null);
       setMentionQuery(null);
       setTerminalOpen(false);
       setWorktreeOpen(false);
       setProjectConfigOpen(false);
     }
-  }, [study?.id]);
+  }, [localStudy, study?.id]);
   useEffect(() => {
     if (quizKey || (exerciseKey && overview?.phase === 'ASSIGNING')) setPanelOpen(true);
     else if (overview?.phase === 'DAILY_REPORT') setPanelOpen(false);
@@ -338,12 +306,12 @@ export function ChatPage({
   const lastMessage = messages.at(-1);
   useEffect(() => {
     let stale = false;
-    if (!study) { setOverview(null); return; }
+    if (!localStudy) { setOverview(null); return; }
     if (!isStreaming) void api.studyOverview(study.id).then(({ progress }) => {
       if (!stale) setOverview(progress);
     }).catch(err => { if (!stale) { setOverview(null); showToast(err.message); } });
     return () => { stale = true; };
-  }, [study, activeChatId, lastMessage?.id, isStreaming, showToast]);
+  }, [localStudy, study, activeChatId, lastMessage?.id, isStreaming, showToast]);
   const selectedPermissionMode: PermissionMode = activeConv?.permissionMode || draftPermissionMode;
   const selectedReasoningEffort = activeConv ? activeConv.reasoningEffort || '' : draftReasoningEffort;
 
@@ -365,30 +333,25 @@ export function ChatPage({
   }, [cmdCacheEntry?.commands, slashQuery]);
 
   useEffect(() => {
-    if (!study && slashQuery !== null && selectedNodeId) {
+    if (!localStudy && slashQuery !== null && selectedNodeId) {
       void loadNodeCommands(selectedNodeId, selectedAgent, selectedCwd || '~');
     }
-  }, [study, slashQuery, selectedNodeId, selectedAgent, selectedCwd, loadNodeCommands]);
+  }, [localStudy, slashQuery, selectedNodeId, selectedAgent, selectedCwd, loadNodeCommands]);
 
   useEffect(() => {
     setSlashIndex(0);
   }, [slashQuery, selectedNodeId, selectedAgent]);
 
-  const chatApprovals = useMemo(
-    () => (activeChatId ? approvals.filter((a) => a.conversationId === activeChatId) : EMPTY_APPROVALS),
-    [activeChatId, approvals],
-  );
-
   const delegationsByMsgId = useMemo(() => {
     const map = new Map<string, DelegationRecord[]>();
-    for (const d of delegations) {
+    for (const d of chatDelegations) {
       if (!d.parentMessageId) continue;
       const arr = map.get(d.parentMessageId);
       if (arr) arr.push(d);
       else map.set(d.parentMessageId, [d]);
     }
     return map;
-  }, [delegations]);
+  }, [chatDelegations]);
 
   const approvalsByMsgId = useMemo(() => {
     const map = new Map<string, ApprovalRecord[]>();
@@ -586,7 +549,7 @@ export function ChatPage({
 
   const handleInputChange = (val: string) => {
     setInput(val);
-    if (study) return;
+    if (localStudy) return;
     const cursor = textareaRef.current?.selectionStart ?? val.length;
     const before = val.slice(0, cursor);
     const leadingSlashM = before.match(/^\/([^\s]*)$/);
@@ -802,11 +765,10 @@ export function ChatPage({
   };
 
   const uploadFiles = async (files: File[]) => {
-    if (study) { showToast('请在答题区粘贴代码或直接作答'); return; }
+    if (localStudy) { showToast('请在答题区粘贴代码或直接作答'); return; }
     if (files.length === 0) return;
     const targetKey = draftKey;
-    const curAtts = draftsByChat[targetKey]?.attachments || [];
-    const room = Math.max(0, MAX_ATTACHMENTS - curAtts.length);
+    const room = Math.max(0, MAX_ATTACHMENTS - pendingAttachments.length);
     if (files.length > room) {
       showToast(`单条消息最多附带 ${MAX_ATTACHMENTS} 个附件`);
     }
@@ -858,8 +820,7 @@ export function ChatPage({
         model: head.model,
         cwd: head.cwd,
       });
-      upsertMessageLocal(res.userMessage);
-      upsertMessageLocal(res.assistantMessage);
+      acceptSentTurn(res);
       removeQueuedMessage(activeChatId, head.id);
       if (useAppStore.getState().activeChatId === activeChatId) timelineRef.current?.scrollToBottom();
     };
@@ -893,14 +854,14 @@ export function ChatPage({
     refreshAll,
     canDispatch,
     removeQueuedMessage,
-    upsertMessageLocal,
+    acceptSentTurn,
     setQueuePaused,
     showToast,
   ]);
 
   // Quick actions and submissions leave any unfinished chat question intact.
   const sendStudy = async (value: string | StudyAction) => {
-    if (!study || !activeConv || isStreaming || studySending || !canDispatch) return;
+    if (!localStudy || !activeConv || isStreaming || studySending || !canDispatch) return;
     if (typeof value === 'string' && overview?.quiz) { setPanelOpen(true); return; }
     if (!overview?.tutor && typeof value === 'string' && (!overview?.hasPlan || value === '继续学习')) {
       setTutorOpen(true);
@@ -914,8 +875,7 @@ export function ChatPage({
         learning: true, content: typeof value === 'string' ? value : '',
         studyAction: typeof value !== 'string' ? value : undefined,
       });
-      upsertMessageLocal(res.userMessage);
-      upsertMessageLocal(res.assistantMessage);
+      acceptSentTurn(res);
       if (typeof value !== 'string' && (value.kind === 'quiz' || !window.matchMedia('(min-width: 1024px)').matches)) {
         setPanelOpen(false);
       }
@@ -925,7 +885,7 @@ export function ChatPage({
 
   const handleSend = async () => {
     if (loadingChat || !bootstrapped || loadFailed) return;
-    if (study && overview && !overview.tutor && !overview.hasPlan && !overview.quiz) {
+    if (localStudy && overview && !overview.tutor && !overview.hasPlan && !overview.quiz) {
       setTutorOpen(true);
       return;
     }
@@ -939,7 +899,7 @@ export function ChatPage({
     const composedText = composeOutgoingContent(typedText, pastedBlocks);
     if ((!composedText && pendingAttachments.length === 0) || uploadingFiles) return;
     setSlashQuery(null);
-    if (!study && typedText.startsWith('/') && !goalText && pendingAttachments.length === 0 && pastedBlocks.length === 0) {
+    if (!localStudy && typedText.startsWith('/') && !goalText && pendingAttachments.length === 0 && pastedBlocks.length === 0) {
       const handled = await tryExecuteOvisSlashCommand(typedText);
       if (handled) {
         setInput('');
@@ -947,7 +907,7 @@ export function ChatPage({
         return;
       }
     }
-    if (!study && nodes.length === 0) {
+    if (!localStudy && nodes.length === 0) {
       onOpenConnect();
       return;
     }
@@ -1023,8 +983,7 @@ export function ChatPage({
         cwd: selectedCwd,
         reasoningEffort: selectedReasoningEffort,
       });
-      upsertMessageLocal(res.userMessage);
-      upsertMessageLocal(res.assistantMessage);
+      acceptSentTurn(res);
     } catch (err) {
       const state = useAppStore.getState();
       if (!state.conversations.some(c => c.id === chatId)) return;
@@ -1116,10 +1075,14 @@ export function ChatPage({
 
   const peerNode = nodes.find((n) => n.id !== selectedNodeId) || nodes[0];
   const peerMention = peerNode ? `@${peerNode.id}/${peerNode.agents[0] || 'agy'}` : '@node/agy';
-  const starterCards = study ? [
+  const starterCards = localStudy ? [
     { icon: Play, title: overview?.phase === 'QUIZZING' ? '继续测评' : '开始上课', desc: overview?.hasPlan ? overview.step : '从学习目标开始', prompt: '继续学习' },
     { icon: FileCode2, title: '出一道练习', desc: overview?.pending.length ? `${overview.pending.length} 项待办` : '独立作答', prompt: '布置一道配套练习' },
     { icon: Sigma, title: '当日测评', desc: overview?.lastScore != null ? `上次 ${overview.lastScore} 分` : '独立作答', prompt: '今天结束，请测试我' },
+  ] : study ? [
+    { icon: Play, title: '开始学习', desc: '先了解目标和基础，再安排小步练习', prompt: '我想开始学习，请先问我的目标、基础和可用时间，再给我一个学习计划。' },
+    { icon: FileCode2, title: '讲解当前项目', desc: '让 Agent 阅读当前目录并带我理解代码', prompt: '请先阅读当前工作目录的文件结构和主要代码，告诉我这个项目应该先学会什么。' },
+    { icon: Sigma, title: '做一道练习', desc: '边讲边做，代码和答题都可以', prompt: '请围绕当前项目出一道由浅入深的练习题，先不要直接给答案。' },
   ] : [
     {
       icon: Network,
@@ -1141,109 +1104,14 @@ export function ChatPage({
     },
   ];
 
-  const chatDelegations = activeChatId ? delegations.filter((d) => d.conversationId === activeChatId) : [];
   const runningChatDelegations = chatDelegations.filter((d) => d.status === 'running').length;
   const hasChatDelegation = chatDelegations.length > 0;
   const pendingChatApprovals = chatApprovals.filter((a) => a.status === 'pending');
 
-  const contextStats = useMemo(() => {
-    const defaultLimit = inferClientContextWindow(selectedAgent, selectedModel);
-    // Find latest SUCCEEDED /compact boundary so failed compacts never wipe context stats
-    let startIdx = 0;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'user' && /^\/compact(?:\s|$)/i.test(messages[i].content.trim())) {
-        const nextAssistant = messages.slice(i + 1).find((m) => m.role === 'assistant');
-        if (nextAssistant && nextAssistant.status !== 'error') {
-          startIdx = i + 1;
-          break;
-        }
-      }
-    }
-    for (let i = messages.length - 1; i >= startIdx; i--) {
-      const u = messages[i].usage;
-      if (u && u.contextTokens && u.contextTokens > 0) {
-        const limit = u.contextWindow && u.contextWindow > 0 ? u.contextWindow : defaultLimit;
-        // Guard against legacy Codex cumulative total_token_usage rows (> 1.5x context window)
-        if (u.contextTokens > limit * 1.5) continue;
-        const pct = Math.min(100, Math.round((u.contextTokens / Math.max(1, limit)) * 100));
-        return {
-          used: u.contextTokens,
-          limit,
-          pct,
-          estimated: Boolean(u.estimated),
-          barClass: pct >= 88 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-sky-500',
-          textClass: pct >= 88 ? 'text-red-400' : pct >= 70 ? 'text-amber-400' : 'text-zinc-300',
-        };
-      }
-    }
-    const activeSlice = messages.slice(startIdx);
-    if (activeSlice.length > 0) {
-      let est = 0;
-      for (const m of activeSlice) est += estimateClientTokens(m.content);
-      if (est > 0) {
-        const pct = Math.min(100, Math.round((est / Math.max(1, defaultLimit)) * 100));
-        return {
-          used: est,
-          limit: defaultLimit,
-          pct,
-          estimated: true,
-          barClass: pct >= 88 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-sky-500',
-          textClass: pct >= 88 ? 'text-red-400' : pct >= 70 ? 'text-amber-400' : 'text-zinc-400',
-        };
-      }
-    }
-    return null;
-  }, [messages, selectedAgent, selectedModel]);
-
-  const telemetryStats = useMemo(() => {
-    const defaultLimit = inferClientContextWindow(selectedAgent, selectedModel);
-    let totalInput = 0;
-    let totalOutput = 0;
-    let totalCached = 0;
-    let totalThinking = 0;
-    let hasExact = false;
-    let speed: number | null = null;
-    let speedEstimated = false;
-
-    for (const m of messages) {
-      if (m.role !== 'assistant' || !m.usage) continue;
-      const u = m.usage;
-      const limit = u.contextWindow && u.contextWindow > 0 ? u.contextWindow : defaultLimit;
-      // Guard against legacy Codex cumulative thread totals saved before the fix
-      if (u.inputTokens <= limit * 3) totalInput += Math.max(0, u.inputTokens || 0);
-      if (u.outputTokens <= limit) totalOutput += Math.max(0, u.outputTokens || 0);
-      if (u.cachedTokens && u.cachedTokens <= limit * 3) totalCached += Math.max(0, u.cachedTokens);
-      if (u.thinkingTokens && u.thinkingTokens <= limit) totalThinking += Math.max(0, u.thinkingTokens);
-      if (!u.estimated && (u.inputTokens > 0 || u.outputTokens > 0)) hasExact = true;
-    }
-
-    if (streamingMsg?.usage?.tokensPerSec && streamingMsg.usage.tokensPerSec > 0 && streamingMsg.usage.tokensPerSec < 5000) {
-      speed = streamingMsg.usage.tokensPerSec;
-      speedEstimated = Boolean(streamingMsg.usage.estimated);
-    } else {
-      for (let i = messages.length - 1; i >= 0; i--) {
-        const u = messages[i].usage;
-        if (messages[i].role === 'assistant' && u?.tokensPerSec && u.tokensPerSec > 0 && u.tokensPerSec < 5000) {
-          speed = u.tokensPerSec;
-          speedEstimated = Boolean(u.estimated);
-          break;
-        }
-      }
-    }
-
-    const totalTokens = totalInput + totalOutput;
-    return {
-      totalInput,
-      totalOutput,
-      totalCached,
-      totalThinking,
-      totalTokens,
-      hasEstimatedOnly: !hasExact && totalTokens > 0,
-      speed,
-      speedEstimated,
-      hasData: (speed != null && speed > 0) || totalTokens > 0,
-    };
-  }, [messages, streamingMsg, selectedAgent, selectedModel]);
+  const tokenUsage = useMemo(
+    () => deriveTokenUsageSummary(messages, selectedAgent, selectedModel, streamingMsg),
+    [messages, selectedAgent, selectedModel, streamingMsg],
+  );
 
   const handleCopyUserMsg = useCallback(
     (text: string) => {
@@ -1338,7 +1206,7 @@ export function ChatPage({
     onSelectWorkspace: (ws) => void handleSelectWorkspace(ws),
   };
   const canEditProject = (!activeChatId || activeConv) && nodes.some((n) => n.id === selectedNodeId);
-  const terminalVisible = !study && terminalOpen;
+  const terminalVisible = !localStudy && terminalOpen;
   const TerminalPanel = useDeferredPanel(terminalVisible, loadTerminalPanel, setTerminalOpen);
 
   return (
@@ -1396,7 +1264,7 @@ export function ChatPage({
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           )}
-          {study ? (
+          {localStudy ? (
             <button type="button" className="ovis-pill-surface flex min-w-0 shrink-0 whitespace-nowrap items-center gap-2 rounded-xl px-2 py-1.5 text-xs text-zinc-300 cursor-pointer"
               title={study.path} aria-label="学习进度" disabled={!overview} onClick={() => setProgressOpen(true)}>
               <GraduationCap className="h-5 w-5 shrink-0 text-sky-400" />
@@ -1417,7 +1285,7 @@ export function ChatPage({
         </div>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-          {study && overview && (
+          {localStudy && overview && (
             <Button size="sm" variant={overview.tutor ? 'ghost' : 'secondary'} aria-label="选择 AI 导师"
               disabled={isStreaming || studySending} title={overview.tutor || '未连接 AI，选择导师模型'}
               onClick={() => setTutorOpen(true)}>
@@ -1425,13 +1293,13 @@ export function ChatPage({
               <ChevronDown className="h-3 w-3" />
             </Button>
           )}
-          {study && overview && (exerciseKey || quizKey) && (
+          {localStudy && overview && (exerciseKey || quizKey) && (
             <Button size="sm" variant={panelVisible ? 'primary' : 'secondary'} aria-expanded={panelVisible}
               onClick={() => setPanelOpen(open => !open)}>
               <BookOpen className="h-3.5 w-3.5" /> {panelVisible ? '收起' : '答题区'}
             </Button>
           )}
-          {!study && selectedNodeId && (
+          {!localStudy && selectedNodeId && (
             <button
               type="button"
               aria-label="Worktree 与 Diff"
@@ -1443,7 +1311,7 @@ export function ChatPage({
             </button>
           )}
 
-          {!study && canEditProject && (
+          {!localStudy && canEditProject && (
             <button
               type="button"
               aria-label="项目规则与 Skills"
@@ -1455,7 +1323,7 @@ export function ChatPage({
             </button>
           )}
 
-          {!study && nodes.length > 0 && (
+          {!localStudy && nodes.length > 0 && (
             <button
               type="button"
               aria-label="终端"
@@ -1501,11 +1369,11 @@ export function ChatPage({
             >
               <Network className={`h-3.5 w-3.5 ${runningChatDelegations > 0 ? 'text-sky-400' : 'text-zinc-400'}`} />
               {runningChatDelegations > 0 ? (
-                <span className="absolute -right-1 -top-1 inline-flex min-w-3.5 items-center justify-center rounded-full bg-sky-400 px-1 font-mono-code text-[9px] font-semibold leading-3 text-black tabular-nums">
+                <span className="ovis-mesh-count absolute -right-1 -top-1 inline-flex min-w-3.5 items-center justify-center rounded-full bg-sky-400 px-1 font-mono-code text-[9px] font-semibold leading-3 text-black tabular-nums">
                   {runningChatDelegations}
                 </span>
               ) : (
-                <span className="absolute -right-1 -top-1 inline-flex min-w-3.5 items-center justify-center rounded-full border border-white/10 bg-zinc-800 px-1 font-mono-code text-[9px] leading-3 text-zinc-400 tabular-nums">{chatDelegations.length}</span>
+                <span className="ovis-mesh-count absolute -right-1 -top-1 inline-flex min-w-3.5 items-center justify-center rounded-full border border-white/10 bg-zinc-800 px-1 font-mono-code text-[9px] leading-3 text-zinc-400 tabular-nums">{chatDelegations.length}</span>
               )}
             </button>
           )}
@@ -1605,19 +1473,19 @@ export function ChatPage({
                   )}
 
                   <div className="mt-10 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-3">
-                    {(study && overview?.quiz ? starterCards.slice(0, 1) : starterCards).map((card, i) => {
+                    {(localStudy && overview?.quiz ? starterCards.slice(0, 1) : starterCards).map((card, i) => {
                       const Icon = card.icon;
                       return (
                         <motion.button
                           key={card.title}
-                          aria-label={study ? card.title : undefined}
+                          aria-label={localStudy ? card.title : undefined}
                           type="button"
                           initial={{ opacity: 0, y: 10 }}
                           animate={{ opacity: 1, y: 0 }}
                           transition={{ duration: 0.24, delay: i * 0.05 }}
-                          disabled={!!study && (studySending || !canDispatch)}
+                          disabled={!!localStudy && (studySending || !canDispatch)}
                           onClick={() => {
-                            if (study) { void sendStudy(card.prompt); return; }
+                            if (localStudy) { void sendStudy(card.prompt); return; }
                             setInput(card.prompt);
                             textareaRef.current?.focus();
                           }}
@@ -1825,7 +1693,7 @@ export function ChatPage({
                           setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))
                         }
                         title="移除附件"
-                        className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-zinc-100 opacity-85 transition-opacity hover:bg-red-500 hover:opacity-100 cursor-pointer"
+                        className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full ovis-remove-attachment transition-colors cursor-pointer"
                       >
                         <X className="h-2.5 w-2.5" />
                       </button>
@@ -1932,13 +1800,13 @@ export function ChatPage({
                 }
               }}
               onKeyDown={handleKeyDown}
-              placeholder={isStreaming ? '继续输入，发送后自动排队...' : study ? '告诉老师你想学什么，或接着追问…' : '输入消息，/ 命令，@ 协同派发，支持拖拽文件...'}
+              placeholder={isStreaming ? '继续输入，发送后自动排队...' : study ? '告诉老师你想学什么，代码、题目和文件都可以交给他…' : '输入消息，/ 命令，@ 协同派发，支持拖拽文件...'}
               className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[16px] md:text-[14.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
 
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
               <div className="flex items-center gap-0.5">
-                {study ? (overview?.phase === 'QUIZZING' ? ['继续测评'] :
+                {localStudy ? (overview?.phase === 'QUIZZING' ? ['继续测评'] :
                   ['继续学习', '布置练习', overview?.phase === 'DAILY_REPORT' ? '再测一次' : '当日测评']).map(action => (
                   <button key={action} type="button" disabled={studySending || isStreaming || !canDispatch}
                     className="ovis-ghost-pill h-7 shrink-0 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-50 cursor-pointer"
@@ -1976,7 +1844,7 @@ export function ChatPage({
               </div>
 
               <div className="flex min-h-8 flex-wrap items-center gap-1">
-                {!study && <>
+                {!localStudy && <>
                 {selectedNodeId && (
                   <ModelPickerPopover
                     nodeId={selectedNodeId}
@@ -2065,69 +1933,20 @@ export function ChatPage({
             </div>
           </div>
 
-          <div
-            className={`font-mono-code mt-2 flex min-h-[24px] flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1.5 text-[11px] text-zinc-500 tabular-nums transition-opacity duration-150 ${
-              telemetryStats.hasData || (contextStats && contextStats.used > 0)
-                ? 'opacity-100'
-                : 'pointer-events-none opacity-0'
-            }`}
-          >
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              {telemetryStats.speed != null && telemetryStats.speed > 0 && (
-                <span className={`inline-flex items-center gap-1 ${isStreaming ? 'text-sky-400' : 'text-zinc-400'}`}>
-                  <Zap className={`h-3 w-3 ${isStreaming ? 'animate-pulse' : ''}`} />
-                  <span>
-                    {telemetryStats.speedEstimated ? '~' : ''}
-                    {telemetryStats.speed.toFixed(1)} tok/s
-                  </span>
-                </span>
-              )}
-              {telemetryStats.totalTokens > 0 && (
-                <span
-                  title={`累计输入 ${telemetryStats.totalInput.toLocaleString()} · 输出 ${telemetryStats.totalOutput.toLocaleString()}${
-                    telemetryStats.totalCached > 0 ? ` · 缓存 ${telemetryStats.totalCached.toLocaleString()}` : ''
-                  }${telemetryStats.totalThinking > 0 ? ` · 思考 ${telemetryStats.totalThinking.toLocaleString()}` : ''}`}
-                  className="inline-flex items-center gap-1.5 text-zinc-500"
-                >
-                  <span>↑{formatCompactTokens(telemetryStats.totalInput)}</span>
-                  <span>
-                    ↓{telemetryStats.hasEstimatedOnly ? '~' : ''}
-                    {formatCompactTokens(telemetryStats.totalOutput)}
-                  </span>
-                  <span className="text-zinc-400">总 {formatCompactTokens(telemetryStats.totalTokens)}</span>
-                </span>
-              )}
-            </div>
-
-            {!study && contextStats && contextStats.used > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setInput('/compact ');
-                  textareaRef.current?.focus();
-                }}
-                title={`上下文 ${contextStats.estimated ? '约 ' : ''}${contextStats.used.toLocaleString()} / ${contextStats.limit.toLocaleString()} tokens (${contextStats.pct}%) · 点击输入 /compact`}
-                className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] transition-colors hover:bg-white/[0.06] hover:text-zinc-200 cursor-pointer"
-              >
-                <span className="meter-track h-1.5 w-10 overflow-hidden rounded-full">
-                  <span
-                    className={`block h-full rounded-full transition-all duration-300 ${contextStats.barClass}`}
-                    style={{ width: `${Math.max(4, contextStats.pct)}%` }}
-                  />
-                </span>
-                <span className={contextStats.textClass}>
-                  {contextStats.estimated ? '~' : ''}
-                  {formatCompactTokens(contextStats.used)} / {formatCompactTokens(contextStats.limit)}
-                </span>
-                <span className="text-[11px] text-zinc-500">{contextStats.pct}%</span>
-              </button>
-            )}
-          </div>
+          <TokenUsageSummary
+            context={tokenUsage.context}
+            telemetry={tokenUsage.telemetry}
+            isStreaming={isStreaming}
+            onCompact={() => {
+              setInput('/compact ');
+              textareaRef.current?.focus();
+            }}
+          />
         </div>
       </div>
 
       </div>
-      {panelVisible && study && overview && <Suspense fallback={null}>
+      {panelVisible && localStudy && study && overview && <Suspense fallback={null}>
         <StudyPanel key={study.id + ':' + (quizKey || exerciseKey)} workspaceId={study.id} overview={overview}
           busy={studySending || isStreaming || !canDispatch} send={action => void sendStudy(action)}
           close={() => setPanelOpen(false)} />
@@ -2193,11 +2012,11 @@ export function ChatPage({
         )}
       </Suspense>
 
-      {study && overview && tutorOpen && <Suspense fallback={null}>
+      {localStudy && study && overview && tutorOpen && <Suspense fallback={null}>
         <TutorPicker workspaceId={study.id} overview={overview} close={() => setTutorOpen(false)}
           onSelect={next => { setOverview(next); setTutorOpen(false); }} />
       </Suspense>}
-      {study && overview && progressOpen && (
+      {localStudy && study && overview && progressOpen && (
         <Modal open onClose={() => setProgressOpen(false)} title="学习进度" maxWidth="max-w-md">
           <div className="space-y-4 break-words text-sm text-zinc-300">
             <div className="flex items-center justify-between gap-2 tabular-nums">
@@ -2368,4 +2187,4 @@ export function ChatPage({
       </AnimatePresence>
     </div>
   );
-}
+});

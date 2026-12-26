@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import test, { after } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
+
+const vite = await createServer({
+  root: fileURLToPath(new URL('../', import.meta.url)),
+  optimizeDeps: { noDiscovery: true, include: [] },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+});
+after(() => vite.close());
+const { editMeshDraft, emptyFilters, filterMesh, meshFocus, meshRoutes, meshTargets } =
+  await vite.ssrLoadModule('/src/lib/mesh.ts');
+
+const nodes = [{ id: 'a', name: 'Studio' }, { id: 'b', name: 'Edge' }, { id: 'c', name: 'Lab' }];
+const names = new Map(nodes.map(n => [n.id, n.name]));
+const record = (id, attrs = {}) => ({
+  id, conversationId: 'one', fromNodeId: 'a', fromAgent: 'codex', toNodeId: 'b', toAgent: 'claude',
+  prompt: 'review', resultText: 'ok', cwd: '/project', steps: [], status: 'done', startedAt: 1000,
+  finishedAt: 2000, durationMs: 1000, ...attrs,
+});
+
+test('mesh search and status counts distinguish stale waits, cancellations and partial failures', () => {
+  const rows = [
+    record('done', { resultText: '检查 Passed' }), record('wait', { status: 'running' }),
+    record('live', { status: 'running' }), record('other', { toNodeId: 'c' }),
+    record('stop', { status: 'error', error: '已手动停止该跨机任务' }),
+    record('failed', { status: 'error', error: 'Timeout waiting for input' }),
+  ];
+  const waiting = { done: {}, wait: {}, failed: {} };
+  const filter = options => filterMesh(rows, names, waiting, { ...emptyFilters, ...options });
+  assert.deepEqual(filter({ nodeId: 'b' }).counts, { all: 5, running: 1, queued: 1, stopped: 1, error: 1, done: 1 });
+  const ids = options => filter(options).results.map(d => d.id);
+  assert.deepEqual(ids({ query: ' EDGE ', status: 'queued' }), ['wait']);
+  assert.deepEqual(ids({ query: 'passed' }), ['done']);
+  assert.deepEqual(ids({ query: 'timeout', nodeId: 'a' }), ['failed']);
+  assert.deepEqual(ids({ query: 'timeout', nodeId: 'c' }), []);
+  assert.deepEqual(ids({ query: 'review', status: 'running' }), ['live']);
+  assert.deepEqual(ids({ query: 'Claude', status: 'stopped' }), ['stop']);
+});
+
+test('mesh topology groups directed routes, counting active and queued work separately', () => {
+  const rows = [record('done'), record('live', { status: 'running' }), record('wait', { status: 'running' }),
+    record('reverse', { fromNodeId: 'b', toNodeId: 'a' }), record('nested', { fromNodeId: 'b', toNodeId: 'c' })];
+  const routes = meshRoutes(rows, { wait: {} });
+  assert.deepEqual(routes.get('a').get('b'), { total: 3, running: 1, queued: 1 });
+  assert.equal(routes.get('b').get('a').total, 1);
+  assert.equal(routes.get('b').get('c').total, 1);
+  assert.equal(routes.get('a').has('c'), false);
+});
+
+test('card opens live commands before completed agents, and failures before successes', () => {
+  const done = record('done');
+  const stopped = record('stop', { status: 'error', error: '已手动停止运行' });
+  const failed = record('failed', { status: 'error', error: 'timeout' });
+  const command = record('ssh', { prompt: '[SSH] status', status: 'running' });
+  assert.equal(meshFocus([done, stopped, failed, command]), command);
+  assert.equal(meshFocus([done, stopped, failed]), failed);
+  assert.equal(meshFocus([command, record('live', { status: 'running' })]).id, 'live');
+});
+
+test('peer choices retain agents sharing one node and exclude command-only nodes, the user and primary', () => {
+  const rows = [
+    record('first'), record('again', { fromNodeId: '__user__', toAgent: 'codex' }),
+    record('ssh', { prompt: '[SSH] status', toNodeId: 'c' }), record('removed', { toNodeId: 'removed' }),
+  ];
+  assert.deepEqual(meshTargets(rows, nodes, 'a:codex').map(t => t.key), ['b:codex', 'b:claude']);
+  assert.deepEqual(meshTargets([rows[2]], nodes, 'a:codex').map(t => t.key), ['c:claude']);
+});
+
+test('a late send result only updates its originating conversation and peer, preserving new typing', () => {
+  const key = 'b:codex';
+  const other = 'b:claude';
+  let state = {};
+  const act = action => { state = editMeshDraft(state, { chatId: 'one', key, ...action }); };
+  act({ kind: 'select' });
+  act({ kind: 'notify', enabled: false });
+  act({ kind: 'edit', text: 'first' });
+  act({ kind: 'send' });
+  assert.equal(state.one.peers[key].sending, true);
+  act({ kind: 'edit', text: 'second' });
+  act({ kind: 'select', key: other });
+  act({ kind: 'edit', key: other, text: 'other agent' });
+  act({ kind: 'edit', chatId: 'two', text: 'other chat' });
+  act({ kind: 'finish', text: 'first' });
+  assert.equal(state.one.target, other);
+  assert.equal(state.one.notify, false);
+  assert.equal(state.two.notify, undefined);
+  assert.equal(state.two.peers[key].text, 'other chat');
+  assert.equal(state.one.peers[other].text, 'other agent');
+  assert.deepEqual(state.one.peers[key], { sending: false, text: 'first\nsecond' });
+  act({ kind: 'send' });
+  act({ kind: 'edit', text: 'third' });
+  act({ kind: 'finish', text: '' });
+  assert.deepEqual(state.one.peers[key], { sending: false, text: 'third' });
+});
+
+test('opening the mesh mounts only nearby replies and honors an explicit command jump just once', async () => {
+  const { useAppStore } = await vite.ssrLoadModule('/src/store.ts');
+  const { MeshDrawer } = await vite.ssrLoadModule('/src/components/MeshDrawer.tsx');
+  const state = useAppStore.getState;
+  const delegations = Array.from({ length: 120 }, (_, i) => record('agent' + i, { startedAt: i, resultText: 'Reply ' + i }));
+  delegations.push(record('command', { prompt: '[SSH] example', resultText: 'command result' }));
+  useAppStore.setState({ activeChatId: 'one', conversations: [{ id: 'one', nodeId: 'a', agent: 'codex' }], nodes, delegations });
+  // Zustand uses the initial snapshot when rendering on the server.
+  const render = () => {
+    const initial = useAppStore.getInitialState();
+    const saved = { ...initial };
+    Object.assign(initial, state());
+    try { return renderToStaticMarkup(createElement(MeshDrawer)); }
+    finally { Object.assign(initial, saved); }
+  };
+  state().openDelegationDrawer('command');
+  assert.match(render(), /command result/);
+  state().setMeshDrawerOpen(false);
+  assert.equal(state().selectedDelegationId, null);
+  state().setMeshDrawerOpen(true);
+  const html = render();
+  assert.match(html, /Reply 119/);
+  assert.doesNotMatch(html, /command result|Reply 0</);
+  assert.ok((html.match(/data-row=/g) || []).length < 10);
+  state().openDelegationDrawer('agent2');
+  assert.match(render(), /data-row="agent2"/);
+});

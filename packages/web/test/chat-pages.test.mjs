@@ -7,12 +7,13 @@ const vite = await createServer({
   root: fileURLToPath(new URL('../', import.meta.url)),
   configFile: false,
   optimizeDeps: { noDiscovery: true, include: [] },
-  server: { middlewareMode: true, hmr: false, watch: null },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
 });
 after(() => vite.close());
 const { useAppStore: store, compactHistory } = await vite.ssrLoadModule('/src/store.ts');
 const { conversationMarkdown } = await vite.ssrLoadModule('/src/lib/conversation-markdown.ts');
 const { api } = await vite.ssrLoadModule('/src/api.ts');
+const { createChatEventBuffer } = await vite.ssrLoadModule('/src/lib/chat-events.ts');
 const chat = { id: 'a' };
 const message = id => ({ id, createdAt: 1, conversationId: chat.id, role: 'assistant', status: 'done' });
 const snapshot = (ids, hasMore = true) => ({
@@ -202,4 +203,167 @@ test('a stale indexed cursor leaves its gap available for retry', async () => {
   api.getChatMessages = async () => snapshot(['a'], false);
   assert.equal(await state().loadOlderMessages('a', 'b'), true);
   assert.deepEqual(state().messagesByChat.a.map(m => m.id), ['a', 'd', 'e']);
+});
+
+test('ten background chats publish one consistent update without changing the open history', t => {
+  const events = createChatEventBuffer();
+  t.after(events.reset);
+  const current = { id: 'a', updatedAt: 1 };
+  const pinned = { id: 'pin', updatedAt: 1, pinned: true };
+  store.setState({ conversations: [pinned, current], delegations: [{ id: 'active', conversationId: 'a' }] });
+  const before = state();
+  const updates = [];
+  t.after(store.subscribe(s => updates.push(s)));
+  for (let i = 0; i < 10; i++) {
+    const conversationId = 'chat-' + i;
+    const id = 'reply-' + i;
+    const queued = [{ conversationId, messageId: id, reason: 'capacity' }];
+    events.capacity({ nodeId: 'node-' + i, running: 1, queued: [] });
+    events.capacity({ nodeId: 'node-' + i, running: 1, queued });
+    events.conversation({ id: conversationId, updatedAt: i + 2 });
+    events.conversation({ id: conversationId, updatedAt: i + 2, title: 'new' });
+    for (let n = 0; n < 5; n++) {
+      events.message({ ...message(id), conversationId, status: 'streaming', content: String(n) });
+      events.delegation({ id: 'peer-' + i, conversationId, status: 'running', resultText: String(n) });
+    }
+  }
+  assert.equal(updates.length, 0);
+  events.flush();
+  assert.equal(updates.length, 1);
+  const [s] = updates;
+  assert.equal(Object.keys(s.waitingChats).length, 10);
+  assert.equal(Object.values(s.runningChatIds).filter(Boolean).length, 10);
+  assert.equal(Object.keys(s.messagesByChat).length, 7);
+  assert.equal(s.messagesByChat.a, before.messagesByChat.a);
+  assert.equal(s.conversations.at(-1), current);
+  assert.equal(s.conversations[0], pinned);
+  assert.equal(s.conversations[1].id, 'chat-9');
+  assert.equal(s.conversations[1].title, 'new');
+  assert.equal(s.delegations[0].id, 'peer-9');
+  assert.equal(s.delegations.at(-1), before.delegations[0]);
+  assert.equal(s.delegations.filter(d => d.resultText === '4').length, 10);
+  assert.equal(s.messagesByChat['chat-0'].at(-1).content, '4');
+});
+
+test('foreground and queued chats become busy immediately and never replay a buffered chunk after completion', t => {
+  const events = createChatEventBuffer();
+  t.after(events.reset);
+  store.setState({ queuedByChat: { other: [{ id: 'next' }] } });
+  for (const conversationId of ['a', 'other']) {
+    const start = { ...message('reply-' + conversationId), conversationId, status: 'streaming' };
+    const user = { ...message('user-' + conversationId), conversationId, role: 'user' };
+    events.message(user);
+    events.message(start);
+    assert.equal(state().runningChatIds[conversationId], true);
+    assert.deepEqual(state().messagesByChat[conversationId].slice(-2), [user, start]);
+    events.message({ ...start, content: 'partial' });
+    events.message({ ...start, status: 'done', content: 'complete' });
+    assert.equal(state().runningChatIds[conversationId], false);
+    events.flush();
+    assert.equal(state().messagesByChat[conversationId].at(-1).content, 'complete');
+  }
+  assert.deepEqual(state().unreadChatIds, { other: true });
+});
+
+test('a short background reply keeps its unread transition and terminal peer state', t => {
+  const events = createChatEventBuffer();
+  t.after(events.reset);
+  const start = { ...message('reply'), conversationId: 'b', status: 'streaming' };
+  const peer = { id: 'peer', conversationId: 'b', status: 'running' };
+  events.message(start);
+  events.message({ ...start, status: 'done' });
+  events.message({ ...start, status: 'error', error: 'exit' });
+  events.message(start);
+  events.delegation(peer);
+  events.delegation({ ...peer, status: 'done' });
+  events.delegation(peer);
+  events.flush();
+  assert.equal(state().messagesByChat.b[0].error, 'exit');
+  assert.equal(state().runningChatIds.b, false);
+  assert.equal(state().unreadChatIds.b, true);
+  events.delegation(peer);
+  events.flush();
+  assert.equal(state().delegations[0].status, 'done');
+});
+
+test('reconnect discards pending frames and repetitive capacity reports retain unchanged waiters', t => {
+  const events = createChatEventBuffer();
+  t.after(events.reset);
+  const task = { conversationId: 'a', messageId: 'a-1', reason: 'capacity' };
+  const frame = { nodeId: 'node', running: 2, queued: [task] };
+  state().syncCapacity([frame]);
+  const before = state();
+  events.capacity({ ...frame, running: 1, queued: [{ ...task }] });
+  events.flush();
+  assert.equal(state().capacities.node.running, 1);
+  assert.equal(state().waitingChats, before.waitingChats);
+  events.capacity({ ...frame, queued: [{ ...task, reason: 'session' }] });
+  events.flush();
+  assert.equal(state().waitingChats.a.reason, 'session');
+  events.capacity(frame);
+  events.message({ ...message('stale'), conversationId: 'b' });
+  events.delegation({ id: 'stale', status: 'running' });
+  events.conversation({ id: 'b', updatedAt: 2 });
+  events.reset();
+  state().syncCapacity([]);
+  const snapshot = state();
+  events.flush();
+  assert.equal(state(), snapshot);
+  assert.deepEqual(state().waitingChats, {});
+});
+
+test('buffered background metadata cannot undo a local delete or newer edit', t => {
+  const events = createChatEventBuffer();
+  t.after(events.reset);
+  const b = { id: 'b', updatedAt: 1 };
+  const c = { id: 'c', updatedAt: 1 };
+  store.setState({ conversations: [b, c] });
+  events.conversation({ ...b, updatedAt: 2 });
+  events.conversation({ ...c, updatedAt: 2 });
+  state().removeConversationLocal('b');
+  state().upsertConversationLocal({ ...c, updatedAt: 3, title: 'edited' });
+  events.flush();
+  assert.deepEqual(state().conversations, [{ ...c, updatedAt: 3, title: 'edited' }]);
+});
+
+test('a late send response fills missing messages once without overwriting a newer stream', t => {
+  const userMessage = { ...message('user'), role: 'user' };
+  const assistantMessage = { ...message('assistant'), status: 'streaming', content: '' };
+  let count = 0;
+  t.after(store.subscribe(() => count++));
+  state().acceptSentTurn({ userMessage, assistantMessage });
+  assert.equal(count, 1);
+  assert.deepEqual(state().messagesByChat.a.slice(-2), [userMessage, assistantMessage]);
+  state().upsertMessageLocal({ ...assistantMessage, content: 'newer' });
+  state().acceptSentTurn({ userMessage, assistantMessage });
+  assert.equal(state().messagesByChat.a.at(-1).content, 'newer');
+  assert.equal(count, 2);
+  state().acceptSentTurn({ userMessage, assistantMessage: { ...assistantMessage, content: 'finished', status: 'done' } });
+  assert.equal(state().runningChatIds.a, false);
+  assert.equal(state().messagesByChat.a.at(-1).content, 'finished');
+});
+
+test('reconnect retains fresh peer results and new chats received during the snapshot', async t => {
+  const events = createChatEventBuffer();
+  t.after(events.reset);
+  const peer = { id: 'peer', conversationId: 'a', status: 'running' };
+  const existing = { id: 'a', updatedAt: 1 };
+  store.setState({ delegations: [peer], conversations: [existing] });
+  const pending = Promise.withResolvers();
+  api.listChats = async () => ({ conversations: [existing] });
+  api.listDelegations = async () => ({ delegations: [peer] });
+  for (const name of ['Nodes', 'Workspaces', 'Approvals']) {
+    api['list' + name] = async () => ({ [name.toLowerCase()]: [] });
+  }
+  api.getHubHealth = async () => null;
+  api.getChatMessages = () => pending.promise;
+  const refresh = state().refreshAll();
+  events.conversation({ id: 'new', updatedAt: 2 });
+  events.delegation({ ...peer, status: 'done' });
+  events.delegation({ id: 'next', conversationId: 'new', status: 'running' });
+  events.flush();
+  pending.resolve(snapshot(['c', 'd']));
+  await refresh;
+  assert.deepEqual(state().delegations.map(d => [d.id, d.status]), [['next', 'running'], ['peer', 'done']]);
+  assert.deepEqual(state().conversations.map(c => c.id), ['new', 'a']);
 });

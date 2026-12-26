@@ -2,6 +2,10 @@
 
 ## 1. 当前总目标与验收标准
 
+**2026-12-26 协同脉络体验升级。** 在桌面和手机的深浅主题中能定位运行、排队和失败记录，检索结果、查看实际派发方向、追问指定智能体并回传。切换对话或收件人不会混用草稿，阅读旧记录不受新输出干扰。以下各项为其他批次进度。
+
+**2026-12-26 多对话并发性能续接，隔离容器验收完成。** 10 个后台对话同时更新时，当前聊天页不随无关进度重绘，批量提交的主线程长任务缩短，未读、排队、切换、重连和取消保持正确。本批沿用原设备并发额度。
+
 **当前仅处理设备并发和多对话执行，隔离容器验收已完成。** 每个 nodeId 独立调额，10 个对话在 1、2、4、8 档达到对应的实际 CLI 通道数，升额立即放行、降额自然释放、排队可取消、串行保护和跨设备防死锁有效。手动值经重连和重新打开数据库保留，桌面与移动端双主题通过。其他任务暂缓。
 
 以下历史目标保留供查阅。
@@ -13,6 +17,16 @@
 逐项处理 `7141eb4` 前后端检查报告的 12 组问题，以历史和草稿无损、运行与回传可控、设备并发受限、连接及时回收、长对话切换无位移且有性能复测、构建与回归通过并推送 GitHub 为验收标准。
 
 ## 2. 已完成改动清单
+
+**协同脉络，起点 `71a1bb6`。** `packages/web/src/components/{MeshDrawer,MeshNavigation,MeshComposer}.tsx` 接入任务目录、有向拓扑、键盘定位、步骤详情、单项追问及回传。新增 `packages/web/src/lib/mesh.ts` 的 filterMesh、meshRoutes、meshTargets 和 editMeshDraft。`packages/web/src/components/ChatTimeline.tsx` 和协同记录共用新 `packages/web/src/lib/use-timeline-window.ts` 的动态测高和滚动定位。`packages/web/src/components/ChatMessageBlocks.tsx` 优先定位活动或失败任务。`packages/web/src/store.ts` 清除旧定位。新增 `packages/web/test/mesh.test.mjs`，同步 `README.md`、`PROJECT_STATUS.md` 和本文件。保留并行的浅色、用量、学习、聊天和事件合并改动。
+
+**2026-12-26 多对话并发前端优化，起点 `71a1bb6`。**
+
+- `packages/web/src/lib/chat-events.ts` 的 `createChatEventBuffer` 在逐帧解码后合并 32 ms 内的消息、设备额度、对话资料和协同更新，保留短回复的开始与结束。当前对话及有待发送队列的对话在首个助手帧和终态立即发布。连接更替清空待发批次。
+- `packages/web/src/store.ts` 的 `applyChatBatch`、`capacityPatch`、`messagePatch`、`mergeDelegations` 和 `mergeConversations` 合并为一次通知，重复的排队记录复用引用。新加 `acceptSentTurn` 避免迟到的发送响应覆盖实时正文，`refreshAll` 合并刷新期间新到的对话和协同结果。
+- `packages/web/src/App.tsx`、`packages/web/src/components/ConversationRow.tsx` 拆出可复用的侧栏行与按钮，保持操作回调稳定。`packages/web/src/pages/ChatPage.tsx` 按当前对话订阅，`packages/web/src/components/{AgentConfigModal,AgyQuotaPopover,ApprovalCard,MentionCascadeMenu,ModelPickerPopover,TerminalPanel}.tsx` 缩小订阅。`packages/web/src/components/MeshDrawer.tsx` 的同类订阅优化也保留在并行重构后的面板中。`packages/web/test/chat-pages.test.mjs` 新增 7 项回归。交接文档同步更新。
+
+**2026-12-26，上下文与 Token 用量仪表优化。** `packages/web/src/lib/token-usage.ts` 将上下文窗口推断、Token 估算、压缩边界、流式记录去重、旧 Codex 累计值过滤和输入/输出/缓存/思考/速度汇总合并为一次遍历。`packages/web/src/components/TokenUsageSummary.tsx` 提供紧凑且可访问的底部仪表，`packages/web/src/pages/ChatPage.tsx` 接入仪表并保留点击输入 `/compact`。`packages/web/test/token-usage.test.mjs` 覆盖精确、估算、流式、压缩和旧数据场景。当前工作区既有前端重构漏掉的 `setSelectedDelegationId` 也已在 `packages/web/src/store.ts` 补回，以恢复类型检查。
 
 **2026-12-26 设备并发。** 开始时 HEAD 为 `3e99e2e`。并行前端分块工作在本次期间进入 `ae1a548`，本轮并发改动按用户要求纳入 GitHub main 提交，保留原有前端工作和日志。
 
@@ -112,6 +126,15 @@
 
 ## 3. 已运行验证与真实结果
 
+**协同脉络。** Node 22.24.0，三包源码映射 `tsc --noEmit` 通过。六项协同测试通过。全仓串行源码回归 124 项中 122 通过，0 失败，2 项因缺少 Python 3 跳过。首次与浏览器并行有 Vite 端口占用提示，错开后复跑无该提示。Chromium、内存 SQLite、回环 SSE 与模拟 SSH 在双主题验证 1440×900 和 360×800，另检查 320×568。125 条记录首次从顶栏打开挂载 4 条正文，目录跳转后新任务到达时位移 0px。验证了搜索、状态、拓扑、步骤、键盘、复制、跨对话与同机不同 Agent 草稿、延迟 409、排队取消及手动回传。主聊天 400 条连续遍历、编辑、分支和回滚通过，切换、变高和 SSE 阅读位移 0px，补页偏差约 0.17px。初次禁用 Vite 开发 WebSocket 曾报 `WebSocket closed without opened.`，恢复后重跑双主题通过。临时脚本在 `.git/ovis-mesh/`。
+
+**多对话并发前端续接。** Node 22.24.0，`bash .git/ovis-history/check.sh` 三包源码映射 no-emit、独立前端快照 no-emit 和 `git diff --check` 通过。临时数据目录，`GOMAXPROCS=2 RAYON_NUM_THREADS=2 taskset -c 0-3 bash .git/ovis-parallel/test.sh packages/{server,web}/test/*.test.mjs` 串行源码回归 124 项，122 通过，0 失败，2 项因缺 python3 跳过。复现并修复重连旧快照覆盖刚完成的协同结果。
+
+- 容器内 Chromium，Vite 开发模式，内存 SQLite、回环 SSE、模拟 SSH，对照本批开始前的前端源码快照。当前对话保持打开，10 个后台对话每隔 120 ms 各推 1 次协同进度，共 5 轮。状态通知 50 → 5 次，StrictMode 下 ChatPage 函数执行 100 → 0 次，原有 732 ms 长任务消失。额外 60 个空闲对话，10 个对话突发提交、设备额度 2，三轮各自最长任务 362/298/279 → 55/64/62 ms。双标签页提交场景，深浅主题最长任务分别 226/250 → 129/113 ms。仍有超过 50 ms 的长任务。
+- 并行改动合并后重新验证双主题 1440×900 和 360×800 下调额、排队、主对话和协同取消、强制断流重连。双标签页队列启用和关闭 Web Locks 各 6/6。6 个运行或排队对话下验证置顶、重命名时调额、菜单和拖动分组、键盘切换、保留草稿、搜索及删除。临时脚本与结果在 `.git/ovis-parallel/`，不入库。
+
+**上下文与 Token 仪表，Node 22.24.0。** `npm run build` 全包通过。前端串行回归 26/26 通过，新增 5 项仪表测试全通过，`git diff --check` 通过。全仓串行回归共 124 项，121 通过、2 项因容器缺少 Python 跳过，1 项首次因进程资源竞争报 `spawn /usr/local/bin/node EAGAIN`，单独重跑该用例通过。未部署、重启或访问生产数据。
+
 **设备并发，Node 22.24.0。** 容器内 `bash .git/ovis-history/check.sh` 三包源码映射 tsc --noEmit 通过。`TMPDIR="$PWD/.git/ovis-capacity" HUB_DATA_DIR="$PWD/.git/ovis-capacity/data" node --experimental-transform-types --import ./.git/ovis-history/source.mjs --test --test-reporter=spec --test-concurrency=1 packages/{server,web}/test/*.test.mjs` 共 106 项，104 通过、0 失败、2 项学习 Python 集成因缺 python3 跳过。POSIX 发现命令 sh -n 和 git diff --check 通过。
 
 - Fastify inject、内存 SQLite、真实调度与连接池、替换 ssh2 传输。2 工作区、4 Agent、10 对话的 1/2/4/8 档改前改后实测峰值均为 1/2/4/8。2 升 8 不结束已有任务，改前 100 ms 后仍为 2，改后 PATCH 至下一次 setImmediate 在 8.33 ms 时已达 8。8 降 1 无中断。32 个并行 CLI 使用 7 条流连接，通道分配为 5/5/5/5/5/5/2，另有独立控制连接。验证多设备并行、同会话隔离、协同循环拒绝、取消竞态、停止重试、断线和异常释放。
@@ -162,6 +185,10 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
+协同脉络隔离验证完成。仅在授权的 Hub 独立目录中运行下方标准构建和回归，检查生产包的按需加载和真实设备的追问、取消与回传。当前隔离容器无需连接任何设备。
+
+多对话前端续接已完成容器内验证。下一步仅在获准的 Hub 环境中执行下列步骤。复测时增加 60 个空闲对话，分别记录 10 个对话同时提交、后台协同连续输出、切回正在执行的对话时的生产包长任务。确认新文件 `packages/web/src/components/ConversationRow.tsx` 和 `packages/web/src/lib/chat-events.ts` 均在验证目录内。
+
 **本轮隔离验收结束。** 以下实机步骤仅在用户授权的 Hub 环境中进行。当前隔离容器无需执行。
 
 1. 先执行 `git status -sb && git log -5 --oneline`，确认保留并发改动及并行分块成果。在 Hub 独立目录用 Node 22.13+ 执行 `npm run build && node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs`，使用独立临时 HUB_DATA_DIR。
@@ -182,6 +209,8 @@
 
 ## 5. 关键约束与已排雷结论
 
+- 协同检索限于当前对话已加载的记录，沿用全局 200 条初始请求和 300 条客户端上限。草稿在聊天页内按对话、设备及 Agent 分开，关闭面板后保留，刷新或离开聊天页会清空。等待状态来自额度快照，手动停止沿用服务端的两种错误文本。仅在用户点击追问或选择对象时切换已选收件人，筛选不改变发送目标。
+- 本批仅改动多对话前端。工作区还有并行主题、协同面板、用量仪表和学习模式改动，共用 App、ChatPage、store 等文件，请按差异保留。首次并发跑浏览器与回归出现 `runtime: failed to create new OS thread` 和 `WebSocket server error: Port 24678 is already in use`，限核、串行执行并分配独立 Vite 端口后通过。断流测试预期出现 `ERR_INCOMPLETE_CHUNKED_ENCODING`。本批未执行 Hub 构建、实机压测、部署、重启或推送。
 - 同一设备按 nodeId 共享额度。分子为占用执行槽的任务，含准备、停止清理阶段。等待者不占槽。长连接每条最多 5 个流通道，按需顺序建连。控制命令最多并行 4 条，可能影响冷启动。服务器策略、外部服务配额和资源余量会影响实际吞吐。传输中断后无法确认远端进程是否存活，禁止盲目重放。
 - 旧库没有记录模式。一次性迁移只将有内存记录且恰好匹配旧自动档的值视为自动，旧手动值若恰好同档也会归入自动。此后显式设置即锁定。手动可超出推荐值，低内存设备建议保持自动。只持久化配置，运行队列仍在进程内。
 - 仅本地临时文件、内存库、模拟 SSH 和容器回环测试。未构建生产包、访问其他设备、操作运行库、部署或重启。

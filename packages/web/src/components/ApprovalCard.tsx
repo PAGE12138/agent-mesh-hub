@@ -13,7 +13,7 @@ export function ApprovalCard({
   approval: ApprovalRecord;
   nodes: NodeRecord[];
 }) {
-  const { upsertApprovalLocal, showToast } = useAppStore();
+  const { upsertApprovalLocal, showToast } = useAppStore.getState();
   const [submitting, setSubmitting] = useState<'allow_once' | 'allow_always' | 'deny' | null>(null);
   const [denyReason, setDenyReason] = useState('');
   const [showDenyNote, setShowDenyNote] = useState(false);

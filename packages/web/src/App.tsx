@@ -7,18 +7,14 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
-  FolderInput,
   FolderMinus,
   FolderPlus,
   GraduationCap,
   History,
-  Hourglass,
-  Loader2,
   MessageSquare,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  Pencil,
   Pin,
   PinOff,
   PlugZap,
@@ -29,10 +25,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { AgentType, ApprovalRecord, ChatMessageRecord, ConversationRecord, DelegationRecord, NodeCapacity, NodeRecord } from '@agenthub/shared';
+import type { AgentType, ApprovalRecord, ConversationRecord, DelegationRecord, NodeCapacity, NodeRecord } from '@agenthub/shared';
 import { api } from './api';
+import { createChatEventBuffer } from './lib/chat-events';
 import { useAppStore, watchQueues, type NavTab } from './store';
-import { AgentIcon } from './components/AgentIcon';
+import { ConversationRow, type ConversationActions } from './components/ConversationRow';
 import { SheepLogo } from './components/SheepLogo';
 import { Button, ToastBanner } from './components/ui/primitives';
 import { useDeferredPanel } from './lib/use-deferred-panel';
@@ -65,8 +62,7 @@ export function App() {
   const {
     setTab, setConfigSubTab, openSkillLibrary, toggleTheme, toggleSidebar, syncCapacity, setMeshDrawerOpen,
     setActiveChatId, createNewChat, refreshAll, upsertNodeLocal, upsertWorkspaceLocal, removeWorkspaceLocal,
-    upsertConversationLocal, removeConversationLocal, upsertMessageLocal, upsertMessagesBatchLocal,
-    upsertDelegationLocal, upsertApprovalLocal, setSseConnected, showToast,
+    upsertConversationLocal, removeConversationLocal, upsertApprovalLocal, setSseConnected, showToast,
   } = useAppStore.getState();
 
   const MeshDrawer = useDeferredPanel(tab === 'chat' && meshDrawerOpen, loadMeshDrawer, setMeshDrawerOpen);
@@ -150,28 +146,6 @@ export function App() {
     };
   }, [moveMenu]);
 
-  const openMoveMenuAt = (chatId: string, clientX: number, clientY: number) => {
-    const menuWidth = 208;
-    const estHeight = Math.min(320, (workspaces.length + 2) * 36 + 24);
-    const x = Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8));
-    const y = Math.max(8, Math.min(clientY, window.innerHeight - estHeight - 8));
-    setMoveMenu({ chatId, x, y });
-  };
-
-  const togglePinChat = async (chatId: string) => {
-    const conv = conversations.find((x) => x.id === chatId);
-    if (!conv) return;
-    const nextPinned = !conv.pinned;
-    setMoveMenu(null);
-    try {
-      const { conversation } = await api.updateChat(chatId, { pinned: nextPinned });
-      upsertConversationLocal(conversation);
-      showToast(nextPinned ? '已置顶对话' : '已取消置顶');
-    } catch (err) {
-      showToast(`操作失败: ${(err as Error).message}`);
-    }
-  };
-
   const moveChatToWorkspace = async (chatId: string, targetWorkspaceId: string | null) => {
     const conv = conversations.find((x) => x.id === chatId);
     if (!conv) return;
@@ -197,40 +171,25 @@ export function App() {
 
   const closeMobileMenu = () => setMobileMenuOpen(false);
 
-  const openRemoteHistory = (opts?: { nodeId?: string; agent?: AgentType }) => {
+  const openRemoteHistory = useCallback((nodeId?: string, agent?: AgentType) => {
+    const { conversations, activeChatId } = useAppStore.getState();
     const activeConv = conversations.find((c) => c.id === activeChatId);
     setHistoryTarget({
-      nodeId: opts?.nodeId ?? activeConv?.nodeId,
-      agent: opts?.agent ?? activeConv?.agent,
+      nodeId: nodeId ?? activeConv?.nodeId,
+      agent: agent ?? activeConv?.agent,
     });
     setHistoryOpen(true);
-  };
+  }, []);
 
   useEffect(() => {
     void refreshAll();
     const es = new EventSource('/api/events?delta=1');
     let decode = createMessageDecoder();
-    // Merge a burst of background conversations and capacity changes into
-    // one render. Keep ordering for short runs that start and finish together.
-    const pendingMessages = new Map<string, ChatMessageRecord>();
-    const pendingCapacity = new Map<string, NodeCapacity>();
-    let flushTimer: number | null = null;
-
-    const flush = () => {
-      flushTimer = null;
-      for (const capacity of pendingCapacity.values()) syncCapacity(capacity);
-      pendingCapacity.clear();
-      if (pendingMessages.size) upsertMessagesBatchLocal(Array.from(pendingMessages.values()));
-      pendingMessages.clear();
-    };
-    const scheduleFlush = () => {
-      if (flushTimer === null) flushTimer = window.setTimeout(flush, 32);
-    };
+    const buffer = createChatEventBuffer();
 
     es.onopen = () => {
       decode = createMessageDecoder();
-      pendingMessages.clear();
-      pendingCapacity.clear();
+      buffer.reset();
       if (hasConnectedOnceRef.current) {
         void refreshAll();
       } else {
@@ -245,41 +204,20 @@ export function App() {
       try {
         const msg = JSON.parse(ev.data) as { type: string; payload: unknown };
         if (msg.type === 'connected') syncCapacity((msg.payload ?? []) as NodeCapacity[]);
-        if (msg.type === 'node.capacity') {
-          const capacity = msg.payload as NodeCapacity;
-          pendingCapacity.set(capacity.nodeId, capacity);
-          scheduleFlush();
-        }
+        if (msg.type === 'node.capacity') buffer.capacity(msg.payload as NodeCapacity);
         if (msg.type === 'node.updated') upsertNodeLocal(msg.payload as NodeRecord);
         if (msg.type === 'workspace.updated') upsertWorkspaceLocal(msg.payload as WorkspaceRecord);
-        if (msg.type === 'conversation.updated') upsertConversationLocal(msg.payload as ConversationRecord);
+        if (msg.type === 'conversation.updated') buffer.conversation(msg.payload as ConversationRecord);
         if (msg.type === 'message.updated') {
           const payload = decode(msg.payload as Parameters<typeof decode>[0]);
-          if (!payload) return;
-          const state = useAppStore.getState();
-          const id = payload.conversationId;
-          const foreground = id === state.activeChatId || state.queuedByChat[id]?.length;
-          // Mark an active run busy before another tab removes its queue head.
-          // Never let a buffered chunk overwrite a terminal event.
-          if (foreground && (payload.status !== 'streaming' || !state.runningChatIds[id])) {
-            pendingMessages.delete(payload.id);
-            upsertMessageLocal(payload);
-          } else {
-            // Keep the initial busy transition for unread tracking on short turns.
-            if (payload.status !== 'streaming' && pendingMessages.has(payload.id)) {
-              pendingMessages.set(payload.id + ':end', payload);
-            } else {
-              pendingMessages.set(payload.id, payload);
-            }
-            scheduleFlush();
-          }
+          if (payload) buffer.message(payload);
         }
-        if (msg.type === 'delegation.updated') upsertDelegationLocal(msg.payload as DelegationRecord);
+        if (msg.type === 'delegation.updated') buffer.delegation(msg.payload as DelegationRecord);
         if (msg.type === 'approval.updated') upsertApprovalLocal(msg.payload as ApprovalRecord);
       } catch {}
     };
     return () => {
-      if (flushTimer !== null) window.clearTimeout(flushTimer);
+      buffer.reset();
       es.close();
     };
   }, [
@@ -288,222 +226,104 @@ export function App() {
     setSseConnected,
     upsertNodeLocal,
     upsertWorkspaceLocal,
-    upsertConversationLocal,
-    upsertMessageLocal,
-    upsertMessagesBatchLocal,
-    upsertDelegationLocal,
     upsertApprovalLocal,
   ]);
 
-  const commitRename = async (chatId: string) => {
-    const clean = renameDraft.trim();
-    setRenamingId(null);
-    if (!clean) return;
-    try {
-      const { conversation } = await api.updateChat(chatId, { title: clean });
-      upsertConversationLocal(conversation);
-      showToast('已重命名对话');
-    } catch (err) {
-      showToast(`重命名失败: ${(err as Error).message}`);
-    }
-  };
-
   const peerWaits = useMemo(() => new Set(Object.values(waitingPeers).map(task => task.conversationId)), [waitingPeers]);
+
+  const rowActions = useMemo<ConversationActions>(() => ({
+    select(id) {
+      setTab('chat');
+      void setActiveChatId(id);
+      setMobileMenuOpen(false);
+    },
+    drag(id) {
+      setDraggingChatId(id);
+      if (id) setMoveMenu(null);
+      else setDragOverTarget(null);
+    },
+    menu(chatId, clientX, clientY) {
+      const menuWidth = 208;
+      const estHeight = Math.min(320, (workspaces.length + 2) * 36 + 24);
+      const x = Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8));
+      const y = Math.max(8, Math.min(clientY, window.innerHeight - estHeight - 8));
+      setMoveMenu({ chatId, x, y });
+    },
+    async pin(chatId) {
+      const conv = useAppStore.getState().conversations.find(c => c.id === chatId);
+      if (!conv) return;
+      const nextPinned = !conv.pinned;
+      setMoveMenu(null);
+      try {
+        const { conversation } = await api.updateChat(chatId, { pinned: nextPinned });
+        upsertConversationLocal(conversation);
+        showToast(nextPinned ? '已置顶对话' : '已取消置顶');
+      } catch (err) {
+        showToast(`操作失败: ${(err as Error).message}`);
+      }
+    },
+    rename(id, title) {
+      setRenamingId(id);
+      setRenameDraft(title);
+    },
+    async commit(chatId, title) {
+      const clean = title.trim();
+      setRenamingId(null);
+      if (!clean) return;
+      try {
+        const { conversation } = await api.updateChat(chatId, { title: clean });
+        upsertConversationLocal(conversation);
+        showToast('已重命名对话');
+      } catch (err) {
+        showToast(`重命名失败: ${(err as Error).message}`);
+      }
+    },
+    async remove(id, confirmed) {
+      if (!confirmed) {
+        setConfirmDeleteChatId(id);
+        setTimeout(() => setConfirmDeleteChatId(cur => cur === id ? null : cur), 3200);
+        return;
+      }
+      setConfirmDeleteChatId(null);
+      try {
+        await api.deleteChat(id);
+        removeConversationLocal(id);
+        showToast('已删除对话');
+      } catch (err) {
+        showToast(`删除失败: ${(err as Error).message}`);
+      }
+    },
+  }), [workspaces.length, setTab, setActiveChatId, upsertConversationLocal, removeConversationLocal, showToast]);
+
+  const pendingApprovals = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const a of approvals) {
+      if (a.status === 'pending') counts.set(a.conversationId, (counts.get(a.conversationId) ?? 0) + 1);
+    }
+    return counts;
+  }, [approvals]);
+  const nodeNames = useMemo(() => new Map(nodes.map(n => [n.id, n.name])), [nodes]);
 
   const renderConversationRow = (c: ConversationRecord) => {
     const active = tab === 'chat' && activeChatId === c.id;
-    const node = nodes.find((n) => n.id === c.nodeId);
-    const isRenaming = renamingId === c.id;
     const waiting = waitingChats[c.id];
     const peerQueued = !waiting && !runningChatIds[c.id] && peerWaits.has(c.id);
     const isRunning = Boolean(runningChatIds[c.id] || waiting || peerQueued);
-    const isUnread = !active && !isRunning && Boolean(unreadChatIds[c.id]);
-    const isDragging = draggingChatId === c.id;
-    const pendingApprovals = approvals.filter((a) => a.conversationId === c.id && a.status === 'pending').length;
-    const canAssignWorkspace = workspaces.length > 0 || Boolean(c.workspaceId);
-
+    const waitLabel = peerQueued ? '协同排队' : waiting?.reason === 'session' ? '等待会话' : waiting ? '排队中' : '';
     return (
-      <div
-        key={c.id}
-        role="button"
-        tabIndex={isRenaming ? -1 : 0}
-        draggable={!isRenaming}
-        title={node ? `${c.title} · ${node.name}` : c.title}
-        onDragStart={(e) => {
-          if (isRenaming) {
-            e.preventDefault();
-            return;
-          }
-          e.dataTransfer.setData('text/ovis-chat-id', c.id);
-          e.dataTransfer.effectAllowed = 'move';
-          setDraggingChatId(c.id);
-          setMoveMenu(null);
-        }}
-        onDragEnd={() => {
-          setDraggingChatId(null);
-          setDragOverTarget(null);
-        }}
-        onContextMenu={(e) => {
-          if (isRenaming) return;
-          e.preventDefault();
-          openMoveMenuAt(c.id, e.clientX, e.clientY);
-        }}
-        onClick={() => {
-          if (isRenaming) return;
-          setTab('chat');
-          void setActiveChatId(c.id);
-          closeMobileMenu();
-        }}
-        onKeyDown={(e) => {
-          if (isRenaming) return;
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            setTab('chat');
-            void setActiveChatId(c.id);
-            closeMobileMenu();
-          }
-        }}
-        onDoubleClick={() => {
-          setRenamingId(c.id);
-          setRenameDraft(c.title);
-        }}
-        className={`group flex cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 transition-all duration-150 ${
-          isDragging ? 'opacity-45' : ''
-        } ${
-          isUnread
-            ? 'chat-unread-ring text-zinc-100'
-            : active
-              ? 'ovis-active-rail-pill text-zinc-100'
-              : 'text-zinc-300 hover:bg-white/[0.045] hover:text-zinc-100'
-        }`}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-white/[0.05]">
-            {waiting || peerQueued ? (
-              <Hourglass className="h-3.5 w-3.5 text-amber-400" />
-            ) : isRunning ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-            ) : (
-              <AgentIcon agent={c.agent} className="h-3.5 w-3.5" />
-            )}
-          </span>
-          <div className="min-w-0 flex-1">
-            {isRenaming ? (
-              <input
-                autoFocus
-                className="w-full rounded-md border border-sky-400/50 bg-black/60 px-1.5 py-0.5 text-[13px] text-zinc-100 outline-none select-text caret-auto"
-                value={renameDraft}
-                onClick={(e) => e.stopPropagation()}
-                onChange={(e) => setRenameDraft(e.target.value)}
-                onBlur={() => void commitRename(c.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void commitRename(c.id);
-                  if (e.key === 'Escape') setRenamingId(null);
-                }}
-              />
-            ) : (
-              <div className="flex items-center gap-1.5">
-                <span className={`truncate text-[13px] leading-snug ${active ? 'font-semibold' : 'font-medium'}`}>
-                  {c.title}
-                </span>
-                {(waiting || peerQueued) && (
-                  <span className="shrink-0 whitespace-nowrap text-[11px] text-amber-400">
-                    {peerQueued ? '协同排队' : waiting?.reason === 'session' ? '等待会话' : '排队中'}
-                  </span>
-                )}
-                {pendingApprovals > 0 && (
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full bg-amber-400 animate-pulse"
-                    title={`有 ${pendingApprovals} 项待审批权限请求`}
-                  />
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {!isRenaming && (
-          <div className="ovis-hover-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
-            <button
-              type="button"
-              aria-label={c.pinned ? '取消置顶' : '置顶对话'}
-              onClick={(e) => {
-                e.stopPropagation();
-                void togglePinChat(c.id);
-              }}
-              className={`rounded p-1 transition-colors hover:bg-white/[0.08] cursor-pointer ${
-                c.pinned ? 'text-sky-400 hover:text-sky-300' : 'text-zinc-500 hover:text-zinc-200'
-              }`}
-              title={c.pinned ? '取消置顶' : '置顶对话'}
-            >
-              {c.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
-            </button>
-            {canAssignWorkspace && (
-              <button
-                type="button"
-                aria-label="移入工作区"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  openMoveMenuAt(c.id, rect.right + 6, rect.top);
-                }}
-                className="rounded p-1 text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
-                title="移入工作区"
-              >
-                <FolderInput className="h-3 w-3" />
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="重命名对话"
-              onClick={(e) => {
-                e.stopPropagation();
-                setRenamingId(c.id);
-                setRenameDraft(c.title);
-              }}
-              className="rounded p-1 text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
-              title="重命名对话"
-            >
-              <Pencil className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              aria-label={confirmDeleteChatId === c.id ? '确认删除对话' : '删除对话'}
-              onClick={async (e) => {
-                e.stopPropagation();
-                if (confirmDeleteChatId !== c.id) {
-                  setConfirmDeleteChatId(c.id);
-                  setTimeout(() => setConfirmDeleteChatId((cur) => (cur === c.id ? null : cur)), 3200);
-                  return;
-                }
-                setConfirmDeleteChatId(null);
-                try {
-                  await api.deleteChat(c.id);
-                  removeConversationLocal(c.id);
-                  showToast('已删除对话');
-                } catch (err) {
-                  showToast(`删除失败: ${(err as Error).message}`);
-                }
-              }}
-              className={`rounded p-1 transition-colors cursor-pointer ${
-                confirmDeleteChatId === c.id
-                  ? 'bg-red-500/18 text-red-300 text-[11px] font-medium px-1.5 whitespace-nowrap'
-                  : 'text-zinc-500 hover:bg-white/[0.08] hover:text-red-400'
-              }`}
-              title={confirmDeleteChatId === c.id ? '再次点击确认删除' : '删除对话'}
-            >
-              {confirmDeleteChatId === c.id ? '确认' : <Trash2 className="h-3 w-3" />}
-            </button>
-          </div>
-        )}
-      </div>
+      <ConversationRow key={c.id} id={c.id} title={c.title} agent={c.agent} nodeName={nodeNames.get(c.nodeId)}
+        pinned={!!c.pinned} active={active} isDragging={draggingChatId === c.id}
+        isUnread={!active && !isRunning && !!unreadChatIds[c.id]} isRunning={isRunning} waitLabel={waitLabel}
+        pendingApprovals={pendingApprovals.get(c.id) ?? 0} canAssignWorkspace={!!(workspaces.length || c.workspaceId)}
+        confirming={confirmDeleteChatId === c.id} renameDraft={renamingId === c.id ? renameDraft : undefined}
+        actions={rowActions} />
     );
   };
 
   const searchNeedle = chatSearch.trim().toLowerCase();
   const filteredConversations = searchNeedle
     ? conversations.filter((c) => {
-        const nodeName = nodes.find((n) => n.id === c.nodeId)?.name || '';
+        const nodeName = nodeNames.get(c.nodeId) || '';
         return (
           c.title.toLowerCase().includes(searchNeedle) ||
           nodeName.toLowerCase().includes(searchNeedle) ||
@@ -574,7 +394,7 @@ export function App() {
                 <History className="h-4 w-4" />
               </button>
 
-              <div className="my-1.5 h-px w-6 bg-white/[0.08]" />
+              <div className="my-1.5 h-px w-6 ovis-divider-v" />
 
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
@@ -588,7 +408,7 @@ export function App() {
                     title={item.label}
                     className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-colors cursor-pointer ${
                       active
-                        ? 'bg-white/[0.1] text-zinc-100'
+                        ? 'ovis-active-rail-pill'
                         : 'text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200'
                     }`}
                   >
@@ -764,7 +584,7 @@ export function App() {
                   <ChevronDown className="h-3 w-3 shrink-0" />
                 )}
                 <span>已置顶</span>
-                <span className="tabular-nums opacity-75">{pinnedChats.length}</span>
+                <span className="tabular-nums">{pinnedChats.length}</span>
               </button>
               {!pinnedCollapsed && (
                 <div className="space-y-0.5">{pinnedChats.map(renderConversationRow)}</div>
@@ -777,7 +597,7 @@ export function App() {
             <div className="mb-1.5 flex items-center justify-between px-2">
               <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-zinc-500">
                 <span>工作区</span>
-                {workspaces.length > 0 && <span className="tabular-nums opacity-75">{workspaces.length}</span>}
+                {workspaces.length > 0 && <span className="tabular-nums">{workspaces.length}</span>}
               </span>
               <button
                 type="button"
@@ -868,7 +688,9 @@ export function App() {
                                 try {
                                   const { workspace, progress } = await api.setLearning(ws.id, !ws.learning);
                                   upsertWorkspaceLocal(workspace);
-                                  showToast(progress ? `已启用陪练 · Week ${progress.week} Day ${progress.day}` : '已关闭学习模式');
+                                  showToast(!ws.learning
+                                    ? (progress ? `已启用陪练 · Week ${progress.week} Day ${progress.day}` : '已启用学习模式')
+                                    : '已关闭学习模式');
                                 } catch (err) { showToast((err as Error).message); }
                               }}
                             >
@@ -971,7 +793,7 @@ export function App() {
             <div className="mb-1.5 flex items-center justify-between px-2 text-[11.5px] font-medium text-zinc-500">
               <span className="inline-flex items-center gap-1.5">
                 <span>对话</span>
-                {ungroupedChats.length > 0 && <span className="tabular-nums opacity-75">{ungroupedChats.length}</span>}
+                {ungroupedChats.length > 0 && <span className="tabular-nums">{ungroupedChats.length}</span>}
               </span>
               {dragOverTarget === '__ungrouped__' && (
                 <span className="rounded-md bg-sky-400/20 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-400">
@@ -1027,10 +849,10 @@ export function App() {
       <main className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
         <div className={tab === 'chat' ? 'h-full w-full' : 'hidden'}>
           <ChatPage
-            onOpenConnect={() => setConnectOpen(true)}
-            onOpenHistory={(nodeId, agent) => openRemoteHistory({ nodeId, agent })}
+            onOpenConnect={openConnect}
+            onOpenHistory={openRemoteHistory}
             onOpenSkills={openSkillLibrary}
-            onOpenMobileMenu={() => setMobileMenuOpen(true)}
+            onOpenMobileMenu={openMobileMenu}
           />
         </div>
         {tab === 'fleet' && (
@@ -1074,7 +896,7 @@ export function App() {
           >
             <button
               type="button"
-              onClick={() => void togglePinChat(targetChat.id)}
+              onClick={() => rowActions.pin(targetChat.id)}
               className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs text-zinc-200 transition-colors hover:bg-white/[0.06] cursor-pointer"
             >
               {targetChat.pinned ? (
@@ -1089,7 +911,7 @@ export function App() {
                 </>
               )}
             </button>
-            {workspaces.length > 0 && <div className="my-1 h-px bg-white/[0.07]" />}
+            {workspaces.length > 0 && <div className="my-1 h-px ovis-divider-v" />}
             {workspaces.length > 0 && (
               <div className="px-2 py-1 text-[11px] font-medium text-zinc-500">移入工作区</div>
             )}
@@ -1108,7 +930,7 @@ export function App() {
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
-                      <Folder className="h-3.5 w-3.5 shrink-0 text-sky-400/85" />
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                       <span className="truncate">{ws.name}</span>
                     </span>
                     {isCurrent && <Check className="h-3.5 w-3.5 shrink-0 text-sky-400" />}
@@ -1118,7 +940,7 @@ export function App() {
             </div>
             {targetChat.workspaceId && (
               <>
-                <div className="my-1 h-px bg-white/[0.07]" />
+                <div className="my-1 h-px ovis-divider-v" />
                 <button
                   type="button"
                   onClick={() => void moveChatToWorkspace(targetChat.id, null)}
