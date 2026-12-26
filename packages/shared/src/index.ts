@@ -104,7 +104,8 @@ export interface StudyExercise {
 
 export type StudyAction =
   | { kind: 'submit' | 'hint'; key: string; answer: string; prediction?: string; explanation?: string }
-  | { kind: 'quiz'; key: string; answers: string[] };
+  | { kind: 'quiz'; key: string; answers: string[] }
+  | { kind: 'targeted' };
 
 export interface StudyRun {
   exit_code: number | null;

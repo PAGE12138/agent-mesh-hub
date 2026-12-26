@@ -5,10 +5,10 @@
     color-scheme: dark;
     --ovis-font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "MiSans", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
     --ovis-font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --ovis-canvas: #09090b;
-    --ovis-rail: #0d0d11;
-    --ovis-header: rgba(9, 9, 11, 0.82);
-    --ovis-composer-bg: #131317;
+    --ovis-canvas: #17181c;
+    --ovis-rail: #1d1f24;
+    --ovis-header: rgba(23, 24, 28, 0.88);
+    --ovis-composer-bg: #22242a;
     --ovis-composer-border: rgba(255, 255, 255, 0.1);
     --ovis-composer-border-focus: rgba(56, 189, 248, 0.42);
     --ovis-composer-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.28);
@@ -18,7 +18,7 @@
     --ovis-card-shadow: 0 4px 18px -8px rgba(0, 0, 0, 0.4);
     --ovis-card-hover-bg: rgba(255, 255, 255, 0.045);
     --ovis-card-hover-border: rgba(255, 255, 255, 0.15);
-    --ovis-scroll-fade: linear-gradient(to bottom, rgba(9, 9, 11, 0) 0%, rgba(9, 9, 11, 0.88) 68%, rgba(9, 9, 11, 0.99) 100%);
+    --ovis-scroll-fade: linear-gradient(to bottom, rgba(23, 24, 28, 0) 0%, rgba(23, 24, 28, 0.88) 68%, rgba(23, 24, 28, 0.99) 100%);
     --ovis-active-bar: #38bdf8;
     --ovis-selection-bg: rgba(56, 189, 248, 0.24);
     --ovis-selection-ink: #f4f4f5;
@@ -32,6 +32,13 @@
     --ovis-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
     --ovis-ease-exit: cubic-bezier(0.4, 0, 1, 1);
   }
+
+  /* Keep legacy utility surfaces in the same graphite family as the canvas. */
+  .bg-\[\#0b0b0f\] { background-color: #1a1c21; }
+  .bg-\[\#0c0c0f\] { background-color: #1b1d22; }
+  .bg-\[\#111114\] { background-color: #202228; }
+  .bg-\[\#13141a\] { background-color: #22242a; }
+  .bg-\[\#141418\] { background-color: #25272d; }
 
   html[data-theme="light"] {
     color-scheme: light;
@@ -97,7 +104,7 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    background-color: #09090b;
+    background-color: var(--ovis-canvas);
     color: #f4f4f5;
     font-family: var(--ovis-font-sans);
     font-optical-sizing: auto;
@@ -107,6 +114,66 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     transition: background-color 0.18s ease, color 0.18s ease;
+  }
+
+  .theme-transition {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+    overflow: hidden;
+    animation: theme-transition-fade 720ms var(--ovis-ease-out) both;
+  }
+
+  .theme-transition::before {
+    content: '';
+    position: absolute;
+    width: 8vmax;
+    height: 8vmax;
+    border-radius: 999px;
+    animation: theme-transition-wipe 720ms var(--ovis-ease-out) both;
+  }
+
+  .theme-transition-light { background: rgba(255, 248, 226, 0.36); }
+  .theme-transition-light::before {
+    background: radial-gradient(circle, #fff9df 0 18%, #ffe7a3 42%, rgba(255, 221, 145, 0.5) 64%, rgba(255, 221, 145, 0) 72%);
+    box-shadow: 0 0 80px 22px rgba(255, 208, 98, 0.3);
+  }
+  .theme-transition-dark { background: rgba(18, 20, 25, 0.38); }
+  .theme-transition-dark::before {
+    background: radial-gradient(circle, #e7eaf4 0 15%, #9aa4be 34%, rgba(75, 85, 110, 0.7) 60%, rgba(40, 44, 58, 0) 72%);
+    box-shadow: 0 0 80px 24px rgba(131, 146, 184, 0.24);
+  }
+  .theme-transition-icon {
+    position: relative;
+    z-index: 1;
+    width: 2.1rem;
+    height: 2.1rem;
+    animation: theme-transition-icon 720ms var(--ovis-ease-out) both;
+  }
+  .theme-transition-light .theme-transition-icon { color: #f59e0b; }
+  .theme-transition-dark .theme-transition-icon { color: #dbe4ff; }
+  @keyframes theme-transition-wipe {
+    from { transform: scale(0.12); opacity: 0.95; }
+    to { transform: scale(24); opacity: 0; }
+  }
+  @keyframes theme-transition-icon {
+    0% { transform: scale(0.7); opacity: 0; }
+    18% { transform: scale(1); opacity: 1; }
+    60% { transform: scale(1.04); opacity: 1; }
+    100% { transform: scale(0.8); opacity: 0; }
+  }
+  @keyframes theme-transition-fade {
+    0%, 72% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .theme-transition,
+    .theme-transition::before,
+    .theme-transition-icon { animation-duration: 1ms; }
   }
 
   html[data-theme="light"],

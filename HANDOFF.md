@@ -2,6 +2,8 @@
 
 ## 1. 当前总目标与验收标准
 
+**2026-12-26 主对话发送可靠性，隔离验证完成。** 主输入框发送和排队追加共用请求编号去重。响应丢失或发送中刷新后，原样重试只产生一轮，保留下一条草稿。模式冲突暂停，队首未确认或已暂停时，后续消息按顺序等待。
+
 **2026-12-26 学习区体验复查。** 本地课程可续答、对照预测与样例、区分未答和跳过并补答。设备学习能返回自由练习。
 
 **2026-12-26 前端四项修复与协同增量传输。** 中文输入法选词不触发发送，慢上传不阻塞其他对话且不超 10 个附件，窄屏菜单完整可用，刷新能恢复本标签页的追问及重试状态。第 4 节协同增量目标为 256 帧传输量降低至少 90%，同时兼容旧客户端。以下保留历史交接。
@@ -25,6 +27,8 @@
 逐项处理 `7141eb4` 前后端检查报告的 12 组问题，以历史和草稿无损、运行与回传可控、设备并发受限、连接及时回收、长对话切换无位移且有性能复测、构建与回归通过并推送 GitHub 为验收标准。
 
 ## 2. 已完成改动清单
+
+**主对话发送，基线 `6d93d7e`。** 新增 `packages/web/src/lib/chat-delivery.ts` 的 submitChatMessage、dispatchQueueHead、sendItem 和 composeOutgoingContent。发送前将原始内容、附件、目标和请求编号保存在现有队列中。更新 `packages/web/src/store.ts` 的 awaitingConfirmation、sendingByChat 和 restoreQueuedDraft，以及 `packages/web/src/pages/ChatPage.tsx` 的 handleSend、队首派发和重试入口。`packages/server/src/routes/api.ts` 为对话忙碌和工作区模式变化分别返回 CHAT_BUSY、WORKSPACE_MODE_CHANGED。补充 `packages/server/test/chat-lifecycle.test.mjs`、`packages/web/test/chat-queues.test.mjs`、README 及两份交接记录。保留其他工作中的学习区、App 和主题改动。
 
 **2026-12-26 学习区体验复查。** 更新 packages/web/src/pages/ChatPage.tsx 的 sendStudy 和练习入口，components/StudyPanel.tsx 的 RunOutput、QuizForm 和题目选择，新增 packages/web/src/lib/study-practice.ts 的 quizProgress、practiceFeedback。更新 packages/web/src/components/AgentPythonPanel.tsx、packages/web/src/lib/python-practice.ts 的自由练习入口和定位、packages/server/src/learning/assessment.ts 的 showQuiz、packages/web/test/python-practice.test.mjs 和 docs/learning.md。
 
@@ -147,6 +151,8 @@
 
 ## 3. 已运行验证与真实结果
 
+**主对话发送。** Node 22.24.0，`bash .git/ovis-history/check.sh` 三包源码映射 no-emit 通过，`bash .git/ovis-delivery/run.sh --test --test-reporter=spec --test-concurrency=1 packages/{server,web}/test/*.test.mjs` 共 171 项，169 通过、0 失败，2 项缺 Python 3 跳过。聊天生命周期及队列 41/41 通过。使用内存 SQLite、模拟执行器和 Chromium。丢失成功响应后重试，模拟执行和用户消息各从 2 次降到 1 次。工作区模式不符在 700 ms 内从 4 次 POST 变为 1 次并暂停。深色 1440×900 和浅色 320×660 通过发送前后刷新、新稿保留、忽略、切换对话与慢请求顺序验证。首次慢请求脚本在队列尚未消费时提前断言，改为等待实际队列和运行状态均清空后两种主题通过。双标签页启用和禁用 Web Locks 各 6/6。临时脚本存放在本容器 `.git/ovis-delivery/`，不入库。
+
 **2026-12-26 学习区体验复查。** 三包源码映射 tsc --noEmit 通过。首次测试因 Vite 已关闭报 transport was disconnected，调整测试模块加载顺序后练习测试 6/6，串行全仓 163/165 通过，0 失败、2 项因缺 Python 3 跳过。Chromium 深浅主题、临时课程和模拟导师跑通继续练习、提示、改错重交、切题、手机刷新、跳过补答和交卷。
 
 **前端四项修复与协同增量。** Node 22.24.0，`bash .git/ovis-history/check.sh` 三包源码映射类型检查通过，`bash .git/ovis-ui4/run.sh --test --test-concurrency=1 --test-reporter=spec packages/{server,web}/test/*.test.mjs` 工作区 160/162 通过。仅叠加本轮改动的 `1f39e81` 快照 149/151 通过。两次均 0 失败，2 项缺 Python 3 跳过。首次删除用例误用已满的草稿，隔离数据后通过。首次临时快照的零上下文补丁插错了解码器位置，已用带上下文补丁重建并检查位置，以上采用修正后结果。
@@ -217,6 +223,12 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
+**2026-12-26 核心功能优化建议。** 本批主对话发送已完成容器验证，后续每次选一项独立验证。真实设备与生产构建留给获准的 Hub 独立目录。
+
+1. 优先复现「主控忙碌 → 回传已排队 → 重开库」。在临时库中，已完成的协同结果仍在，重建服务后等待 1.75 秒未回传，手动补发一次成功。检查 `routes/api.ts` 的 pendingPrimaryHandoffs 和 `db/store.ts` 的 hasPrimaryHandoff。建议只持久化待回传的意图，重启后提示确认，停止、回滚或删除时清理。验收时确认无重复执行、无自动重放远端任务。
+2. 按需加载协同目录。实测 10,000 条合成协同、3 条主聊天消息，`GET /api/chats/:id/messages?limit=120&index=1` 未压缩共 2,951,737 字节，其中目录占 2,950,001 字节，Fastify inject 9 次中位数 110.89 ms。建议首屏只取可见消息的协同摘要和活动任务，打开协同脉络再加载目录。复测跨页定位、拓扑计数、检索和取消。
+3. 在 `chat/node-scheduler.ts` 的排队快照中补齐入队时间，区分等待设备额度和等待同一会话。重连后保持等待时长，复测调额、会话锁和取消。
+
 **2026-12-26 学习区体验复查。** 学习区本批已完成。后续建议先核对 git status -sb，在获准的 Linux Hub 独立目录验证 Python 真实样例和导师。下一轮学习体验优先考虑从错题生成针对性复练，关联原答案与讲评，允许手动保存为工作区笔记。
 
 工作区笔记的隔离验证已完成。生产构建仍待授权的 Hub 工作目录，沿用下方标准构建和回归命令，勿操作运行库。
@@ -256,6 +268,8 @@
 
 ## 5. 关键约束与已排雷结论
 
+**主对话发送。** 普通输入框与队列使用原有 SQLite message_requests。默认维护会清理超过 7 天的编号，回滚删除对应消息也会清掉编号。用户显式重试前应核对旧记录。未启用 Web Locks 时多个标签页仍可能提交同编号的请求。浏览器存储不可用时只保留内存副本。本轮未改学习快捷操作、手动重新生成或 SSH 断线后的执行策略，未运行 Hub 构建、连接设备、部署或推送。
+
 **2026-12-26 学习区体验复查。** 仅容器验证，未执行生产构建、部署或重启。练习草稿和选题按当前标签页保存。保留工作区笔记和其他并行改动。
 
 - 工作区笔记存在 Hub SQLite，按工作区 ID 隔离。同目录的不同工作区不共享笔记。不写入项目目录或自动发送给 Agent。打开时按工作区读取全部笔记并在前端检索，未保存内容仅驻当前编辑器。标题上限 160，正文上限 100,000，按 JavaScript 字符串长度计。
@@ -279,3 +293,12 @@
 - 复查后已优化 `packages/web/src/components/AgentPythonPanel.tsx`、`packages/web/src/lib/python-practice.ts`、`packages/web/src/index.css`，并新增 `packages/web/test/python-practice.test.mjs`。题目识别只接收已完成的助手题目，历史题目被分页淘汰后自动回到最新题，首题不再误切到自由练习，出题和批改按钮有本地重复提交保护。草稿在 `sessionStorage` 失败时仍保留在当前页面内存中。浅色主题代码高亮改为可读颜色。
 - `npm run build` 通过。全量回归 145 项中 143 通过、2 项因隔离容器缺少 Python 3 跳过，0 失败。新增答题区逻辑测试 3/3，`git diff --check` 通过。全量并发运行有一次已有的 `WebSocket server error: Port 24678 is already in use` 提示，进程最终成功。
 - 下一步第一条指令是在 Linux Hub 独立目录确认 `command -v python3` 和 `ldconfig -p | grep libseccomp`，然后运行 `npm run build && node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs`，再按 `docs/learning.md` 用真实模型验证出题、试跑、提示和批改。当前隔离容器不具备真实 Python、设备或模型联调条件。
+
+### 2026-12-26 隔离容器续接验证
+- 已按上述第一步核对当前仓库。Node 为 22.24.0，容器没有 `python3`，也没有可用的 `libseccomp` 检测结果。
+- `npm run build` 通过。串行全仓回归共 165 项，163 通过、2 项 Python 集成因缺少 `python3` 跳过、0 失败。生产包中的 `vendor-xterm` 为 492.80 kB，`TerminalPanel` 为 22.25 kB，入口 `index` 为 264.76 kB。按需加载与 DECRQM 回归用例通过，`git diff --check` 通过，除本交接文档和 `PROJECT_STATUS.md` 日志外没有源代码改动。
+- 真实 Python/seccomp、模型、设备和 Hub 独立目录验收仍是下一步，当前隔离容器不执行部署、重启或运行库操作。
+
+### 2026-12-26 学习区错题针对性复练
+- 新增 `StudyAction.kind = targeted`。当日测评报告存在卡点时，聊天快捷区显示“针对卡点复练”，服务端取最近三个卡点，请导师生成循序渐进的新练习，未配置导师时返回本地复盘提示。
+- 三包构建通过，全量串行回归 165 项中 163 通过、2 项因缺少 `python3` 跳过、0 失败。真实模型和 Python 运行仍需 Linux Hub 验收。

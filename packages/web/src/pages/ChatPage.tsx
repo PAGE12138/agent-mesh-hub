@@ -28,6 +28,7 @@ import {
 import { LOCAL_STUDY_NODE, type AgentType, type ApprovalRecord, type ChatAttachment, type ChatMessageRecord, type DelegationSummary, type MentionRef, type PastedTextBlock, type PermissionMode, type SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
 import type { StudyAction, StudyOverview } from '@agenthub/shared';
+import { composeOutgoingContent, dispatchQueueHead, submitChatMessage } from '../lib/chat-delivery';
 import { uploadDraftFiles } from '../lib/draft-uploads';
 import { conversationMarkdown } from '../lib/conversation-markdown';
 import { EMPTY_DRAFT, MAX_ATTACHMENTS, restoreQueuedDraft, syncQueues, useAppStore } from '../store';
@@ -72,18 +73,6 @@ const PASTE_CHIP_MIN_CHARS = 600;
 const PASTE_CHIP_MIN_LINES = 12;
 const EMPTY_DELEGATIONS: DelegationSummary[] = [];
 const EMPTY_APPROVALS: ApprovalRecord[] = [];
-
-function composeOutgoingContent(typedText: string, blocks?: PastedTextBlock[]): string {
-  const parts: string[] = [];
-  if (blocks && blocks.length > 0) {
-    for (const b of blocks) {
-      if (b.text) parts.push(b.text);
-    }
-  }
-  const cleanTyped = typedText.trim().replace(/^\/goal\s+/i, 'Goal: ');
-  if (cleanTyped) parts.push(cleanTyped);
-  return parts.join('\n\n');
-}
 
 function htmlTableToMarkdown(table: Element): string {
   const trs = Array.from(table.querySelectorAll('tr'));
@@ -156,7 +145,7 @@ export const ChatPage = memo(function ChatPage({
 }) {
   const {
     bootstrapped, loadingChat, loadFailed, sseConnected, nodes, workspaces, activeConv, activeChatId,
-    activeMessages, messagePage, running, waiting, queue, queuePaused, activeDraft, uploadingFiles, commandsCache, meshDrawerOpen,
+    activeMessages, messagePage, running, waiting, queue, queuePaused, sendingId, activeDraft, uploadingFiles, commandsCache, meshDrawerOpen,
   } = useAppStore(useShallow(s => ({
     bootstrapped: s.bootstrapped, loadingChat: s.loadingChat, loadFailed: s.loadFailed, sseConnected: s.sseConnected,
     nodes: s.nodes, workspaces: s.workspaces, activeChatId: s.activeChatId,
@@ -166,6 +155,7 @@ export const ChatPage = memo(function ChatPage({
     running: s.activeChatId && s.runningChatIds[s.activeChatId],
     waiting: s.activeChatId ? s.waitingChats[s.activeChatId] : undefined,
     queue: s.activeChatId ? s.queuedByChat[s.activeChatId] : undefined,
+    sendingId: s.activeChatId ? s.sendingByChat[s.activeChatId] : undefined,
     queuePaused: Boolean(s.activeChatId && s.queuePausedByChat[s.activeChatId]),
     uploadingFiles: Boolean(s.uploadsByChat[s.activeChatId || '__new__']),
     activeDraft: s.draftsByChat[s.activeChatId || '__new__'] ?? EMPTY_DRAFT,
@@ -174,8 +164,8 @@ export const ChatPage = memo(function ChatPage({
   const chatDelegations = useAppStore(useShallow(s => s.delegationIndex ?? s.delegations.filter(d => d.conversationId === s.activeChatId)));
   const chatApprovals = useAppStore(useShallow(s => s.approvals.filter(a => a.conversationId === s.activeChatId)));
   const {
-    refreshAll, setChatDraft, clearChatDraft, loadNodeCommands, setMeshDrawerOpen, openDelegationDrawer,
-    createNewChat, setActiveChatId, loadOlderMessages, setMessagesLocal, upsertMessageLocal, acceptSentTurn, enqueueMessage,
+    refreshAll, setChatDraft, loadNodeCommands, setMeshDrawerOpen, openDelegationDrawer,
+    createNewChat, setActiveChatId, loadOlderMessages, setMessagesLocal, upsertMessageLocal, acceptSentTurn,
     removeQueuedMessage, setQueuePaused, upsertConversationLocal, showToast,
   } = useAppStore.getState();
 
@@ -259,7 +249,7 @@ export const ChatPage = memo(function ChatPage({
   const dragDepthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const slashToggleBtnRef = useRef<HTMLButtonElement | null>(null);
-  const [dispatchingQueues, setDispatchingQueues] = useState(() => new Set<string>());
+  const creatingChat = useRef(false);
 
   useEscapeKey(Boolean(lightboxImage), () => setLightboxImage(null));
 
@@ -766,73 +756,31 @@ export const ChatPage = memo(function ChatPage({
     return uploadDraftFiles(draftKey, files);
   };
 
-  // Auto-dispatch next queued follow-up message as soon as the active turn finishes
   const queueHeadId = chatQueue[0]?.id;
-  useEffect(() => {
-    if (!activeChatId || !canDispatch || isStreaming || queuePaused || !queueHeadId || dispatchingQueues.has(activeChatId)) {
-      return;
-    }
-    setDispatchingQueues(prev => new Set(prev).add(activeChatId));
-    const dispatch = async () => {
-      const state = syncQueues();
-      const head = state.queuedByChat[activeChatId]?.[0];
-      if (head?.id !== queueHeadId || state.queuePausedByChat[activeChatId] || state.activeChatId !== activeChatId ||
-          state.runningChatIds[activeChatId] || state.waitingChats[activeChatId] || !state.sseConnected || state.loadingChat || state.loadFailed) return;
-      const res = await api.sendMessage(activeChatId, {
-        content: composeOutgoingContent(head.content, head.pastedBlocks),
-        requestId: head.id,
-        learning: !!head.learning,
-        reasoningEffort: head.reasoningEffort,
-        attachments: head.attachments,
-        mentions: head.mentions,
-        nodeId: head.nodeId,
-        agent: head.agent,
-        model: head.model,
-        cwd: head.cwd,
-      });
-      acceptSentTurn(res);
-      removeQueuedMessage(activeChatId, head.id);
-      if (useAppStore.getState().activeChatId === activeChatId) timelineRef.current?.scrollToBottom();
-    };
-    // Web Locks are optional on LAN HTTP. The server deduplicates by requestId
-    // even if multiple clients race before seeing the same storage event.
-    const send = navigator.locks
-      ? navigator.locks.request('ovis:queue:' + activeChatId, dispatch)
-      : dispatch();
-    void send.catch(async err => {
-      const state = syncQueues();
-      if (state.queuedByChat[activeChatId]?.[0]?.id !== queueHeadId) return;
-      if (err.status === 409) {
-        if (state.activeChatId === activeChatId && !state.runningChatIds[activeChatId]) await refreshAll();
-        return;
-      }
-      setQueuePaused(activeChatId, true);
-      showToast(`排队消息发送失败，已暂停队列: ${(err as Error).message}`);
-    }).finally(() => {
-      setDispatchingQueues(prev => {
-        const next = new Set(prev);
-        next.delete(activeChatId);
-        return next;
-      });
+  const pendingConfirmation = chatQueue[0]?.awaitingConfirmation;
+  const visibleQueue = sendingId ? chatQueue.filter(item => item.id !== sendingId) : chatQueue;
+
+  const sendHead = useCallback((chatId: string, id: string, retry = false) => {
+    void dispatchQueueHead(chatId, id, retry).then(sent => {
+      if (sent && useAppStore.getState().activeChatId === chatId) timelineRef.current?.scrollToBottom();
+    }).catch(err => {
+      if (syncQueues().queuedByChat[chatId]?.[0]?.id !== id) return;
+      setQueuePaused(chatId, true);
+      showToast(`已暂停队列 · ${(err as Error).message}`);
     });
-  }, [
-    activeChatId,
-    isStreaming,
-    queuePaused,
-    queueHeadId,
-    dispatchingQueues,
-    refreshAll,
-    canDispatch,
-    removeQueuedMessage,
-    acceptSentTurn,
-    setQueuePaused,
-    showToast,
-  ]);
+  }, [setQueuePaused, showToast]);
+
+  useEffect(() => {
+    if (activeChatId && canDispatch && !isStreaming && !queuePaused && queueHeadId && !sendingId && !pendingConfirmation) {
+      sendHead(activeChatId, queueHeadId);
+    }
+  }, [activeChatId, canDispatch, isStreaming, queuePaused, queueHeadId, sendingId, pendingConfirmation, sendHead]);
 
   // Quick actions and submissions leave any unfinished chat question intact.
   const sendStudy = async (value: string | StudyAction) => {
     if (!localStudy || !activeConv || isStreaming || studySending || !canDispatch) return;
     if (typeof value === 'string' && (overview?.quiz || value === '继续练习')) { setPanelOpen(true); return; }
+    if (value === '针对卡点复练') value = { kind: 'targeted' };
     if (!overview?.tutor && typeof value === 'string' && !overview?.hasPlan) {
       setTutorOpen(true);
       return;
@@ -884,17 +832,26 @@ export const ChatPage = memo(function ChatPage({
 
     let chatId = activeConv?.id;
     if (!chatId) {
-      const created = await createNewChat({
-        workspaceId: selectedWorkspaceId,
-        nodeId: selectedNodeId,
-        agent: selectedAgent,
-        model: selectedModel,
-        cwd: selectedCwd,
-        permissionMode: selectedPermissionMode,
-        reasoningEffort: selectedReasoningEffort,
-      });
-      if (!created) return;
-      chatId = created.id;
+      if (creatingChat.current) return;
+      creatingChat.current = true;
+      try {
+        const created = await createNewChat({
+          workspaceId: selectedWorkspaceId,
+          nodeId: selectedNodeId,
+          agent: selectedAgent,
+          model: selectedModel,
+          cwd: selectedCwd,
+          permissionMode: selectedPermissionMode,
+          reasoningEffort: selectedReasoningEffort,
+        });
+        if (!created) return;
+        chatId = created.id;
+      } catch (err) {
+        showToast(`创建对话失败 · ${(err as Error).message}`);
+        return;
+      } finally {
+        creatingChat.current = false;
+      }
     }
 
     const attachmentsToSend = [...pendingAttachments];
@@ -918,9 +875,6 @@ export const ChatPage = memo(function ChatPage({
       }
     }
 
-    const originDraftKey = draftKey;
-    const draftUnchanged = () => useAppStore.getState().draftsByChat[originDraftKey] === activeDraft;
-    if (draftUnchanged()) clearChatDraft(originDraftKey);
     const requestId = 'q-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     const outgoing = {
       learning: !!study,
@@ -930,42 +884,8 @@ export const ChatPage = memo(function ChatPage({
     };
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     setMentionQuery(null);
-    setQueuePaused(chatId, false);
     timelineRef.current?.scrollToBottom();
-
-    // If Agent is currently running, append to per-conversation queue for automatic FIFO execution
-    if (isStreaming) {
-      enqueueMessage(chatId, outgoing);
-      showToast('已加入发送队列，将在当前回复完成后自动执行');
-      return;
-    }
-
-    try {
-      const res = await api.sendMessage(chatId, {
-        requestId,
-        learning: !!study,
-        content: composedText,
-        attachments: attachmentsToSend,
-        mentions,
-        nodeId: selectedNodeId,
-        agent: selectedAgent,
-        model: selectedModel,
-        cwd: selectedCwd,
-        reasoningEffort: selectedReasoningEffort,
-      });
-      acceptSentTurn(res);
-    } catch (err) {
-      const state = useAppStore.getState();
-      if (!state.conversations.some(c => c.id === chatId)) return;
-      if (state.draftsByChat[chatId] || state.uploadsByChat[chatId]) {
-        setQueuePaused(chatId, true);
-        enqueueMessage(chatId, outgoing);
-        showToast('发送失败，原消息已保留在暂停队列');
-        return;
-      }
-      setChatDraft(chatId, { text: activeDraft.text, attachments: attachmentsToSend, pastedBlocks: blocksToSend });
-      showToast(`发送失败: ${(err as Error).message}`);
-    }
+    await submitChatMessage(chatId, outgoing, draftKey, activeDraft);
   };
 
   const handleAbort = async () => {
@@ -1540,23 +1460,29 @@ export const ChatPage = memo(function ChatPage({
               dragActive ? 'border-sky-400/60 ring-2 ring-sky-400/25' : ''
             }`}
           >
-            {chatQueue.length > 0 && activeChatId && (
+            {visibleQueue.length > 0 && activeChatId && (
               <div className="mb-2.5 space-y-1 rounded-xl border border-white/[0.08] bg-white/[0.025] p-2">
                 <div className="flex items-center justify-between px-1 text-[11px] text-zinc-400">
                   <span>
-                    排队中 ({chatQueue.length}){queuePaused ? ' · 已暂停' : ''}
+                    {pendingConfirmation && !sendingId ? '发送待确认' : '排队中'} ({visibleQueue.length}){queuePaused ? ' · 已暂停' : ''}
                   </span>
-                  {queuePaused && !isStreaming && (
+                  {pendingConfirmation && !sendingId && queueHeadId && activeChatId ? (
+                    <button type="button" disabled={!canDispatch || isStreaming}
+                      onClick={() => sendHead(activeChatId, queueHeadId, true)}
+                      className="ovis-ghost-pill h-7 shrink-0 cursor-pointer whitespace-nowrap rounded-lg px-2 text-xs text-sky-400 disabled:opacity-50">
+                      重试原消息
+                    </button>
+                  ) : queuePaused && !isStreaming && (
                     <button
                       type="button"
                       onClick={() => setQueuePaused(activeChatId, false)}
-                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-sky-400 hover:bg-white/[0.06] cursor-pointer"
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] text-sky-400 hover:bg-white/[0.06] cursor-pointer"
                     >
                       <Play className="h-3 w-3" /> 继续发送
                     </button>
                   )}
                 </div>
-                {chatQueue.map((item, idx) => {
+                {visibleQueue.map((item, idx) => {
                   const pasteCount = item.pastedBlocks?.length || 0;
                   const attCount = item.attachments.length;
                   return (
@@ -1566,14 +1492,14 @@ export const ChatPage = memo(function ChatPage({
                     >
                       <button
                         type="button"
-                        disabled={uploadingFiles && attCount > 0}
+                        disabled={item.awaitingConfirmation || (uploadingFiles && attCount > 0)}
                         onClick={() => {
                           const result = restoreQueuedDraft(activeChatId, item.id);
                           if (result === 'overflow') showToast(`合并后超过 ${MAX_ATTACHMENTS} 个附件，已暂停队列`);
                           if (result === 'restored') textareaRef.current?.focus();
                         }}
-                        title="点击撤回至输入框编辑"
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                        title={item.awaitingConfirmation ? item.content : "点击撤回至输入框编辑"}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left whitespace-nowrap cursor-pointer disabled:cursor-default"
                       >
                         <span className="font-mono-code shrink-0 text-[11px] text-zinc-500">#{idx + 1}</span>
                         <span className="truncate">
@@ -1594,8 +1520,9 @@ export const ChatPage = memo(function ChatPage({
                       <button
                         type="button"
                         onClick={() => removeQueuedMessage(activeChatId, item.id)}
-                        title="移出队列"
-                        className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
+                        title={item.awaitingConfirmation ? '忽略待确认消息' : '移出队列'}
+                        aria-label={item.awaitingConfirmation ? '忽略待确认消息' : '移出队列'}
+                        className="shrink-0 whitespace-nowrap rounded p-0.5 text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -1774,7 +1701,7 @@ export const ChatPage = memo(function ChatPage({
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
               <div className="flex items-center gap-0.5">
                 {localStudy ? (overview?.phase === 'QUIZZING' ? ['继续测评'] :
-                  ['继续学习', resumePractice ? '继续练习' : '布置练习', overview?.phase === 'DAILY_REPORT' ? '再测一次' : '当日测评']).map(action => (
+                  ['继续学习', resumePractice ? '继续练习' : '布置练习', ...(overview?.phase === 'DAILY_REPORT' && overview.difficulties.length ? ['针对卡点复练'] : []), overview?.phase === 'DAILY_REPORT' ? '再测一次' : '当日测评']).map(action => (
                   <button key={action} type="button" disabled={studySending || isStreaming || !canDispatch}
                     className="ovis-ghost-pill h-7 shrink-0 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-50 cursor-pointer"
                     onClick={() => void sendStudy(action)}>

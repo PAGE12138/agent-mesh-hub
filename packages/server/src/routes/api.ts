@@ -1681,11 +1681,11 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       const previous = store.findMessageRequest(id, requestId);
       if (previous) return previous;
     }
-    if (store.hasStreamingMessage(id)) return reply.code(409).send({ error: '对话仍在运行，消息未发送' });
+    if (store.hasStreamingMessage(id)) return reply.code(409).send({ code: 'CHAT_BUSY', error: '对话仍在运行，消息未发送' });
     const learningWorkspace = conv.workspaceId ? store.getWorkspace(conv.workspaceId)?.learning === true : false;
     const study = studyWorkspace(store, conv);
     if (b.learning !== undefined && b.learning !== learningWorkspace) {
-      return reply.code(409).send({ error: '工作区模式已变化，请重新确认消息' });
+      return reply.code(409).send({ code: 'WORKSPACE_MODE_CHANGED', error: '工作区模式已变化，请重新确认消息' });
     }
     if (b.pythonAnswer === true && (!learningWorkspace || study)) {
       return reply.code(409).send({ error: '请在设备学习工作区提交 Python 答案' });

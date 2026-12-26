@@ -96,7 +96,7 @@ function scriptPath(message: string, c: StudyContext, s: StudySession) {
 }
 
 function reviewIssue(task: TaskItem | undefined, c: StudyContext, message: string, run: RunResult,
-  source: string, verified?: boolean, form?: Exclude<StudyAction, { kind: 'quiz' }>) {
+  source: string, verified?: boolean, form?: Extract<StudyAction, { kind: 'submit' | 'hint' }>) {
   if (run.exit_code !== 0) return issueFor(run);
   const predicted = /(?:预测|预期|预计)(?:输出|结果)?(?:是|为)?[：:\s]*([^\n，；。]+)/;
   const prediction = form ? form.prediction?.trim() : (message.match(predicted) ?? source.match(/#\s*(?:预测|预期|预计)(?:输出|结果)?(?:是|为)?[：:\s]*([^\n，；。]+)/))?.[1]?.trim();
@@ -178,6 +178,25 @@ export async function tutorTurn(db: HubStore, root: string, message: string, sig
       return body + (alerts.length ? '\n\n> ' + alerts.join(' · ') : '');
     };
     if (action?.kind === 'quiz' && currentQuiz(s)?.key !== action.key) throw new Error('测评已变化或已交卷，请刷新学习进度');
+    if (action?.kind === 'targeted') {
+      const report = s.phase === Phase.DAILY_REPORT ? s.report : undefined;
+      if (!report?.difficulties.length) throw new Error('当前没有可复练的卡点');
+      const focus = report.difficulties.slice(0, 3).join('；');
+      s.started = Date.now();
+      s.taught = [...s.taught.slice(-4), '针对性复练：' + focus];
+      s.answers = {};
+      s.quiz = [];
+      s.runs = [];
+      delete s.inline;
+      delete s.report;
+      s.phase = Phase.ASSIGNING;
+      progress('围绕失分项生成复练题');
+      const advice = await coach(c, s, '请围绕学员最近的失分项生成一道循序渐进的新练习。失分项：' + focus,
+        signal, { mode: 'assign', task: undefined }, model);
+      if (advice?.exercise) return finish(teachWith(s, advice, true));
+      s.phase = Phase.TEACHING;
+      return finish('本次复练聚焦：' + focus + '\n\n' + localLesson(c, focus, focus));
+    }
     const form = action && action.kind !== 'quiz' ? action : undefined;
     const selected = form ? selectedExercise(s, c, form.key) : undefined;
     const ask = !action && wantsAnswer.test(message);

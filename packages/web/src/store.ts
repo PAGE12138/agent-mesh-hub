@@ -28,6 +28,8 @@ import type { MeshDraft } from './lib/mesh';
 import { saveMeshDraft } from './lib/mesh-drafts';
 
 export interface QueuedMessage {
+  // Persist before POST. Only an explicit retry can send this ID again.
+  awaitingConfirmation?: boolean;
   learning?: boolean;
   reasoningEffort?: string;
   id: string;
@@ -234,6 +236,7 @@ export function restoreQueuedDraft(chatId: string, itemId: string) {
   const state = syncQueues();
   const item = state.queuedByChat[chatId]?.find(entry => entry.id === itemId);
   if (!item) return 'missing';
+  if (item.awaitingConfirmation) return 'pending';
   const draft = state.draftsByChat[chatId] ?? EMPTY_DRAFT;
   if (draft.attachments.length + item.attachments.length + (state.uploadsByChat[chatId]?.length ?? 0) > MAX_ATTACHMENTS) {
     state.setQueuePaused(chatId, true);
@@ -426,6 +429,7 @@ interface AppState {
   messagePagesByChat: Record<string, MessagePage>;
   queuedByChat: Record<string, QueuedMessage[]>;
   queuePausedByChat: Record<string, boolean>;
+  sendingByChat: Record<string, string>;
   draftsByChat: Record<string, ChatDraft>;
   meshDraftsByChat: Record<string, MeshDraft>;
   uploadsByChat: Record<string, File[]>;
@@ -719,6 +723,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   messagesByChat: {},
   messagePagesByChat: {},
   ...readQueues(),
+  sendingByChat: {},
   draftsByChat: readInitialDrafts(),
   meshDraftsByChat: {},
   uploadsByChat: {},
@@ -1201,6 +1206,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const { [id]: _mesh, ...meshDraftsByChat } = s.meshDraftsByChat;
       saveMeshDraft(id);
       const { [id]: _uploads, ...restUploads } = s.uploadsByChat;
+      const { [id]: _sending, ...sendingByChat } = s.sendingByChat;
       for (const item of removed || []) removeQueueItem(id, item.id);
       writePause(id, false);
       saveDrafts(restDrafts);
@@ -1223,6 +1229,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         draftsByChat: restDrafts,
         meshDraftsByChat,
         uploadsByChat: restUploads,
+        sendingByChat,
         runningChatIds: nextRunning,
         unreadChatIds: nextUnread,
       };

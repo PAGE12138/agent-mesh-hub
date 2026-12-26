@@ -776,3 +776,33 @@ agent-mesh-hub/
 - **Changes**: 工作区全部 48 个文件已提交为 `85334d2`，包含应用代码、测试、文档、`HANDOFF.md` 和本日志。
 - **Verification**: `git push origin main` 成功；本地 `HEAD` 与远程 `origin/main` 均为 `85334d24f30213ce03bab61e2df0286b2af17cfb`；推送前工作区干净。
 - **Notes / Next**: 未连接真实设备或部署运行库，后续可在 Hub 环境继续做真实设备验收。
+
+### 2026-12-26 | Codex (GPT-6) | 隔离容器续接构建与串行回归
+- **Changes**: 未修改应用源文件。按 `HANDOFF.md` 续接要求核对仓库状态，并生成 shared、server、web 的本地生产构建产物。
+- **Verification**: `npm run build` 通过。`node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs` 共 165 项，163 通过、2 项因容器缺少 `python3` 跳过、0 失败。`vendor-xterm` 为 492.80 kB，`TerminalPanel` 为 22.25 kB，入口 `index` 为 264.76 kB。按需加载与 DECRQM 回归用例通过，`git diff --check` 通过。
+- **Notes / Next**: `python3` 与 `libseccomp` 在当前隔离容器不可用，因此真实 Python/seccomp 用例、真实模型、设备和 Hub 独立目录验收仍待具备条件的 Linux Hub。未部署、重启、操作运行库或访问设备。
+
+### 2026-12-26 | Codex (GPT-6) | 学习区错题针对性复练
+- **Changes**: `StudyAction` 新增 `targeted` 动作。学习报告后的快捷按钮会把最近卡点交给导师生成循序渐进的新练习，保留无导师时的本地复盘回退。更新 `packages/shared/src/index.ts`、`packages/server/src/learning/{activities,engine}.ts` 和 `packages/web/src/pages/ChatPage.tsx`。
+- **Verification**: shared、server、web 三包构建通过。串行回归 165 项，163 通过、2 项因缺少 `python3` 跳过、0 失败。`git diff --check` 待本次文档更新后复核。
+- **Notes / Next**: 当前仅完成隔离容器验证，真实模型生成的新题和真实 Python 运行仍待 Linux Hub。未部署、重启或操作运行库。
+
+### 2026-12-26 | Codex (GPT-6) | 深浅主题圆形过渡与柔和深色基调
+- **Changes**: 更新 `packages/web/src/App.tsx`，加入主题切换过渡层，深浅切换分别显示太阳和月亮并从中心扩散。更新 `packages/web/src/index.css`，将深色画布、侧栏、顶栏和编辑器底色调整为石墨灰，并加入主题过渡动画与减弱指针影响的固定层。
+- **Verification**: `npm run build -w packages/web` 通过。`node --test --test-concurrency=1 packages/web/test/*.test.mjs` 61/61 通过。`git diff --check` 通过。
+- **Notes / Next**: 当前未做真实浏览器录屏或移动设备视觉复查，生产部署和重启未执行。
+
+### 2026-12-26 | Codex (GPT-6) | 深色表面统一与减弱动画适配
+- **Changes**: 在 `packages/web/src/index.css` 为遗留的 `#0b0b0f`、`#0c0c0f`、`#111114`、`#13141a`、`#141418` 表面补充石墨灰映射，并为主题过渡加入 `prefers-reduced-motion` 降级。
+- **Verification**: `npm run build -w packages/web` 通过。前端测试 61/61 通过，`git diff --check` 通过。
+- **Notes / Next**: 未进行真实设备视觉复查，未部署或重启。
+
+### 2026-12-26 | Codex (GPT-6) | 深浅主题浏览器视觉复查
+- **Changes**: 未新增应用代码。使用本地 Vite、内存 SQLite 和 Chromium 对当前主题实现做桌面与窄屏复查。
+- **Verification**: `FIXED=1 bash .git/ovis-ui4/run.sh .git/ovis-ui4/ui.mjs` 通过。深色和浅色均覆盖 360、320、768、1440 宽度，输入法、草稿、上传、协同重试和响应错误场景均通过，无 pageerror。主题切换动画本身未在该脚本中做逐帧截图断言。
+- **Notes / Next**: 当前容器完成自动化视觉布局复查，尚未连接真实手机或生产 Hub，未部署或重启。
+
+### 2026-12-26 | Codex (GPT-6) | 主对话发送确认与核心功能复查
+- 新增 `packages/web/src/lib/chat-delivery.ts`，更新 `packages/web/src/{store.ts,pages/ChatPage.tsx}`、`packages/server/src/routes/api.ts`、服务端 chat-lifecycle 和前端 chat-queues 测试、README、HANDOFF 与本日志。主输入框和排队消息在发送前保留请求编号，刷新后可手动确认。工作区模式变化时暂停，主控忙碌时仅在确认有运行中回复后等待自动续发。保留并行学习与主题改动。
+- 隔离容器 Node 22.24.0 三包源码映射 no-emit、空白检查通过。全仓串行源码回归 169/171 通过，0 失败，缺 Python 3 跳过 2 项。仅叠加本批代码的 `6d93d7e` 快照通过三包 no-emit 和 41/41 相关测试。Chromium、临时 SQLite 和模拟执行器验证响应丢失后原样重试只执行一次，模式冲突 700 ms 内请求 4 → 1，深浅主题刷新、保留新稿和慢请求顺序通过。双标签页有无 Web Locks 各 6/6。
+- 主对话去重随对应消息及默认 7 天维护窗口保留。复现重启后待回传意图丢失，测得万条协同目录约 2.95 MB。后续优先级和验收条件见 HANDOFF 第 4 节。未访问运行库或其他设备，未进行生产构建、部署、重启或推送，实机验收待 Hub。

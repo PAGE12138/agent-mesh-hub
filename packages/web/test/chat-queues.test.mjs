@@ -212,3 +212,150 @@ test('deleting a chat discards its remaining uploads and ignores a late result',
   assert.equal(state().draftsByChat.a, undefined);
   assert.equal(state().uploadsByChat.a, undefined);
 });
+
+const { dispatchQueueHead, submitChatMessage } = await vite.ssrLoadModule('/src/lib/chat-delivery.ts');
+const { api } = await vite.ssrLoadModule('/src/api.ts');
+
+function deliveryFixture(t) {
+  const chatId = 'delivery';
+  data.clear();
+  syncQueues();
+  const original = state();
+  t.after(() => store.setState(original, true));
+  store.setState({
+    bootstrapped: true, sseConnected: true, activeChatId: chatId, conversations: [{ id: chatId }],
+    runningChatIds: {}, waitingChats: {}, draftsByChat: {}, showToast() {},
+  });
+  const first = {
+    ...item('one'), content: '/goal check', pastedBlocks: [{ text: 'context' }],
+    nodeId: 'device', agent: 'codex', model: 'test', cwd: '/project', learning: false,
+    reasoningEffort: 'high', attachments: [{ id: 'upload' }], mentions: [{ nodeId: 'peer' }],
+  };
+  const submit = (msg = first) => {
+    state().setChatDraft(chatId, { text: msg.content, attachments: msg.attachments, pastedBlocks: msg.pastedBlocks ?? [] });
+    return submitChatMessage(chatId, msg, chatId, state().draftsByChat[chatId]);
+  };
+  const turn = {
+    userMessage: { id: 'u', conversationId: chatId, role: 'user', status: 'done' },
+    assistantMessage: { id: 'r', conversationId: chatId, role: 'assistant', status: 'done' },
+  };
+  const head = () => state().queuedByChat[chatId]?.[0];
+  return { chatId, first, submit, head, turn };
+}
+
+test('direct sends survive reload in flight, require confirmation and retry the exact payload alongside a new draft', async t => {
+  const { chatId, submit, head, turn } = deliveryFixture(t);
+  const gate = Promise.withResolvers();
+  const sent = [];
+  t.mock.method(api, 'sendMessage', async (id, body) => {
+    sent.push({ id, body });
+    return sent.length === 1 ? gate.promise : turn;
+  });
+  const sending = submit();
+  assert.equal(state().draftsByChat[chatId], undefined);
+  assert.equal(state().sendingByChat[chatId], 'one');
+  state().setChatDraft(chatId, { text: 'new question' });
+  const tab = await reload('in-flight');
+  assert.equal(tab.sendingByChat[chatId], undefined);
+  assert.equal(tab.queuedByChat[chatId][0].awaitingConfirmation, true);
+  assert.equal(tab.draftsByChat[chatId].text, 'new question');
+  gate.reject(new TypeError('lost response'));
+  await sending;
+  assert.equal(state().sendingByChat[chatId], undefined);
+  assert.equal(restoreQueuedDraft(chatId, 'one'), 'pending');
+  assert.equal(await dispatchQueueHead(chatId, 'one'), false);
+  assert.equal(sent.length, 1);
+  assert.equal(head().id, 'one');
+  await Promise.all([dispatchQueueHead(chatId, 'one', true), dispatchQueueHead(chatId, 'one', true)]);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].body.requestId, 'one');
+  assert.equal(sent[0].body.content, 'context\n\nGoal: check');
+  assert.deepEqual(sent[1], sent[0]);
+  assert.equal(state().draftsByChat[chatId].text, 'new question');
+  assert.equal((await reload('delivered')).queuedByChat[chatId], undefined);
+  assert.deepEqual(state().messagesByChat[chatId], [turn.userMessage, turn.assistantMessage]);
+});
+
+test('a permanent 409 pauses once and later sends cannot overtake or resume the queue', async t => {
+  const { chatId, first, submit, head } = deliveryFixture(t);
+  const send = t.mock.method(api, 'sendMessage', async () => {
+    throw Object.assign(Error('mode'), { status: 409, data: { code: 'WORKSPACE_MODE_CHANGED' } });
+  });
+  const refresh = t.mock.method(api, 'getChatMessages', async () => {});
+  state().enqueueMessage(chatId, first);
+  await dispatchQueueHead(chatId, first.id);
+  await submit(item('two'));
+  assert.equal(await dispatchQueueHead(chatId, first.id), false);
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(refresh.mock.callCount(), 0);
+  assert.equal(head().awaitingConfirmation, undefined);
+  const after = await reload('conflict');
+  assert.equal(after.queuePausedByChat[chatId], true);
+  assert.deepEqual(after.queuedByChat[chatId].map(m => m.id), ['one', 'two']);
+  assert.equal(restoreQueuedDraft(chatId, first.id), 'restored');
+  assert.equal(state().draftsByChat[chatId].text, first.content);
+});
+
+test('only an observed live turn allows a busy queue to resume on completion', async t => {
+  const { chatId, first, head, turn } = deliveryFixture(t);
+  const send = t.mock.method(api, 'sendMessage', async () => {
+    throw Object.assign(Error('busy'), { status: 409, data: { code: 'CHAT_BUSY' } });
+  });
+  const refresh = t.mock.method(api, 'getChatMessages', async () => ({
+    conversation: { id: chatId }, messages: [{ ...turn.assistantMessage, id: 'other', status: 'streaming' }],
+  }));
+  state().enqueueMessage(chatId, first);
+  await dispatchQueueHead(chatId, first.id);
+  assert.equal(state().runningChatIds[chatId], true);
+  assert.equal(state().queuePausedByChat[chatId], undefined);
+  assert.equal(head().id, first.id);
+  assert.equal(await dispatchQueueHead(chatId, first.id), false);
+  assert.equal(send.mock.callCount(), 1);
+  state().upsertMessageLocal({ ...turn.assistantMessage, id: 'other' });
+  refresh.mock.mockImplementation(async () => ({ conversation: { id: chatId }, messages: [] }));
+  await dispatchQueueHead(chatId, first.id);
+  assert.equal(send.mock.callCount(), 2);
+  assert.equal(state().queuePausedByChat[chatId], true);
+});
+
+test('explicit rejection restores a lone draft and never overwrites later input or releases later sends', async t => {
+  const { chatId, first, submit, head } = deliveryFixture(t);
+  const rejection = Object.assign(Error('rejected'), { status: 400 });
+  const send = t.mock.method(api, 'sendMessage', async () => { throw rejection; });
+  await submit();
+  assert.equal(head(), undefined);
+  assert.equal(state().draftsByChat[chatId].text, first.content);
+  assert.deepEqual(state().draftsByChat[chatId].attachments, first.attachments);
+  const gate = Promise.withResolvers();
+  send.mock.mockImplementation(() => gate.promise);
+  const pending = submit();
+  await submit(item('two'));
+  state().setChatDraft(chatId, { text: 'third' });
+  gate.reject(rejection);
+  await pending;
+  assert.equal(send.mock.callCount(), 2);
+  assert.equal(state().draftsByChat[chatId].text, 'third');
+  assert.equal(state().queuePausedByChat[chatId], true);
+  assert.deepEqual(state().queuedByChat[chatId].map(m => m.id), ['one', 'two']);
+});
+
+test('a late failure cannot resurrect confirmation after dismissal in another tab or deletion', async t => {
+  const { chatId, submit, head } = deliveryFixture(t);
+  const gate = Promise.withResolvers();
+  const send = t.mock.method(api, 'sendMessage', () => gate.promise);
+  const pending = submit();
+  (await reload('dismiss')).removeQueuedMessage(chatId, 'one');
+  gate.reject(new Error('lost response'));
+  await pending;
+  assert.equal(head(), undefined);
+  assert.equal(state().draftsByChat[chatId], undefined);
+  const deleted = Promise.withResolvers();
+  send.mock.mockImplementation(() => deleted.promise);
+  const next = submit();
+  state().removeConversationLocal(chatId);
+  deleted.reject(Object.assign(Error('deleted'), { status: 404 }));
+  await next;
+  assert.equal(state().sendingByChat[chatId], undefined);
+  assert.equal(head(), undefined);
+  assert.equal(state().draftsByChat[chatId], undefined);
+});

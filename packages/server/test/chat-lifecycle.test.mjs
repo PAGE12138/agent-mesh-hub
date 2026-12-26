@@ -181,13 +181,39 @@ test('a queued request is idempotent and invalid rollback cannot stop a live tur
   const send = () => post('messages', { requestId: 'q-test', content: 'one' });
   const first = (await send()).json();
   assert.equal((await send()).json().assistantMessage.id, first.assistantMessage.id);
-  assert.equal((await post('messages', { content: 'second' })).statusCode, 409);
+  const busy = await post('messages', { content: 'second' });
+  assert.equal(busy.statusCode, 409);
+  assert.equal(busy.json().code, 'CHAT_BUSY');
   assert.equal((await post('rollback', { messageId: 'missing' })).statusCode, 404);
   assert.equal(db.hasStreamingMessage(chat.id), true);
   assert.equal(db.listMessages(chat.id).length, 2);
   gate.resolve({ code: 0, stderr: '' });
   await delay(20);
   assert.equal(db.hasStreamingMessage(chat.id), false);
+});
+
+test('lost delivery responses reuse the completed turn and mode conflicts never launch a run', async t => {
+  let calls = 0;
+  const { db, chat, post } = fixture(t, async () => {
+    calls++;
+    return { code: 0, stderr: '' };
+  });
+  const body = { requestId: 'direct', content: 'one', learning: false };
+  const first = (await post('messages', body)).json();
+  await withNodeCapacity(db, chat.nodeId, undefined, false, async () => {});
+  await tick();
+  assert.equal(db.hasStreamingMessage(chat.id), false);
+  const retries = await Promise.all(Array.from({ length: 8 }, () => post('messages', body)));
+  for (const retry of retries) {
+    assert.equal(retry.json().userMessage.id, first.userMessage.id);
+    assert.equal(retry.json().assistantMessage.id, first.assistantMessage.id);
+  }
+  const conflict = await post('messages', { ...body, requestId: 'mode-change', learning: true });
+  assert.equal(conflict.statusCode, 409);
+  assert.equal(conflict.json().code, 'WORKSPACE_MODE_CHANGED');
+  assert.equal(db.findMessageRequest(chat.id, 'mode-change'), null);
+  assert.equal(calls, 1);
+  assert.equal(db.listMessages(chat.id).length, 2);
 });
 
 test('failed turn retains partial output and late session ID cannot bind to another agent', async t => {

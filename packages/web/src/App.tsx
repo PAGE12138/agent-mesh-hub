@@ -29,7 +29,7 @@ import {
 import type { AgentType, ApprovalRecord, ConversationRecord, NodeCapacity, NodeRecord } from '@agenthub/shared';
 import { api } from './api';
 import { createChatEventBuffer } from './lib/chat-events';
-import { useAppStore, watchQueues, type NavTab } from './store';
+import { useAppStore, watchQueues, type NavTab, type ThemeMode } from './store';
 import { ConversationRow, type ConversationActions } from './components/ConversationRow';
 import { SheepLogo } from './components/SheepLogo';
 import { Button, Modal, ToastBanner } from './components/ui/primitives';
@@ -124,6 +124,13 @@ export function App() {
   const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
   const [removeWithNotes, setRemoveWithNotes] = useState<{ workspace: WorkspaceRecord; count: number } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [themeTransition, setThemeTransition] = useState<ThemeMode | null>(null);
+  const triggerThemeToggle = useCallback(() => {
+    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+    setThemeTransition(next);
+    toggleTheme();
+    window.setTimeout(() => setThemeTransition(null), 720);
+  }, [theme, toggleTheme]);
   const openConnect = useCallback(() => setConnectOpen(true), []);
   const openMobileMenu = useCallback(() => setMobileMenuOpen(true), []);
   const [chatSearch, setChatSearch] = useState('');
@@ -364,7 +371,7 @@ export function App() {
   );
 
   return (
-    <div className="ambient-mesh relative flex h-screen w-screen overflow-hidden bg-[#09090b] text-zinc-100">
+    <div className="ambient-mesh relative flex h-screen w-screen overflow-hidden bg-[var(--ovis-canvas)] text-zinc-100">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <button
@@ -446,7 +453,7 @@ export function App() {
               <button
                 type="button"
                 aria-label={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
-                onClick={toggleTheme}
+                onClick={triggerThemeToggle}
                 title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
                 className="ovis-pill-surface flex h-9 w-9 items-center justify-center rounded-xl text-zinc-300 cursor-pointer"
               >
@@ -486,7 +493,7 @@ export function App() {
                 <button
                   type="button"
                   aria-label={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
-                  onClick={toggleTheme}
+                  onClick={triggerThemeToggle}
                   title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
                   className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
                 >
@@ -1000,6 +1007,11 @@ export function App() {
           </div>
         );
       })()}
+      {themeTransition && (
+        <div className={`theme-transition theme-transition-${themeTransition}`} aria-hidden="true">
+          {themeTransition === 'light' ? <Sun className="theme-transition-icon" /> : <Moon className="theme-transition-icon" />}
+        </div>
+      )}
       <ToastBanner message={toast} />
     </div>
   );
