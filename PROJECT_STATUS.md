@@ -826,3 +826,8 @@ agent-mesh-hub/
 - 续接现有改动，更新 `packages/web/src/{App.tsx,pages/ChatPage.tsx,components/{ChatToolsMenu,WorkspaceNotes}.tsx,lib/{use-popover-bounds,workspace-notes}.ts}`、`packages/server/src/{routes/workspace-notes,learning/engine}.ts`、前后端 workspace-notes 测试、前端 chat-pages 和 lazy-loading 测试、README、docs/learning.md 与 HANDOFF。笔记与答题入口只在学习工作区显示，笔记接口同步检查学习模式。修复另一客户端关闭学习模式后窗口未收起、自动保存报 403 的问题。
 - 隔离容器三包源码映射 tsc --noEmit 通过。串行全仓回归 174 项，172 通过、0 失败、2 项因缺少 Python 3 跳过。Chromium 配合临时库和模拟数据通过双主题 320–1440px、菜单定位、键盘导航、模式切换、笔记保存和草稿恢复。学习文档 34 个相对链接和 git diff --check 通过。
 - 已保存笔记在关闭学习模式后保留，被打断的未保存笔记仅驻当前页面。保留原有主题及设备页改动。未执行生产构建、部署、重启或推送。真机和 Python 运行待 Linux Hub 验收。
+
+### 2026-12-26 | Codex (GPT-6) | 推送聊天工具与前端布局到 GitHub
+- 将学习工具菜单、笔记限制、主题、聊天与设备页布局及配套测试和文档共 26 个文件提交为 `32e61f7` 并推送到 `origin/main`。本次另更新本日志。
+- 暂存区空白检查通过，推送后已用 git ls-remote 核对 GitHub main 与本地提交一致。沿用上轮 172 项通过、2 项跳过的回归结果。
+- 未部署或重启 Hub，真实 Python 与真机验证仍待完成。
