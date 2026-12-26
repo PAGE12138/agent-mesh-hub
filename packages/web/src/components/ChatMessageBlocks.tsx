@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode } from 'react';
+import { lazy, memo, useMemo, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import {
   Check,
@@ -24,11 +24,25 @@ import type {
   NodeRecord,
 } from '@agenthub/shared';
 import type { PreviewArtifact } from '../lib/preview-doc';
+import { useAppStore } from '../store';
 import { AgentActivityFeed } from './AgentActivityFeed';
 import { AgentIcon } from './AgentIcon';
 import { ApprovalCard } from './ApprovalCard';
-import { MarkdownView } from './MarkdownView';
 import { Button } from './ui/primitives';
+
+const PlainMessage = memo(function PlainMessage({ content }: { content: string }) {
+  const text = content.replace(/<(?:thinking|think)>[\s\S]*?(?:<\/(?:thinking|think)>|$)/gi, '');
+  return <div className="whitespace-pre-wrap break-words">{text}</div>;
+});
+
+// A tab can outlive the hashed chunks of a previous web deployment.
+// Keep messages readable and the composer usable if that import fails.
+const MarkdownView = lazy(() => import('./MarkdownView')
+  .then(m => ({ default: m.MarkdownView }))
+  .catch(() => {
+    useAppStore.getState().showToast('富文本加载失败，已显示纯文本，刷新页面可重试');
+    return { default: PlainMessage };
+  }));
 
 const IMAGE_FILE_EXT_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
 

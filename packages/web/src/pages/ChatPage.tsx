@@ -43,9 +43,7 @@ import {
 } from '../components/ChatMessageBlocks';
 import type { PreviewArtifact } from '../lib/preview-doc';
 
-const TerminalPanel = lazy(() =>
-  import('../components/TerminalPanel').then((m) => ({ default: m.TerminalPanel })),
-);
+const loadTerminalPanel = () => import('../components/TerminalPanel').then(m => m.TerminalPanel);
 const StudyPanel = lazy(() => import('../components/StudyPanel').then(m => ({ default: m.StudyPanel })));
 const TutorPicker = lazy(() => import('../components/TutorPicker').then(m => ({ default: m.TutorPicker })));
 const ArtifactPreviewModal = lazy(() =>
@@ -62,6 +60,7 @@ import { MentionCascadeMenu, type MentionSelection } from '../components/Mention
 import { SlashCommandMenu } from '../components/SlashCommandMenu';
 import { SheepLogo } from '../components/SheepLogo';
 import { Button, Modal, useBackdropClose, useEscapeKey } from '../components/ui/primitives';
+import { useDeferredPanel } from '../lib/use-deferred-panel';
 import { copyToClipboard } from '../lib/clipboard';
 
 const PASTE_CHIP_MIN_CHARS = 600;
@@ -164,6 +163,15 @@ function convertPastedHtmlWithTables(html: string): string | null {
   } catch {
     return null;
   }
+}
+
+function ChatLoading() {
+  return (
+    <div role="status" className="flex items-center justify-center py-24 text-xs text-zinc-500">
+      <Loader2 className="mr-2 h-4 w-4 animate-spin text-zinc-400" />
+      <span>加载对话...</span>
+    </div>
+  );
 }
 
 export function ChatPage({
@@ -1334,6 +1342,8 @@ export function ChatPage({
     onSelectWorkspace: (ws) => void handleSelectWorkspace(ws),
   };
   const canEditProject = (!activeChatId || activeConv) && nodes.some((n) => n.id === selectedNodeId);
+  const terminalVisible = !study && terminalOpen;
+  const TerminalPanel = useDeferredPanel(terminalVisible, loadTerminalPanel, setTerminalOpen);
 
   return (
     <div
@@ -1517,53 +1527,52 @@ export function ChatPage({
           </button>
         )}
         {messages.length > 0 && activeChatId ? (
-          <ChatTimeline
-            key={activeChatId}
-            ref={timelineRef}
-            chatId={activeChatId}
-            messages={messages}
-            page={messagePage}
-            loading={loadingChat}
-            loadPage={loadOlderMessages}
-            onScrollAway={setShowScrollDown}
-            renderMessage={(msg, highlighted, onEdit) => msg.role === 'user' ? (
-              <UserMessageBlock
-                msg={msg}
-                isStreaming={isStreaming}
-                highlighted={highlighted}
-                onEditingChange={onEdit}
-                onCopy={handleCopyUserMsg}
-                onEditRerun={handleEditRerunStable}
-                onBranch={handleBranchStable}
-                onRollback={handleRollbackConfirm}
-                onPreviewImage={handlePreviewImageStable}
-              />
-            ) : (
-              <AssistantMessageBlock
-                msg={msg}
-                nodes={nodes}
-                relatedDelegations={delegationsByMsgId.get(msg.id) || EMPTY_DELEGATIONS}
-                relatedApprovals={approvalsByMsgId.get(msg.id) || EMPTY_APPROVALS}
-                onOpenDelegation={handleOpenDelegationStable}
-                onCopy={handleCopyAssistantMsg}
-                onRegenerate={handleRegenerateConfirm}
-                onBranch={handleBranchStable}
-                onRollback={handleRollbackConfirm}
-                onAbort={handleAbortStable}
-                onRetryStalled={handleRetryStalledStable}
-                onOpenArtifact={handleOpenArtifactStable}
-                onPreviewImage={handlePreviewImageStable}
-              />
-            )}
-          />
+          <Suspense fallback={<div className="pt-6 sm:pt-8"><ChatLoading /></div>}>
+            <ChatTimeline
+              key={activeChatId}
+              ref={timelineRef}
+              chatId={activeChatId}
+              messages={messages}
+              page={messagePage}
+              loading={loadingChat}
+              loadPage={loadOlderMessages}
+              onScrollAway={setShowScrollDown}
+              renderMessage={(msg, highlighted, onEdit) => msg.role === 'user' ? (
+                <UserMessageBlock
+                  msg={msg}
+                  isStreaming={isStreaming}
+                  highlighted={highlighted}
+                  onEditingChange={onEdit}
+                  onCopy={handleCopyUserMsg}
+                  onEditRerun={handleEditRerunStable}
+                  onBranch={handleBranchStable}
+                  onRollback={handleRollbackConfirm}
+                  onPreviewImage={handlePreviewImageStable}
+                />
+              ) : (
+                <AssistantMessageBlock
+                  msg={msg}
+                  nodes={nodes}
+                  relatedDelegations={delegationsByMsgId.get(msg.id) || EMPTY_DELEGATIONS}
+                  relatedApprovals={approvalsByMsgId.get(msg.id) || EMPTY_APPROVALS}
+                  onOpenDelegation={handleOpenDelegationStable}
+                  onCopy={handleCopyAssistantMsg}
+                  onRegenerate={handleRegenerateConfirm}
+                  onBranch={handleBranchStable}
+                  onRollback={handleRollbackConfirm}
+                  onAbort={handleAbortStable}
+                  onRetryStalled={handleRetryStalledStable}
+                  onOpenArtifact={handleOpenArtifactStable}
+                  onPreviewImage={handlePreviewImageStable}
+                />
+              )}
+            />
+          </Suspense>
         ) : (
           <div className="flex-1 overflow-y-auto px-3.5 pt-6 pb-8 sm:px-6 sm:pt-8 sm:pb-10">
             <div className="mx-auto max-w-[780px]">
               {loadFailed ? null : isLoadingInitialView ? (
-                <div className="flex items-center justify-center py-24 text-xs text-zinc-500">
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-zinc-400" />
-                  <span>加载对话...</span>
-                </div>
+                <ChatLoading />
               ) : (
                 <motion.div
                   initial={{ opacity: 0, y: 12 }}
@@ -2128,16 +2137,16 @@ export function ChatPage({
       </Suspense>}
       </div>
 
-      <Suspense fallback={null}>
+      {TerminalPanel && (
         <TerminalPanel
-          open={!study && terminalOpen}
+          open={terminalVisible}
           nodes={nodes}
           defaultNodeId={selectedNodeId}
           defaultCwd={selectedCwd}
           onClose={() => setTerminalOpen(false)}
           onCountChange={setRunningTerminals}
         />
-      </Suspense>
+      )}
 
       <Suspense fallback={null}>
         {previewArtifact && (

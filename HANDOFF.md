@@ -4,11 +4,17 @@
 
 学习对话本轮按用户澄清调整。AI 根据课堂上下文讲解、追问、出题和讲评，学员在 Ovis 内完成简答、Python 练习、试跑、测评与交卷。无需在外部编辑器建脚本或手写题号。隔离容器中的实现与可执行验证已完成，真实模型与 Python 仍需 Hub 验收。
 
-2026-12-26 已完成隔离容器中的附件生命周期优化，下一项是前端分块检查。本地学习陪练的 Hub 验收仍需真 Python、模型和标准构建。
+2026-12-26 附件生命周期与前端分块优化已完成容器内验证。下一步在 Hub 独立目录检查生产包大小、首屏请求与终端兼容性。本地学习陪练仍需真 Python、模型和标准构建。
 
 逐项处理 `7141eb4` 前后端检查报告的 12 组问题，以历史和草稿无损、运行与回传可控、设备并发受限、连接及时回收、长对话切换无位移且有性能复测、构建与回归通过并推送 GitHub 为验收标准。
 
 ## 2. 已完成改动清单
+
+**第二轮第 6 项，前端分块，基于 `3e99e2e`。**
+
+- `packages/web/vite.config.ts` 将 JSX 运行时和 React DOM 客户端归入 React 分块，Motion 使用实际导入入口，xterm 核心单独分块，保留 CommonJS 兼容别名和默认告警阈值。
+- `packages/web/src/{lib/use-deferred-panel.ts,App.tsx,pages/ChatPage.tsx}` 的 `useDeferredPanel` 只在打开时加载终端、协同和历史面板。关闭期间忽略迟到响应，已打开的终端和协同面板可保留选择和草稿。导入失败关闭面板并提示。
+- `packages/web/src/{components/ChatMessageBlocks.tsx,components/MarkdownView.tsx,index.css}` 和聊天页按需加载 Markdown 及公式、高亮样式，等渲染器就绪再测量时间线。渲染器导入失败时当前页面显示纯文本，刷新后重试。新增 `packages/web/test/lazy-loading.test.mjs`，同步本文件与 `PROJECT_STATUS.md`。本批不含并行的设备并发改动。
 
 **AI 带课和站内答题，合入附件优化后的 4fc5f9d 基线。**
 
@@ -93,6 +99,9 @@
 
 ## 3. 已运行验证与真实结果
 
+- 前端分块在 `3e99e2e` 独立快照中仅叠加本批 8 个前端文件。Node 22.24.0 三包源码映射 `tsc --noEmit` 通过，串行源码回归 86 项中 84 通过、0 失败、2 项因缺少 Python 3 跳过。新增测试修前观察到空对话加载三个模块，修后按需渲染与 xterm 入口检查均通过。
+- Chromium 两种主题，预热 Vite 开发依赖后用新页面对比，空对话非 API 请求均从 66 降至 42。纯文本用户消息不加载 Markdown。验证了公式、高亮、历史预览、协同草稿、终端加载中取消、重新打开保留标签、模拟 WebSocket 下 DECRQM 应答。阻断分块请求时曾复现白屏，修后保留聊天和输入框。400 条同时间戳消息，切换和 SSE 阅读位移 0px，补页偏差约 0.17px，编辑、分支和回滚通过。仅做容器内源码验证，生产包大小和旧告警待 Hub 复测。
+
 - AI 带课在 Node 22.24.0 上通过 `bash .git/ovis-history/check.sh` 三包源码映射 no-emit。使用 `TMPDIR="$PWD/.git/ovis-history" node --experimental-transform-types --import ./.git/ovis-history/source.mjs --test --test-concurrency=1 --test-reporter=spec packages/{server,web}/test/*.test.mjs`，当前工作区 84 项中 82 通过、0 失败、2 跳过，含并行附件改动。单独学习测试 17 通过、2 跳过。没有 python3，文件和在线 Python 两项集成未跑。浏览器试跑正确显示“Hub 缺少 python3，未运行”。Chromium、内存库、临时课程、模拟模型通过配置导师、听讲、提示、答错和重答、切题保存、双主题桌面与手机、刷新续答、交卷和报告。临时脚本在 `.git/ovis-history/guided/`，不入库。未访问生产课程或外部模型。
 
 - 附件生命周期在 Node 22.24.0 使用源码映射做三包 `tsc --noEmit` 和前后端串行测试。基于 `461dc8e` 单独验证本批，77 通过、1 跳过。含并行学习陪练改动时 80 通过、2 跳过，两次均无失败，跳过项依赖 Python 3。Chromium 深浅主题均通过 11 个附件续期、超限撤回后刷新保留、减到 10 个后完整撤回并刷新、无自动发送。临时目录和内存 SQLite 验证分批删除时新增消息与续期保护，临时旧库验证迁移、重开、分支和回滚。未访问运行库、构建、部署或推送。
@@ -140,8 +149,8 @@
 
 先执行 `git status -sb`，工作区折叠修复已随本次文档一起提交，无需重复处理。此前前后端至 `95e028c` 均已推送并核对。折叠偏好仅适用于当前浏览器和站点，禁用存储时只在本页有效。
 
-1. **在隔离容器执行 `git status -sb && git log -3 --oneline`**。下一项检查前端分块，先读 `packages/web/vite.config.ts`、`packages/web/src/App.tsx` 和 `packages/web/src/pages/ChatPage.tsx` 的懒加载路径。检查首屏依赖与历史终端分块告警，保留 xterm 的兼容别名。容器只做源码检查，产物大小在 Hub 上复测。附件生命周期与双标签队列已复测。
-2. 在 Hub 独立工作目录使用 Node >=22.13 执行 `npm run build && node --test packages/{server,web}/test/*.test.mjs && git diff 88a70c2..HEAD --check`。标准构建必须先更新 shared，再构建 server、web。确认生产产物通过全部回归。不要部署、重启或操作运行库。
+1. 在具备权限的 Hub 独立工作目录执行 `git status -sb && git log -3 --oneline`，确认包含本轮分块改动。用 Node >=22.13 运行 `npm run build && node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs && git diff 88a70c2..HEAD --check`。保持 shared、server、web 构建顺序。不要部署、重启或操作运行库。
+2. 对照旧产物 `TerminalPanel` 的 515.32 kB 告警，记录 `vendor-xterm`、面板和入口的实际大小。检查空对话没有提前请求终端、协同、Markdown 或 KaTeX，打开面板后验证 DECRQM、收起重开和草稿恢复。保留 xterm.js 别名，沿用默认告警阈值。
 3. 将 Hub 构建及回归结果追加到 `PROJECT_STATUS.md`，更新交接状态。
 
 ## 5. 关键约束与已排雷结论

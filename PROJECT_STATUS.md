@@ -645,3 +645,11 @@ agent-mesh-hub/
 ### 2026-12-26 | Codex (GPT-6) | Publish AI-led study changes
 - Grouped the learning files from the preceding entry and updated HANDOFF.md for GitHub main. Confirmed the remote base at 4fc5f9d. Excluded parallel frontend loading work.
 - Source tutor tests passed 17 with two Python skips. Hub build and live model verification remain pending. No deployment.
+
+### 2026-12-26 | Codex (GPT-6) | Defer chat panels and split the terminal core
+- Updated `packages/web/vite.config.ts`, `src/{App.tsx,pages/ChatPage.tsx,lib/use-deferred-panel.ts,components/ChatMessageBlocks.tsx,components/MarkdownView.tsx,index.css}`, `test/lazy-loading.test.mjs` and HANDOFF. Isolated the aliased xterm core, kept JSX with React, deferred panels and Markdown styles, and preserved the workspace on import failure. Markdown falls back to plain text until reload.
+- Isolated `3e99e2e` plus these eight web files passed three source-mapped no-emit checks, whitespace checks and 84 of 86 serial source tests. Two Python integrations skipped, zero failures. Chromium in both themes with warmed Vite dependencies measured 66 → 42 non-API requests on empty chat. Checked formulae, highlighting, history, failed and cancelled imports, draft and tab retention, simulated DECRQM and 400-message navigation with 0px switch drift.
+- Hub production build, actual chunk sizes and the historical 515.32 kB warning still need verification. No live device access, deployment or push. Concurrent device capacity work was excluded.
+
+### 2026-12-26 | Codex (GPT-6) | Prepare frontend chunk changes for GitHub main
+- Selected the eight web files and two handoff documents above. Confirmed the GitHub base at 3e99e2e and reran both lazy-loading tests successfully. Excluded parallel device capacity changes. Hub production verification remains pending.

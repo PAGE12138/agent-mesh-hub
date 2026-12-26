@@ -5,6 +5,8 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
 import { common as lowlightCommon } from 'lowlight';
+import 'katex/dist/katex.min.css';
+import 'highlight.js/styles/github-dark-dimmed.min.css';
 import { Check, Code2, Copy, Download, ExternalLink, Eye, FileCode2, ImageOff, Loader2, Maximize2 } from 'lucide-react';
 import type { ChatAttachment } from '@agenthub/shared';
 import { api } from '../api';

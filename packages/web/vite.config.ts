@@ -16,10 +16,13 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          'vendor-react': ['react', 'react-dom', 'zustand'],
+          // Keep shared JSX helpers out of the on-demand Markdown dependency tree.
+          'vendor-react': ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', 'zustand'],
           'vendor-markdown': ['react-markdown', 'remark-gfm', 'remark-math', 'rehype-katex', 'rehype-highlight'],
           'vendor-katex': ['katex'],
-          'vendor-motion': ['motion'],
+          'vendor-motion': ['motion/react'],
+          // Only the aliased core goes here. Addons and panel code load alongside it.
+          'vendor-xterm': ['@xterm/xterm'],
         },
       },
     },

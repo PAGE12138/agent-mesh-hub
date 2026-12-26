@@ -33,16 +33,15 @@ import { useAppStore, watchQueues, type NavTab } from './store';
 import { AgentIcon } from './components/AgentIcon';
 import { SheepLogo } from './components/SheepLogo';
 import { Button, ToastBanner } from './components/ui/primitives';
+import { useDeferredPanel } from './lib/use-deferred-panel';
 import { ChatPage } from './pages/ChatPage';
 
 const FleetPage = lazy(() => import('./pages/FleetPage').then((m) => ({ default: m.FleetPage })));
-const MeshDrawer = lazy(() => import('./components/MeshDrawer').then((m) => ({ default: m.MeshDrawer })));
+const loadMeshDrawer = () => import('./components/MeshDrawer').then(m => m.MeshDrawer);
 const QuickConnectModal = lazy(() =>
   import('./components/QuickConnectModal').then((m) => ({ default: m.QuickConnectModal })),
 );
-const RemoteHistoryModal = lazy(() =>
-  import('./components/RemoteHistoryModal').then((m) => ({ default: m.RemoteHistoryModal })),
-);
+const loadRemoteHistory = () => import('./components/RemoteHistoryModal').then(m => m.RemoteHistoryModal);
 const WorkspaceModal = lazy(() => import('./components/WorkspaceModal').then((m) => ({ default: m.WorkspaceModal })));
 
 const NAV_ITEMS: { key: NavTab; label: string; icon: typeof MessageSquare }[] = [
@@ -67,6 +66,8 @@ export function App() {
     runningChatIds,
     unreadChatIds,
     approvals,
+    meshDrawerOpen,
+    setMeshDrawerOpen,
     activeChatId,
     setActiveChatId,
     createNewChat,
@@ -86,6 +87,7 @@ export function App() {
     showToast,
   } = useAppStore();
 
+  const MeshDrawer = useDeferredPanel(tab === 'chat' && meshDrawerOpen, loadMeshDrawer, setMeshDrawerOpen);
   useEffect(watchQueues, []);
 
   useEffect(() => {
@@ -116,6 +118,7 @@ export function App() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const RemoteHistoryModal = useDeferredPanel(historyOpen, loadRemoteHistory, setHistoryOpen);
   const [historyTarget, setHistoryTarget] = useState<{ nodeId?: string; agent?: AgentType }>({});
   const [collapsedWs, setCollapsedWs] = useState<Record<string, boolean>>(() => {
     try {
@@ -1032,11 +1035,11 @@ export function App() {
         )}
       </main>
 
+      {tab === 'chat' && MeshDrawer && <MeshDrawer />}
       <Suspense fallback={null}>
-        {tab === 'chat' && <MeshDrawer />}
         {connectOpen && <QuickConnectModal open={connectOpen} onClose={() => setConnectOpen(false)} />}
         {workspaceModalOpen && <WorkspaceModal open={workspaceModalOpen} onClose={() => setWorkspaceModalOpen(false)} />}
-        {historyOpen && (
+        {historyOpen && RemoteHistoryModal && (
           <RemoteHistoryModal
             open={historyOpen}
             onClose={() => setHistoryOpen(false)}
