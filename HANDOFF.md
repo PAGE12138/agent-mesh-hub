@@ -2,11 +2,18 @@
 
 ## 1. 当前总目标与验收标准
 
+学习对话本轮按用户澄清调整。AI 根据课堂上下文讲解、追问、出题和讲评，学员在 Ovis 内完成简答、Python 练习、试跑、测评与交卷。无需在外部编辑器建脚本或手写题号。隔离容器中的实现与可执行验证已完成，真实模型与 Python 仍需 Hub 验收。
+
 2026-12-26 已完成隔离容器中的附件生命周期优化，下一项是前端分块检查。本地学习陪练的 Hub 验收仍需真 Python、模型和标准构建。
 
 逐项处理 `7141eb4` 前后端检查报告的 12 组问题，以历史和草稿无损、运行与回传可控、设备并发受限、连接及时回收、长对话切换无位移且有性能复测、构建与回归通过并推送 GitHub 为验收标准。
 
 ## 2. 已完成改动清单
+
+**AI 带课和站内答题，合入附件优化后的 4fc5f9d 基线。**
+
+- `packages/server/src/learning/{activities,assessment,chat,engine,model,runner,tools,types}.ts`、`packages/server/src/routes/api.ts`、`packages/shared/src/index.ts`。新增 `configuredTutor` 的模型配置适配、`coach` 上下文教学、`composeQuiz` 与 `evaluateQuiz`、`studyInput`、`runInlineCode`、`tryExercise`。保留原有课程和路径模式，空目录可按主题学习。导师配置编号及活动存入原 study_sessions。
+- `packages/web/src/{api.ts,pages/ChatPage.tsx,components/StudyPanel.tsx,components/TutorPicker.tsx}`。接入导师选择、桌面分栏和手机切换，按题保存草稿，在线运行、提交、提示、交卷和重测。补充 `packages/server/test/learning.test.mjs`、`README.md`、`docs/learning.md` 和两份交接记录。
 
 **第二轮第 5 项，附件生命周期，基于 `461dc8e`。**
 
@@ -86,6 +93,8 @@
 
 ## 3. 已运行验证与真实结果
 
+- AI 带课在 Node 22.24.0 上通过 `bash .git/ovis-history/check.sh` 三包源码映射 no-emit。使用 `TMPDIR="$PWD/.git/ovis-history" node --experimental-transform-types --import ./.git/ovis-history/source.mjs --test --test-concurrency=1 --test-reporter=spec packages/{server,web}/test/*.test.mjs`，当前工作区 84 项中 82 通过、0 失败、2 跳过，含并行附件改动。单独学习测试 17 通过、2 跳过。没有 python3，文件和在线 Python 两项集成未跑。浏览器试跑正确显示“Hub 缺少 python3，未运行”。Chromium、内存库、临时课程、模拟模型通过配置导师、听讲、提示、答错和重答、切题保存、双主题桌面与手机、刷新续答、交卷和报告。临时脚本在 `.git/ovis-history/guided/`，不入库。未访问生产课程或外部模型。
+
 - 附件生命周期在 Node 22.24.0 使用源码映射做三包 `tsc --noEmit` 和前后端串行测试。基于 `461dc8e` 单独验证本批，77 通过、1 跳过。含并行学习陪练改动时 80 通过、2 跳过，两次均无失败，跳过项依赖 Python 3。Chromium 深浅主题均通过 11 个附件续期、超限撤回后刷新保留、减到 10 个后完整撤回并刷新、无自动发送。临时目录和内存 SQLite 验证分批删除时新增消息与续期保护，临时旧库验证迁移、重开、分支和回滚。未访问运行库、构建、部署或推送。
 - 临时基准用 10,000 条带附件的消息、1,024 个超过 24 小时的文件，9 轮每轮删除 384 个，保留 512 个消息引用及 128 个有效租约。清理中位数 379.99 → 19.63 ms。内存 SQLite 占用 3,260,416 → 4,251,648 字节。首次升级需回填，后续写入也需维护索引。租约仍从续期算起保护 30 天。
 
@@ -125,6 +134,8 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
+学习功能的第一步是在有权限的 Linux Hub 独立目录运行下方构建及串行测试，核实两个 Python 用例均执行。第二步按 `docs/learning.md` 选择可信模型，用临时课程验证 AI 出题、Python 运行、改错、交卷后复跑与反馈。第三步确认无误后再按用户要求安排发布。保留并行附件改动，两个方向在路由、聊天页及交接文档中有共同文件。
+
 学习陪练的下一步在 Linux Hub 独立工作目录完成。先确认 Python 3、libseccomp2、Node 22.13+，运行 `npm run build && node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs`，确认 Python 用例没有跳过。按 [使用文档](docs/learning.md) 使用临时学习目录和独立 HUB_DATA_DIR 演练真实脚本与可信模型。以下是原任务的后续事项。
 
 先执行 `git status -sb`，工作区折叠修复已随本次文档一起提交，无需重复处理。此前前后端至 `95e028c` 均已推送并核对。折叠偏好仅适用于当前浏览器和站点，禁用存储时只在本页有效。
@@ -134,6 +145,8 @@
 3. 将 Hub 构建及回归结果追加到 `PROJECT_STATUS.md`，更新交接状态。
 
 ## 5. 关键约束与已排雷结论
+
+- 导师可以选 Ovis 已保存的兼容 HTTP 配置或 LEARN_MODEL 默认服务，不调用普通聊天的远程 CLI。切换配置会影响同一课程目录的其他对话。验证不向真实服务发送数据，不访问主机或其他节点。内联代码只在原受限运行器执行，禁止缺少依赖时绕过限制。未提交草稿只存当前标签页，测评批改失败后可重交。
 
 - 陪练仅使用 所选工作区在 Hub 上的本地目录及其安全子目录，不把学习工具挂到跨设备 MCP。使用单文件 Python 练习及有限只读数据，不加载任意虚拟环境启动代码。严禁使用生产课程或运行库作为测试夹具。
 

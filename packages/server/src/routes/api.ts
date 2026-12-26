@@ -35,6 +35,7 @@ import { approvalRegistry, type ApprovalDecision } from '../chat/approval-regist
 import { config } from '../config.js';
 import { cleanupDetachedUploads } from '../upload-cleanup.js';
 import { registerStudyRoutes, startStudyTurn, studyWorkspace, workspaceRunning } from '../learning/chat.js';
+import { actionText, studyInput } from '../learning/activities.js';
 import { hubEvents, type HubBroadcastEvent } from '../events.js';
 
 const PRESET_MODELS: Record<AgentType, ModelOption[]> = {
@@ -1636,6 +1637,7 @@ Start-Sleep -Milliseconds 600
     const b = (request.body || {}) as {
       requestId?: string;
       learning?: boolean;
+      studyAction?: unknown;
       content?: string;
       attachments?: ChatAttachment[];
       mentions?: MentionRef[];
@@ -1666,12 +1668,17 @@ Start-Sleep -Milliseconds 600
           ? '请查看并分析附带的文件或图片。'
           : '请查看附带的图片并进行分析。'
         : '';
-    const promptText = String(b.content || '').trim() || defaultAttPrompt;
+    const inline = b.studyAction === undefined ? undefined : studyInput.safeParse(b.studyAction);
+    if (inline && (!study || !inline.success)) {
+      return reply.code(400).send({ error: '作答内容无效或未启用学习模式' });
+    }
+    const action = inline?.data;
+    const promptText = action ? actionText(action) : String(b.content || '').trim() || defaultAttPrompt;
     if (!promptText) return reply.code(400).send({ error: '消息内容不能为空' });
 
     const targetNodeId = b.nodeId ?? conv.nodeId;
     if (study && (attachments.length || targetNodeId !== conv.nodeId || (b.cwd !== undefined && b.cwd !== conv.cwd))) {
-      return reply.code(400).send({ error: '学习模式仅接收文本和当前工作区内的练习路径' });
+      return reply.code(400).send({ error: '学习模式支持对话和在线作答，请勿附加文件或切换目录' });
     }
     if (!study && !store.getNode(targetNodeId)) {
       return reply.code(404).send({ error: `目标设备 ${targetNodeId} 不存在` });
@@ -1712,7 +1719,8 @@ Start-Sleep -Milliseconds 600
     });
     hubEvents.broadcast('message.updated', userMsg);
 
-    const assistantMsg = startAssistantTurn(activeConv, userMsg.id, promptText, mentions, attachments);
+    const assistantMsg = study ? startStudyTurn(store, activeConv, study, promptText, action)
+      : startAssistantTurn(activeConv, userMsg.id, promptText, mentions, attachments);
     if (requestId) store.rememberMessageRequest(id, requestId, userMsg.id, assistantMsg.id);
     return { userMessage: userMsg, assistantMessage: assistantMsg };
   });

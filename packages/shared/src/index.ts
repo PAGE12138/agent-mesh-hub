@@ -75,6 +75,29 @@ export interface ChatStep {
 }
 
 export const LOCAL_STUDY_NODE = 'ovis-local-study';
+export interface StudyExercise {
+  key: string;
+  id: string;
+  prompt: string;
+  format: 'python' | 'text';
+  done: boolean;
+  fn?: string;
+  examples?: { input: number[]; expected: number | number[] }[];
+  requirements: string[];
+}
+
+export type StudyAction =
+  | { kind: 'submit' | 'hint'; key: string; answer: string; prediction?: string; explanation?: string }
+  | { kind: 'quiz'; key: string; answers: string[] };
+
+export interface StudyRun {
+  exit_code: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  path: string;
+}
+
 export interface StudyOverview {
   week: number;
   day: number;
@@ -84,6 +107,17 @@ export interface StudyOverview {
   pending: string[];
   difficulties: string[];
   warnings: string[];
+  tutor: string | null;
+  hasPlan: boolean;
+  tutorProfileId?: string;
+  defaultTutor: string | null;
+  exercises: StudyExercise[];
+  quiz?: {
+    key: string;
+    passMark: number;
+    questions: { prompt: string; points: number; answer: string }[];
+    source?: string;
+  };
 }
 
 export interface WorkspaceRecord {

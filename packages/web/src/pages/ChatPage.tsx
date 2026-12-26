@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, PastedTextBlock, PermissionMode, SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
-import type { StudyOverview } from '@agenthub/shared';
+import type { StudyAction, StudyOverview } from '@agenthub/shared';
 import { conversationMarkdown } from '../lib/conversation-markdown';
 import { EMPTY_DRAFT, MAX_ATTACHMENTS, restoreQueuedDraft, syncQueues, useAppStore } from '../store';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
@@ -46,6 +46,8 @@ import type { PreviewArtifact } from '../lib/preview-doc';
 const TerminalPanel = lazy(() =>
   import('../components/TerminalPanel').then((m) => ({ default: m.TerminalPanel })),
 );
+const StudyPanel = lazy(() => import('../components/StudyPanel').then(m => ({ default: m.StudyPanel })));
+const TutorPicker = lazy(() => import('../components/TutorPicker').then(m => ({ default: m.TutorPicker })));
 const ArtifactPreviewModal = lazy(() =>
   import('../components/ArtifactPreviewModal').then((m) => ({ default: m.ArtifactPreviewModal })),
 );
@@ -314,8 +316,16 @@ export function ChatPage({
   const study = workspaces.find(w => w.id === selectedWorkspaceId && w.learning);
   const [overview, setOverview] = useState<StudyOverview | null>(null);
   const [progressOpen, setProgressOpen] = useState(false);
+  const [tutorOpen, setTutorOpen] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [studySending, setStudySending] = useState(false);
+  const quizKey = overview?.quiz?.key;
+  const exerciseKey = overview?.exercises[0]?.key;
+  const panelVisible = !!(panelOpen && study && overview && (quizKey || exerciseKey));
   useEffect(() => {
     setProgressOpen(false);
+    setTutorOpen(false);
+    setPanelOpen(false);
     setOverview(null);
     if (study) {
       setSlashQuery(null);
@@ -325,6 +335,11 @@ export function ChatPage({
       setProjectConfigOpen(false);
     }
   }, [study?.id]);
+  useEffect(() => {
+    if (quizKey || (exerciseKey && overview?.phase === 'ASSIGNING')) setPanelOpen(true);
+    else if (overview?.phase === 'DAILY_REPORT') setPanelOpen(false);
+    else if (overview?.exercises[0]?.id === '随堂题' && window.matchMedia('(min-width: 1024px)').matches) setPanelOpen(true);
+  }, [quizKey, exerciseKey, overview?.phase]);
   const lastMessage = messages.at(-1);
   useEffect(() => {
     let stale = false;
@@ -792,7 +807,7 @@ export function ChatPage({
   };
 
   const uploadFiles = async (files: File[]) => {
-    if (study) { showToast('请发送学习目录中的相对路径'); return; }
+    if (study) { showToast('请在答题区粘贴代码或直接作答'); return; }
     if (files.length === 0) return;
     const targetKey = draftKey;
     const curAtts = draftsByChat[targetKey]?.attachments || [];
@@ -888,8 +903,37 @@ export function ChatPage({
     showToast,
   ]);
 
+  // Quick actions and submissions leave any unfinished chat question intact.
+  const sendStudy = async (value: string | StudyAction) => {
+    if (!study || !activeConv || isStreaming || studySending || !canDispatch) return;
+    if (typeof value === 'string' && overview?.quiz) { setPanelOpen(true); return; }
+    if (!overview?.tutor && typeof value === 'string' && (!overview?.hasPlan || value === '继续学习')) {
+      setTutorOpen(true);
+      return;
+    }
+    setStudySending(true);
+    try {
+      timelineRef.current?.scrollToBottom();
+      const res = await api.sendMessage(activeConv.id, {
+        requestId: 'study-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2),
+        learning: true, content: typeof value === 'string' ? value : '',
+        studyAction: typeof value !== 'string' ? value : undefined,
+      });
+      upsertMessageLocal(res.userMessage);
+      upsertMessageLocal(res.assistantMessage);
+      if (typeof value !== 'string' && (value.kind === 'quiz' || !window.matchMedia('(min-width: 1024px)').matches)) {
+        setPanelOpen(false);
+      }
+    } catch (err) { showToast((err as Error).message); }
+    finally { setStudySending(false); }
+  };
+
   const handleSend = async () => {
     if (loadingChat || !bootstrapped || loadFailed) return;
+    if (study && overview && !overview.tutor && !overview.hasPlan && !overview.quiz) {
+      setTutorOpen(true);
+      return;
+    }
     const typedText = input.trim();
     const goalMatch = typedText.match(/^\/goal(?:\s+([\s\S]*))?$/i);
     const goalText = goalMatch?.[1]?.trim();
@@ -1069,8 +1113,8 @@ export function ChatPage({
   const peerNode = nodes.find((n) => n.id !== selectedNodeId) || nodes[0];
   const peerMention = peerNode ? `@${peerNode.id}/${peerNode.agents[0] || 'agy'}` : '@node/agy';
   const starterCards = study ? [
-    { icon: Play, title: overview?.phase === 'QUIZZING' ? '继续测评' : '继续学习', desc: overview?.step || study.name, prompt: '继续学习' },
-    { icon: FileCode2, title: '今日练习', desc: overview ? `${overview.pending.length} 项待办` : '自己做', prompt: '布置今日练习' },
+    { icon: Play, title: overview?.phase === 'QUIZZING' ? '继续测评' : '开始上课', desc: overview?.hasPlan ? overview.step : '从学习目标开始', prompt: '继续学习' },
+    { icon: FileCode2, title: '出一道练习', desc: overview?.pending.length ? `${overview.pending.length} 项待办` : '独立作答', prompt: '布置一道配套练习' },
     { icon: Sigma, title: '当日测评', desc: overview?.lastScore != null ? `上次 ${overview.lastScore} 分` : '独立作答', prompt: '今天结束，请测试我' },
   ] : [
     {
@@ -1367,6 +1411,20 @@ export function ChatPage({
         </div>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          {study && overview && (
+            <Button size="sm" variant={overview.tutor ? 'ghost' : 'secondary'} aria-label="选择 AI 导师"
+              disabled={isStreaming || studySending} title={overview.tutor || '未连接 AI，选择导师模型'}
+              onClick={() => setTutorOpen(true)}>
+              <span className="max-w-20 truncate text-sky-400 sm:max-w-40">{overview.tutor || '连接 AI'}</span>
+              <ChevronDown className="h-3 w-3" />
+            </Button>
+          )}
+          {study && overview && (exerciseKey || quizKey) && (
+            <Button size="sm" variant={panelVisible ? 'primary' : 'secondary'} aria-expanded={panelVisible}
+              onClick={() => setPanelOpen(open => !open)}>
+              <BookOpen className="h-3.5 w-3.5" /> {panelVisible ? '收起' : '答题区'}
+            </Button>
+          )}
           {!study && selectedNodeId && (
             <button
               type="button"
@@ -1449,6 +1507,8 @@ export function ChatPage({
       </div>
 
       {/* Centered Editorial Chat Stream + Right-Edge Turn Navigator */}
+      <div className="relative flex min-h-0 flex-1">
+      <div className={`flex min-w-0 flex-1 flex-col ${panelVisible ? 'max-lg:hidden' : ''}`}>
       <div className="relative flex min-h-0 flex-1 flex-col">
         {loadFailed && (
           <button type="button" className="ovis-pill-surface mx-auto my-4 block shrink-0 whitespace-nowrap rounded-xl px-3 py-2 text-xs"
@@ -1515,7 +1575,7 @@ export function ChatPage({
                     {study ? <GraduationCap className="h-9 w-9 text-sky-400" /> : <SheepLogo className="h-9 w-9 text-zinc-100" />}
                   </div>
                   <h1 className="text-[28px] font-semibold tracking-[-0.035em] text-zinc-100">
-                    {study ? '学习陪练' : 'Ovis'}
+                    {study ? overview?.tutor ? 'AI 导师' : '学习陪练' : 'Ovis'}
                   </h1>
                   {!study && nodes.length > 0 && (
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
@@ -1540,16 +1600,19 @@ export function ChatPage({
                   )}
 
                   <div className="mt-10 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-3">
-                    {starterCards.map((card, i) => {
+                    {(study && overview?.quiz ? starterCards.slice(0, 1) : starterCards).map((card, i) => {
                       const Icon = card.icon;
                       return (
                         <motion.button
                           key={card.title}
+                          aria-label={study ? card.title : undefined}
                           type="button"
                           initial={{ opacity: 0, y: 10 }}
                           animate={{ opacity: 1, y: 0 }}
                           transition={{ duration: 0.24, delay: i * 0.05 }}
+                          disabled={!!study && (studySending || !canDispatch)}
                           onClick={() => {
+                            if (study) { void sendStudy(card.prompt); return; }
                             setInput(card.prompt);
                             textareaRef.current?.focus();
                           }}
@@ -1864,16 +1927,17 @@ export function ChatPage({
                 }
               }}
               onKeyDown={handleKeyDown}
-              placeholder={isStreaming ? '继续输入，发送后自动排队...' : study ? '提问、提交练习路径或回答测评…' : '输入消息，/ 命令，@ 协同派发，支持拖拽文件...'}
+              placeholder={isStreaming ? '继续输入，发送后自动排队...' : study ? '告诉老师你想学什么，或接着追问…' : '输入消息，/ 命令，@ 协同派发，支持拖拽文件...'}
               className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[16px] md:text-[14.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
 
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
               <div className="flex items-center gap-0.5">
-                {study ? (overview?.phase === 'QUIZZING' ? ['继续测评'] : ['继续学习', '布置练习', '当日测评']).map(action => (
-                  <button key={action} type="button" disabled={!!input}
+                {study ? (overview?.phase === 'QUIZZING' ? ['继续测评'] :
+                  ['继续学习', '布置练习', overview?.phase === 'DAILY_REPORT' ? '再测一次' : '当日测评']).map(action => (
+                  <button key={action} type="button" disabled={studySending || isStreaming || !canDispatch}
                     className="ovis-ghost-pill h-7 shrink-0 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-50 cursor-pointer"
-                    onClick={() => { setInput(action); textareaRef.current?.focus(); }}>
+                    onClick={() => void sendStudy(action)}>
                     {action}
                   </button>
                 )) : <>
@@ -2056,6 +2120,14 @@ export function ChatPage({
         </div>
       </div>
 
+      </div>
+      {panelVisible && study && overview && <Suspense fallback={null}>
+        <StudyPanel key={study.id + ':' + (quizKey || exerciseKey)} workspaceId={study.id} overview={overview}
+          busy={studySending || isStreaming || !canDispatch} send={action => void sendStudy(action)}
+          close={() => setPanelOpen(false)} />
+      </Suspense>}
+      </div>
+
       <Suspense fallback={null}>
         <TerminalPanel
           open={!study && terminalOpen}
@@ -2115,6 +2187,10 @@ export function ChatPage({
         )}
       </Suspense>
 
+      {study && overview && tutorOpen && <Suspense fallback={null}>
+        <TutorPicker workspaceId={study.id} overview={overview} close={() => setTutorOpen(false)}
+          onSelect={next => { setOverview(next); setTutorOpen(false); }} />
+      </Suspense>}
       {study && overview && progressOpen && (
         <Modal open onClose={() => setProgressOpen(false)} title="学习进度" maxWidth="max-w-md">
           <div className="space-y-4 break-words text-sm text-zinc-300">

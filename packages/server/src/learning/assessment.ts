@@ -1,4 +1,5 @@
 import type { DailyReport, GradingResult, QuizQuestion, RunResult, StudyContext, StudySession, TaskItem } from './types.js';
+import type { Evaluation } from './model.js';
 
 const algorithms: [string, string, NonNullable<TaskItem['cases']>][] = [
   ['count_positive', '统计正数个数', [{ input: [-1, 0, 2, 2], expected: 2 }, { input: [], expected: 0 }, { input: [-3], expected: 0 }]],
@@ -11,6 +12,9 @@ const algorithms: [string, string, NonNullable<TaskItem['cases']>][] = [
 ];
 
 export function tasksFor(c: StudyContext): TaskItem[] {
+  // A free-form lesson may be about anything. Only the four-week course
+  // carries a standing two-algorithm requirement.
+  if (!c.lesson.raw && !c.route.length) return [];
   const tasks = c.pending.map<TaskItem>((text, i) => ({ id: 'P' + (i + 1), text, kind: 'practice', done: false }));
   for (let i = 0; i < 2; i++) {
     const [fn, text, cases] = algorithms[((c.day - 1) * 2 + i) % algorithms.length];
@@ -27,7 +31,7 @@ export function assignments(s: StudySession, c: StudyContext) {
       t.cases.map(k => '`' + JSON.stringify(k.input) + ' → ' + JSON.stringify(k.expected) + '`').join('，') +
       '。分析时间与额外空间复杂度。';
   }), '', '**验收** ' + [...c.acceptance, ...c.lesson.rubric].join('；'),
-  '每次提交一项，写明编号、脚本路径、预测结果和原理。'].join('\n');
+  '在答题区任选一题，试跑后提交。'].join('\n');
 }
 
 export function issueFor(run: RunResult) {
@@ -45,12 +49,16 @@ export function issueFor(run: RunResult) {
 
 // Freeze both points and rubrics when asking. A subsequent message cannot
 // change the questions, the pass mark, or the expected test cases.
-export function makeQuiz(s: StudySession, c: StudyContext): QuizQuestion[] {
+export function makeQuiz(s: StudySession, c: StudyContext, questions?: Pick<QuizQuestion, 'prompt' | 'criteria'>[]): QuizQuestion[] {
   const topic = s.taught[0] || c.step;
   const last = s.runs.at(-1);
   const quiz: QuizQuestion[] = [];
-  if (last) quiz.push({ kind: 'run', prompt: '预测 ' + last.path + ' 的实际标准输出（无输出写“空”）。将重新运行该文件。', points: 25,
+  if (last) quiz.push({ kind: 'run', prompt: '预测 ' + (s.inline ? '上次提交的代码' : last.path) + ' 的实际标准输出（无输出写“空”）。交卷时将重新运行。', points: 25,
     criteria: ['进程正常退出且预测逐行一致'] });
+  if (questions) {
+    questions.forEach((q, i) => quiz.push({ ...q, kind: 'guided', points: last ? 25 : i === 0 ? 40 : 30 }));
+    return quiz;
+  }
   const lesson = [topic, ...s.taught, ...c.lesson.concepts, c.lesson.title].join(' ');
   const [ask, ...criteria] =
     /列表|字符串|list|str\b/i.test(lesson) ? ['比较列表与字符串的可变性。', '列表可变', '字符串不可变'] :
@@ -62,7 +70,9 @@ export function makeQuiz(s: StudySession, c: StudyContext): QuizQuestion[] {
   quiz.push({ kind: 'concept', prompt: '结合「' + topic + '」用自己的话回答。' + ask, points: last ? 25 : 40, criteria });
   quiz.push({ kind: 'debug', prompt: '在「' + topic + '」遇到 ' + (last?.stderr.match(/\w+Error/)?.[0] || '异常') +
     '，怎样从 traceback 定位并确认修复？', points: last ? 25 : 30, criteria: ['定位错误行', '识别异常类型', '重跑核对'] });
-  quiz.push({ kind: 'command', prompt: '在工作区根目录，写出用虚拟环境解释器运行 ' +
+  if (s.inline) quiz.push({ kind: 'concept', prompt: '一次运行后，如何区分程序的正常结果与错误信息？还需要检查什么？',
+    points: 25, criteria: ['实际执行并检查退出码', '区分标准输出与标准错误'] });
+  else quiz.push({ kind: 'command', prompt: '在工作区根目录，写出用虚拟环境解释器运行 ' +
     (last?.path || 'week1/jobs.py') + ' 的命令。', points: last ? 25 : 30,
     criteria: ['week1/.venv/bin/python ' + (last?.path || 'week1/jobs.py')] });
   return quiz;
@@ -71,7 +81,7 @@ export function makeQuiz(s: StudySession, c: StudyContext): QuizQuestion[] {
 export function showQuiz(s: StudySession) {
   return ['**当日测评 · 100 分**　通过线 ' + (s.passMark ?? 80) + ' 分', ...s.quiz.map((q, i) =>
     (i + 1) + '. ' + q.prompt + '（' + q.points + ' 分' + (s.answers[i + 1] ? '，已答' : '') + '）'),
-  '', '按“1. …”分行作答，可以分次提交。放弃某题请填“跳过”。'].join('\n');
+  '', '在答题区逐题作答并交卷，也可以在对话中按题号分次回答。'].join('\n');
 }
 
 const checks: Record<string, RegExp> = {
@@ -92,9 +102,16 @@ const checks: Record<string, RegExp> = {
   '重跑核对': /(?:重跑|复测|再(?:次)?运行|重新运行|重测).{0,12}(?:核对|对比|验证|比较|输出|确认)/,
 };
 
-export function grade(s: StudySession, rerun?: RunResult): GradingResult {
+export function grade(s: StudySession, rerun?: RunResult, evaluations: Evaluation[] = []): GradingResult {
+  let reviewed = 0;
   const scores = s.quiz.map(({ prompt, criteria, kind, points }, i) => {
     const a = s.answers[i + 1].trim();
+    if (kind === 'guided' && a !== '跳过') {
+      const result = evaluations[reviewed++];
+      if (result?.met.length !== criteria.length) throw new Error('测评要点未批改完整');
+      const earned = Math.floor(points * result.met.filter(Boolean).length / criteria.length);
+      return { question: prompt, points, earned, feedback: result.feedback };
+    }
     const missing = criteria.filter(k => {
       if (a === '跳过') return true;
       if (kind === 'run') return rerun?.exit_code !== 0 || a !== (rerun.stdout.trim() || '空');
@@ -105,23 +122,25 @@ export function grade(s: StudySession, rerun?: RunResult): GradingResult {
     return { question: prompt, points, earned, feedback: missing.length ? '未满足 ' + missing.join('、') : '要点齐全' };
   });
   const total = scores.reduce((sum, q) => sum + q.earned, 0);
-  return { scores, total, comment: total >= 85 ? '主要概念已掌握，继续用边界用例检验。'
+  return { scores, total, comment: total >= 85 ? '主要概念已掌握，试着把它用在一个新例子里。'
     : total >= 60 ? '主线已有进展，仍需补齐失分要点。' : '先复盘具体失分项，再按原标准重测。' };
 }
 
-export function reportFor(s: StudySession, c: StudyContext, rerun?: RunResult): DailyReport {
-  const grading = grade(s, rerun);
+export function reportFor(s: StudySession, c: StudyContext, rerun?: RunResult, evaluations?: Evaluation[]): DailyReport {
+  const grading = grade(s, rerun, evaluations);
   const done = s.tasks.filter(t => t.done);
   const missed = grading.scores.filter(x => x.earned < x.points).map(x => x.feedback);
   const difficulties = [...new Set([...missed, ...Object.keys(s.mistakes)])];
   if (rerun && rerun.exit_code !== 0) difficulties.push(issueFor(rerun));
   const pending = s.tasks.find(t => !t.done);
-  const advance = !pending && grading.total >= (s.passMark ?? 80) && (!rerun || rerun.exit_code === 0) && c.day < 28;
+  const course = Boolean(c.lesson.raw || c.route.length);
+  const advance = course && !pending && grading.total >= (s.passMark ?? 80) && (!rerun || rerun.exit_code === 0) && c.day < 28;
   const day = c.day + Number(advance);
   const first = advance ? c.route.find(d => d.day === day)?.tasks[0] || '打开当日讲义，复述第一个知识点'
-    : pending ? '完成 ' + pending.id + ' ' + pending.text : '复盘本课验收并重测';
+    : pending ? '完成 ' + pending.id + ' ' + pending.text
+    : !course && !missed.length ? '用一个新例子巩固「' + s.quiz[0].prompt + '」' : '复盘本课验收并重测';
   const minutes = Math.max(1, Math.round((Date.now() - s.started) / 60000));
-  const pace = grading.total < 60 || done.length === 0 ? '慢' :
+  const pace = grading.total < 60 || (done.length === 0 && pending) ? '慢' :
     grading.total >= 90 && !pending && minutes <= 60 ? '快' : '正常';
   return {
     date: new Date().toLocaleDateString('sv-SE'), day: c.day, week: c.week, minutes, grading, pace,
@@ -130,8 +149,9 @@ export function reportFor(s: StudySession, c: StudyContext, rerun?: RunResult): 
     independent: done.map(t => t.id + ' ' + t.text),
     difficulties: difficulties.length ? difficulties : ['本次未发现明确概念错误'],
     nextAction: 'Week ' + Math.ceil(day / 7) + ' Day ' + day + ' · ' + first,
-    next: [first + '（15 分钟）', '口述并举例说明' + (difficulties[0] || s.taught.at(-1) || c.step) + '（10 分钟）',
-      '运行正常与空输入两组用例，核对退出码和输出（10 分钟）', '完成两道算法练习并记录复杂度（20 分钟）'],
+    next: course ? [first + '（15 分钟）', '口述并举例说明' + (difficulties[0] || s.taught.at(-1) || c.step) + '（10 分钟）',
+      '运行正常与空输入两组用例，核对退出码和输出（10 分钟）', '完成两道算法练习并记录复杂度（20 分钟）']
+      : [first, ...grading.scores.filter(q => q.earned < q.points).map(q => '再试一次 · ' + q.question)],
   };
 }
 

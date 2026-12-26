@@ -105,10 +105,23 @@ export async function runLearnerCode(root: string, name: string, tree: string[],
   task?: TaskItem, timeoutMs = 10_000) {
   if (!/^week[1-4]\/.+\.py$/.test(name)) throw new Error('请提供 week 目录下的 .py 路径');
   const source = readWorkspaceFile(root, name);
+  const week = name.split('/')[0];
+  return executeSnapshot(root, name, source, week, checkedPath(root, week), tree, signal, task, timeoutMs);
+}
+
+// Editor input is never written into the course or interpreted as a path.
+export function runInlineCode(root: string, source: string, week: number, tree: string[], signal: AbortSignal,
+  task?: TaskItem) {
+  if (!Number.isInteger(week) || week < 1 || week > 4) throw new Error('无效的课程周次');
+  if (!source.trim() || source.length > 16000 || source.includes('\0')) throw new Error('请输入 1 至 16000 字符的代码');
+  return executeSnapshot(root, '练习.py', source, 'week' + week, root, tree, signal, task);
+}
+
+async function executeSnapshot(root: string, name: string, source: string, week: string, cwd: string,
+  tree: string[], signal: AbortSignal, task?: TaskItem, timeoutMs = 10_000) {
   if (/\b(?:unlink|rmdir|rmtree|os\.remove|system|popen|subprocess|ctypes|exec|eval|mkfs|formatdisk|truncate|fork|kill|socket)\b/i.test(source)) {
     throw new Error('拦截危险操作，请使用只读练习脚本');
   }
-  const week = name.split('/')[0];
   const data: Record<string, string> = {};
   let bytes = 0;
   for (const file of tree.filter(f => f.startsWith(week + '/') && /\.(csv|txt|json)$/.test(f)).slice(0, 12)) {
@@ -121,6 +134,6 @@ export async function runLearnerCode(root: string, name: string, tree: string[],
   }
   const input = JSON.stringify({ source, path: name, data, fn: task?.fn, inputs: task?.cases?.map(c => c.input) });
   const result = await runProcess(python(root), ['-I', '-S', '-B', '-u', '-X', 'utf8', '-c', bootstrap],
-    checkedPath(root, week), input, name, signal, timeoutMs);
+    cwd, input, name, signal, timeoutMs);
   return { source, result };
 }

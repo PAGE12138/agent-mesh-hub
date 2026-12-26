@@ -1,3 +1,5 @@
+import type { StudyRun } from '@agenthub/shared';
+
 export enum Phase {
   TEACHING = 'TEACHING',
   REVIEWING = 'REVIEWING',
@@ -19,7 +21,9 @@ export interface Lesson {
 
 export interface TaskItem {
   id: string;
-  kind: 'practice' | 'algorithm';
+  kind: 'practice' | 'algorithm' | 'guided';
+  format?: 'python' | 'text';
+  requirement?: string;
   text: string;
   done: boolean;
   path?: string;
@@ -47,18 +51,12 @@ export interface StudyContext {
   warnings: string[];
 }
 
-export interface RunResult {
-  exit_code: number | null;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
-  path: string;
-}
+export type RunResult = StudyRun;
 
 export interface QuizQuestion {
   prompt: string;
   points: number;
-  kind: 'run' | 'concept' | 'debug' | 'command';
+  kind: 'run' | 'concept' | 'debug' | 'command' | 'guided';
   criteria: string[];
 }
 
@@ -85,12 +83,16 @@ export interface DailyReport {
 
 export interface StudySession {
   phase: Phase;
+  tutorProfileId?: string;
   day: number;
   started: number;
   tasks: TaskItem[];
   taught: string[];
   mistakes: Record<string, number>;
   runs: RunResult[];
+  inline?: { source: string; week: number };
+  quizId?: string;
+  dialogue?: { learner: string; tutor: string }[];
   quiz: QuizQuestion[];
   passMark?: number;
   answers: Record<string, string>;

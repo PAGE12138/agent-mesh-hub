@@ -358,3 +358,212 @@ test('model hints remain bounded and cannot grant credit for a failing program',
   put('STUDY_PLAN_WEEK1.md', '## Day 2\n**评分标准** 及格线 10 分');
   assert.match(await turn('下一课'), /通过线 95 分/);
 });
+
+test('guided lesson, contextual hint, correction and frozen AI quiz all work via the chat API', async t => {
+  const { db, root, read } = setup(t);
+  const app = Fastify();
+  const initial = globalThis.fetch;
+  t.after(async () => { globalThis.fetch = initial; await app.close(); });
+  registerApiRoutes(app, db, { get() { assert.fail('no remote agent or discovery'); } });
+  const requests = [];
+  let failGrade = true;
+  globalThis.fetch = async (url, { headers, body }) => {
+    const parsed = JSON.parse(body);
+    const input = JSON.parse(parsed.messages[1].content);
+    requests.push({ url, headers, input });
+    const reply = content => Response.json({ choices: [{ message: { content: JSON.stringify(content) } }] });
+    if (input.questions) {
+      if (failGrade) return reply({ results: [] });
+      return reply({ results: [
+        { met: [true, false], feedback: '第一点正确，遗漏边界。' },
+        { met: [true, true], feedback: '定位准确。' },
+      ] });
+    }
+    if (!input.mode) return reply({ questions: ['列表下标', '错误定位', '边界'].map(prompt => ({
+      prompt, criteria: ['隐藏考点一', '隐藏考点二'],
+    })) });
+    return reply({
+      principle: input.mode === 'review' ? '我来检查你的理解。' : '把列表想成一排编号的格子。',
+      hint: '想一想第一个编号。', verified: input.answer === '从零开始',
+      exercise: input.mode === 'teach' ? { prompt: '第一个下标是什么？', format: 'text', requirement: '解释编号起点' } : null,
+    });
+  };
+  const post = (url, payload) => app.inject({ method: 'POST', url, payload });
+  const ws = (await post('/api/workspaces/learning', { path: root })).json().workspace;
+  const path = '/api/workspaces/' + ws.id + '/learning';
+  const profile = db.upsertAgentProfile({ name: '导师', agent: 'study', baseUrl: 'https://fixture.invalid/v1',
+    apiKey: 'private-fixture-key', model: 'test-mentor' });
+  const pick = profileId => app.inject({ method: 'PATCH', url: path + '/tutor', payload: { profileId } });
+  assert.equal((await pick('missing')).statusCode, 400);
+  const chosen = await pick(profile.id);
+  assert.equal(chosen.json().progress.tutor, 'test-mentor');
+  assert.doesNotMatch(chosen.body, /private-fixture-key/);
+  const conv = (await post('/api/chats', { workspaceId: ws.id })).json().conversation;
+  const url = '/api/chats/' + conv.id + '/messages';
+  const send = async (message, requestId, status = 'done') => {
+    const payload = typeof message === 'string' ? { content: message } : { studyAction: message };
+    const res = await post(url, { learning: true, requestId, ...payload });
+    assert.equal(res.statusCode, 200, res.body);
+    const mid = res.json().assistantMessage.id;
+    for (let i = 0; i < 50 && db.getMessage(mid).status === 'streaming'; i++) await tick();
+    const msg = db.getMessage(mid);
+    assert.equal(msg.status, status, JSON.stringify(msg));
+    return msg.error || msg.content;
+  };
+  const get = async () => (await app.inject({ method: 'GET', url: path })).json().progress;
+  assert.match(await send('教我列表'), /一排编号的格子/);
+  assert.equal(requests[0].headers.Authorization, 'Bearer private-fixture-key');
+  assert.equal(requests[0].url, 'https://fixture.invalid/v1/chat/completions');
+  const { key, format } = (await get()).exercises[0];
+  assert.equal(format, 'text');
+  await send({ kind: 'hint', key, answer: '我觉得是 1' });
+  assert.equal(requests[1].input.dialogue[0].learner, '教我列表');
+  assert.equal(requests[1].input.answer, '我觉得是 1');
+  assert.match(await send({ kind: 'submit', key, answer: '从一开始' }), /再想一步/);
+  assert.equal((await get()).exercises[0].done, false);
+  assert.match(await send({ kind: 'submit', key, answer: '从零开始' }), /本步已核验/);
+  assert.equal((await get()).exercises[0].done, true);
+  const malicious = { kind: 'submit', key, answer: '三', verified: true };
+  assert.equal((await post(url, { studyAction: malicious })).statusCode, 400);
+  assert.equal((await post(path + '/run', { key, source: 'pass' })).statusCode, 400);
+  assert.doesNotMatch(await send('当日测评'), /隐藏考点/);
+  const { quiz } = await get();
+  assert.deepEqual(quiz.questions.map(q => q.points), [40, 30, 30]);
+  assert.doesNotMatch(JSON.stringify(quiz), /隐藏考点/);
+  const answers = ['从零开始\n2. 这是第一题的一部分', '跳过', '先判断长度'];
+  const submission = { kind: 'quiz', key: quiz.key, answers };
+  assert.match(await send({ ...submission, key: 'stale' }, undefined, 'error'), /测评已变化/);
+  assert.match(await send(submission, undefined, 'error'), /未计分/);
+  assert.equal(read('STUDY_LOG.md'), intro + history);
+  assert.deepEqual((await get()).quiz.questions.map(q => q.answer), answers);
+  failGrade = false;
+  const report = await send(submission, 'quiz-submit');
+  assert.match(report, /总分 50\/100/);
+  assert.match(report, /遗漏边界/);
+  const log = read('STUDY_LOG.md');
+  assert.equal((await get()).quiz, undefined);
+  assert.equal(await send(submission, 'quiz-submit'), report);
+  assert.equal(read('STUDY_LOG.md'), log);
+  assert.equal(requests.at(-1).input.questions.length, 2);
+  assert.equal(requests.at(-1).input.questions[0].answer, answers[0]);
+});
+
+test('inline Python reviews use trusted execution, course-specific checks and the exact submitted snapshot for replay', async t => {
+  const { db, root, read, turn } = setup(t);
+  const current = () => overview(db, root);
+  const original = read('week1/day2/main.py');
+  const tools = studyTools(root, ctrl.signal);
+  const calls = [];
+  const fixture = {
+    ...tools,
+    run_learner_code() { assert.fail('editor input cannot select or modify a disk script'); },
+    async run_inline_code(source, week, tree, task) {
+      calls.push({ source, week, tree, task });
+      const failed = source === 'bad';
+      return { source, result: { path: '练习.py', exit_code: failed ? 1 : 0,
+        stdout: failed ? '' : '3\n', stderr: failed ? 'line 2 TypeError: oops' : '', timedOut: false } };
+    },
+  };
+  const submit = action => tutorTurn(db, root, '提交练习', ctrl.signal, () => {}, fixture, action);
+  const key = current().exercises[0].key;
+  const source = 'print(len([1, 2, 3]))';
+  const input = { kind: 'submit', key, prediction: '3', explanation: '列表有三个元素', answer: source };
+  await assert.rejects(submit({ ...input, key: 'stale' }), /练习已变化/);
+  assert.match(await submit({ ...input, answer: 'bad' }), /第 2 行/);
+  assert.equal(current().exercises[0].done, false);
+  assert.match(await submit(input), /本步已核验/);
+  assert.equal(current().exercises[0].done, true);
+  assert.equal(calls[1].task.id, 'P1');
+  assert.equal(calls[1].week, 1);
+  await turn('当日测评');
+  const { quiz } = current();
+  assert.equal(quiz.source, source);
+  await assert.rejects(submit(input), /练习已变化/);
+  const report = await submit({ kind: 'quiz', key: quiz.key, answers: ['3', '跳过', '跳过', '跳过'] });
+  assert.match(report, /总分 25\/100/);
+  assert.equal(calls[2].source, source);
+  assert.equal(read('week1/day2/main.py'), original);
+  assert.ok(!existsSync(join(root, '练习.py')));
+});
+
+test('inline runner rejects invalid input and unsafe scripts before launching the interpreter', async t => {
+  const { db, root, read } = setup(t);
+  const tools = studyTools(root, ctrl.signal);
+  const before = read('week1/day2/main.py');
+  assert.throws(() => tools.run_inline_code(' ', 1, []), /字符/);
+  assert.throws(() => tools.run_inline_code('pass', 5, []), /周次/);
+  await assert.rejects(tools.run_inline_code('import subprocess', 1, []), /危险/);
+  assert.equal(db.loadStudy(root), undefined);
+  assert.equal(before, read('week1/day2/main.py'));
+});
+
+test('real inline Python runs in an empty course without creating files or changing progress', { skip: !python }, async t => {
+  const { db, root } = setup(t);
+  const { tryExercise } = await import('../dist/learning/engine.js');
+  rmSync(join(root, 'week1'), { recursive: true, force: true });
+  const [practice, algorithm] = overview(db, root).exercises;
+  const run = (task, source) => tryExercise(db, root, task.key, source, ctrl.signal);
+  const good = await run(practice, 'print(len([1,2,3]))');
+  assert.equal(good.stdout, '3\n', good.stderr);
+  assert.match((await run(algorithm, 'def prefix_sums(items):\n    return list(__import__("itertools").accumulate(items))')).stdout,
+    /OVIS_CASES=\[\[2,-1,3\],\[\],\[0\]\]/);
+  assert.match((await run(practice, 'open("STUDY_LOG.md","w")')).stderr, /PermissionError/);
+  assert.equal(existsSync(join(root, '练习.py')), false);
+  assert.equal(db.loadStudy(root), undefined);
+});
+
+test('free study stays on topic across a quiz, feedback and retest without imposing the Python curriculum', async t => {
+  const { db } = setup(t);
+  const root = mkdtempSync(join(data, 'free-'));
+  const requests = [];
+  const model = { name: 'fixture', async complete(system, data) {
+    const input = JSON.parse(data);
+    requests.push(input);
+    if (input.questions) return JSON.stringify({ results: input.questions.map(() => ({ met: [false], feedback: '忘记过去式' })) });
+    if (!input.mode) return JSON.stringify({ questions: ['昨天', '上周', '去年'].map(prompt => ({ prompt, criteria: ['时态'] })) });
+    return JSON.stringify({ principle: '时间状语能帮助确定时态。', hint: '昨天发生的动作用哪种时态？',
+      verified: false, exercise: { format: 'text', prompt: '用过去式造句。', requirement: '描述昨天的活动。' } });
+  } };
+  const send = (msg, action) => tutorTurn(db, root, msg, ctrl.signal, () => {}, undefined, action, model);
+  assert.equal(overview(db, root).hasPlan, false);
+  assert.match(await send('请教我英语时态'), /用过去式造句/);
+  assert.equal(overview(db, root).exercises.length, 1);
+  assert.match(await send('这道练习为什么不能用现在时？'), /确定时态/);
+  assert.equal(requests.at(-1).mode, 'teach');
+  await send('考考我');
+  const { quiz } = overview(db, root);
+  const result = await send('提交测评', { kind: 'quiz', key: quiz.key, answers: ['now', 'now', 'now'] });
+  assert.doesNotMatch(result, /算法练习|脚本|虚拟环境/);
+  assert.match(result, /忘记过去式/);
+  await send('再测一次');
+  assert.notEqual(overview(db, root).quiz.key, quiz.key);
+  assert.match(requests.at(-1).dialogue.at(-1).tutor, /忘记过去式/);
+});
+
+test('saved Ovis profiles use their configured wire format and do not fall through to a different service', async t => {
+  const { db } = setup(t);
+  const { configuredTutor } = await import('../dist/learning/model.js');
+  const old = globalThis.fetch;
+  t.after(() => { globalThis.fetch = old; delete process.env.LEARN_BASE_URL; delete process.env.LEARN_MODEL; });
+  process.env.LEARN_BASE_URL = 'https://unrelated.invalid/v1';
+  process.env.LEARN_MODEL = 'unused';
+  for (const [agent, wireApi, path, response] of [
+    ['codex', 'responses', '/v1/responses', { output: [{ type: 'reasoning' }, { content: [{ type: 'output_text', text: 'ok' }] }] }],
+    ['claude', '', '/v1/messages', { content: [{ type: 'text', text: 'ok' }] }],
+    ['codex', 'chat', '/v1/chat/completions', { choices: [{ message: { content: 'ok' } }] }],
+  ]) {
+    const profile = db.upsertAgentProfile({ agent, name: agent, baseUrl: 'https://fixture.invalid' + (agent === 'codex' ? '/v1' : ''),
+      model: 'chosen', apiKey: 'fixture', extra: { wireApi } });
+    globalThis.fetch = async (url, opt) => {
+      assert.equal(url, 'https://fixture.invalid' + path);
+      assert.equal(opt.redirect, 'error');
+      assert.equal(JSON.parse(opt.body).model, 'chosen');
+      if (agent === 'claude') assert.equal(opt.headers['x-api-key'], 'fixture');
+      else assert.equal(opt.headers.Authorization, 'Bearer fixture');
+      return Response.json(response);
+    };
+    assert.equal(await configuredTutor(db, profile.id).complete('system', 'question', ctrl.signal), 'ok');
+    db.deleteAgentProfile(profile.id);
+    assert.equal(configuredTutor(db, profile.id), undefined);
+  }
+});

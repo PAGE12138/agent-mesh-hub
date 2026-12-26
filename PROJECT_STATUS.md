@@ -636,3 +636,12 @@ agent-mesh-hub/
 
 ### 2026-12-26 | Codex (GPT-6) | Prepare attachment fixes for GitHub main
 - Selected the nine source and test files in the previous entry and both handoff documents from the verified attachment-only snapshot. Confirmed GitHub main at 461dc8e. Parallel tutor changes remain separate. No deployment.
+
+### 2026-12-26 | Codex (GPT-6) | AI-led lessons and in-app exercises and assessments
+- Updated shared `src/index.ts`, server `src/{learning/{activities,assessment,chat,engine,model,runner,tools,types},routes/api}.ts`, `test/learning.test.mjs`, web `src/{api.ts,pages/ChatPage.tsx,components/StudyPanel.tsx,components/TutorPicker.tsx}`, README, docs/learning.md and HANDOFF. Added saved model selection, contextual lessons, text and Python submissions, hints, snapshot execution, AI questions and rubric-based grading with retry. Free study uses the learner's subject.
+- All three no-emit checks passed. Serial source regressions including concurrent upload changes passed 82 of 84 with zero failures and two Python skips. Chromium with simulated model responses passed tutor selection, feedback and retry, drafts, reload during a quiz, grading and mobile/desktop theme checks. Git whitespace checks passed.
+- No Python interpreter here. Real Linux Python/seccomp, live model and Hub production build checks remain. Model selection uses saved HTTP profiles or LEARN_MODEL. No SSH, external services, production data, deployment or push. Preserve concurrent attachment changes in routes/api.ts, ChatPage.tsx and both handoff documents.
+
+### 2026-12-26 | Codex (GPT-6) | Publish AI-led study changes
+- Grouped the learning files from the preceding entry and updated HANDOFF.md for GitHub main. Confirmed the remote base at 4fc5f9d. Excluded parallel frontend loading work.
+- Source tutor tests passed 17 with two Python skips. Hub build and live model verification remain pending. No deployment.

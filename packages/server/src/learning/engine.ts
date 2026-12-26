@@ -1,7 +1,9 @@
-import type { StudyOverview } from '@agenthub/shared';
+import { randomUUID } from 'node:crypto';
+import type { StudyAction, StudyOverview } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import { assignments, formatReport, issueFor, makeQuiz, reportFor, showQuiz, tasksFor } from './assessment.js';
-import { coach } from './model.js';
+import { coach, composeQuiz, configuredTutor, evaluateQuiz, type TutorModel } from './model.js';
+import { currentQuiz, exercise, selectedExercise } from './activities.js';
 import { snapshot } from './progress.js';
 import { studyTools } from './tools.js';
 import { Phase, type RunResult, type StudyContext, type StudySession, type TaskItem } from './types.js';
@@ -19,10 +21,11 @@ function resume(previous: StudySession | undefined, c: StudyContext): StudySessi
         const matched = old.find(x => x.kind === t.kind && x.text === t.text);
         return matched?.done ? { ...t, done: true, path: matched.path } : t;
       });
+      previous.tasks.unshift(...old.filter(t => t.kind === 'guided'));
     }
     return previous;
   }
-  return { phase: Phase.TEACHING, day: c.day, started: Date.now(), tasks: tasksFor(c),
+  return { phase: Phase.TEACHING, tutorProfileId: previous?.tutorProfileId, day: c.day, started: Date.now(), tasks: tasksFor(c),
     taught: [], mistakes: {}, runs: [], quiz: [], answers: {} };
 }
 
@@ -30,8 +33,32 @@ export function overview(db: HubStore, root: string): StudyOverview {
   const c = studyTools(root, new AbortController().signal).get_current_progress();
   const s = resume(db.loadStudy(root), c);
   return { week: c.week, day: c.day, step: s.taught.at(-1) || c.step, phase: s.phase, lastScore: c.lastScore,
+    hasPlan: Boolean(c.lesson.raw || c.route.length),
+    tutor: configuredTutor(db, s.tutorProfileId)?.name ?? null, tutorProfileId: s.tutorProfileId,
+    defaultTutor: configuredTutor(db)?.name ?? null, quiz: currentQuiz(s),
+    exercises: s.phase === Phase.DAILY_REPORT ? [] : s.tasks.map(t => exercise(c, t)),
     pending: s.tasks.filter(t => !t.done).map(t => t.id + ' · ' + t.text),
     difficulties: [...new Set([...Object.keys(s.mistakes), ...c.difficulties])], warnings: c.warnings };
+}
+
+export function setTutor(db: HubStore, root: string, profileId?: string) {
+  if (active.has(root)) throw new Error('请等待当前学习任务结束');
+  if (profileId && !configuredTutor(db, profileId)) throw new Error('请选择配置了地址和模型的导师');
+  const s = db.loadStudy(root) ?? resume(undefined, studyTools(root, new AbortController().signal).get_current_progress());
+  s.tutorProfileId = profileId;
+  db.saveStudy(root, s);
+}
+
+export async function tryExercise(db: HubStore, root: string, key: string, source: string, signal: AbortSignal) {
+  if (active.has(root)) throw new Error('学习目录忙碌中，请稍后试跑');
+  active.add(root);
+  try {
+    const tools = studyTools(root, signal);
+    const c = tools.get_current_progress();
+    const task = selectedExercise(resume(db.loadStudy(root), c), c, key);
+    if (task.format === 'text') throw new Error('本题只需文字作答');
+    return (await tools.run_inline_code(source, c.week, c.tree, task)).result;
+  } finally { active.delete(root); }
 }
 
 function hintFor(text: string) {
@@ -45,9 +72,9 @@ function hintFor(text: string) {
 }
 
 const wantsAnswer = /(?:直接|完整|给我|告诉我|代写|照抄|发我|求).{0,14}(?:答案|解法|写完|实现|写一)|(?:帮我|替我|直接|完整|给我|发我).{0,8}(?:写|实现|补全)|完整代码|给我代码|答案(?:给我|是什么)|^(?:答案|代写)|(?:solution|give me the code)/i;
-const wantsQuiz = /今天(?:就到这|结束)|今日结束|结束(?:今天|学习)|收工|测评|测试我|出题|日测/;
+const wantsQuiz = /今天(?:就到这|结束)|今日结束|结束(?:今天|学习)|收工|^(?:请)?(?:当日|开始|进入|来个|给我|做个)?(?:测评|测试|小测|日测)[吧一下。！!]*$|测试我|考考我|再测一次|(?:来|出|做|开始|给我).{0,8}(?:小测|测评|测试题|个测试)/;
 const wantsReview = /写完|完成了|已完成|做完|做好了|做对|交作业|检查(?:代码|作业)|运行验证|\.py\b/i;
-const wantsTask = /布置|练习|作业|待办|算法题|自己做/;
+const wantsTask = /布置|出题|出(?:一|两|几|个|道|点){1,3}.{0,6}题|(?:来|做|给我|开始|想|换).{0,6}(?:练习|算法题)|^(?:今日)?(?:练习|作业|待办|算法题|自己做)$/;
 const refusal = '独立练习需要你自己完成。我可以给一个提示，或检查你写的代码。';
 const fence = (v: string) => '\n```text\n' + (v.trimEnd() || '（空）').replace(/```/g, '｀｀｀') + '\n```';
 function evidence(run: RunResult) {
@@ -65,14 +92,14 @@ function scriptPath(message: string, c: StudyContext, s: StudySession) {
   if (/\.py/i.test(message)) return;
   const choices = c.tree.filter(f => f.startsWith('week' + c.week + '/') && f.endsWith('.py'));
   const today = choices.filter(f => f.includes('/day' + ((c.day - 1) % 7 + 1) + '/'));
-  return today.length === 1 ? today[0] : s.runs.at(-1)?.path || (choices.length === 1 ? choices[0] : undefined);
+  return today.length === 1 ? today[0] : (!s.inline && s.runs.at(-1)?.path) || (choices.length === 1 ? choices[0] : undefined);
 }
 
 function reviewIssue(task: TaskItem | undefined, c: StudyContext, message: string, run: RunResult,
-  source: string, verified?: boolean) {
+  source: string, verified?: boolean, form?: Exclude<StudyAction, { kind: 'quiz' }>) {
   if (run.exit_code !== 0) return issueFor(run);
   const predicted = /(?:预测|预期|预计)(?:输出|结果)?(?:是|为)?[：:\s]*([^\n，；。]+)/;
-  const prediction = (message.match(predicted) ?? source.match(/#\s*(?:预测|预期|预计)(?:输出|结果)?(?:是|为)?[：:\s]*([^\n，；。]+)/))?.[1]?.trim();
+  const prediction = form ? form.prediction?.trim() : (message.match(predicted) ?? source.match(/#\s*(?:预测|预期|预计)(?:输出|结果)?(?:是|为)?[：:\s]*([^\n，；。]+)/))?.[1]?.trim();
   const output = run.stdout.split('OVIS_CASES=')[0].trim();
   if (task?.cases) {
     const expected = JSON.stringify(task.cases.map(k => k.expected));
@@ -84,11 +111,12 @@ function reviewIssue(task: TaskItem | undefined, c: StudyContext, message: strin
     return;
   }
   if (prediction && prediction !== (output || '空')) return '预测与实际输出不一致，请检查运算顺序和数据类型';
-  const target = c.acceptance.join('\n').match(/(?:应输出|预期输出|输出应为|输出)[：:\s]+`?([^\n`，；。]+)/)?.[1]?.trim();
+  const target = task?.kind === 'guided' ? undefined : c.acceptance.join('\n').match(/(?:应输出|预期输出|输出应为|输出)[：:\s]+`?([^\n`，；。]+)/)?.[1]?.trim();
   if (target && output !== target) return '输出未达到讲义验收值';
   if (!source.replace(/#.*$/gm, '').trim() || !output && !/\bassert\b/.test(source)) return '没有可核对的实际输出或断言';
   if (verified === false) return '代码或复述尚未符合讲义验收，请对照原标准逐项说明';
-  if (!/(?:因为|原理|解释|复述|所以|由于)[：:]?.{5,}/.test(message) || (!verified && !(target && prediction))) {
+  const explained = form ? !!form.explanation?.trim() : /(?:因为|原理|解释|复述|所以|由于)[：:]?.{5,}/.test(message);
+  if (!explained || (!verified && !(target && prediction))) {
     return '运行成功，尚需明确验收值、预测和原理复述；开放题需配置导师模型核验';
   }
 }
@@ -105,8 +133,31 @@ function takeAnswers(s: StudySession, text: string) {
   }
 }
 
+type Advice = NonNullable<Awaited<ReturnType<typeof coach>>>;
+
+function teachWith(s: StudySession, advice: Advice, replace: boolean) {
+  const generated = advice.exercise;
+  const current = s.tasks.find(t => t.kind === 'guided');
+  let task = current?.done ? undefined : current;
+  if (generated && (replace || !task)) {
+    task = { id: '随堂题', kind: 'guided', done: false, text: generated.prompt, format: generated.format,
+      requirement: generated.requirement };
+    s.tasks = [task, ...s.tasks.filter(t => t.kind !== 'guided')];
+  }
+  return [advice.principle, advice.hint, task && '**随堂题**　' + task.text + '\n\n' + task.requirement].filter(Boolean).join('\n\n');
+}
+
+function localLesson(c: StudyContext, step: string, message: string) {
+  const concept = hintFor(message + ' ' + step + ' ' + c.lesson.title);
+  const example = c.lesson.examples.slice(0, 5).join('\n').trim();
+  return ['**用途**　Week ' + c.week + ' · Day ' + c.day + '　' + (c.goal || c.lesson.title),
+    '**原理与知识点**　' + concept, example && '**讲义示例**' + fence(example),
+    '**操作指引**　' + step, '**自己做**　打开答题区，先预测运行结果，再试跑并解释差异。'].filter(Boolean).join('\n\n');
+}
+
 export async function tutorTurn(db: HubStore, root: string, message: string, signal: AbortSignal,
-  progress: (title: string, content?: string) => void, tools = studyTools(root, signal)) {
+  progress: (title: string, content?: string) => void, tools = studyTools(root, signal),
+  action?: StudyAction, model: TutorModel | undefined = configuredTutor(db, db.loadStudy(root)?.tutorProfileId)) {
   if (active.has(root)) throw new Error('同一学习目录正在处理另一条消息');
   active.add(root);
   try {
@@ -114,34 +165,52 @@ export async function tutorTurn(db: HubStore, root: string, message: string, sig
     progress('读取讲义与学习档案');
     const c = tools.get_current_progress();
     const last = db.loadStudy(root);
-    if (last?.phase === Phase.DAILY_REPORT && last.report &&
+    if (!action && last?.phase === Phase.DAILY_REPORT && last.report && !message.includes('再测一次') &&
         (wantsQuiz.test(message) || /报告|^\s*\d[.、：:]/.test(message))) return formatReport(last.report);
     const s = resume(last, c);
     const persist = () => { signal.throwIfAborted(); db.saveStudy(root, s); };
     const finish = (body: string) => {
+      if (s.phase !== Phase.QUIZZING) {
+        s.dialogue = [...(s.dialogue ?? []).slice(-5), { learner: message.slice(0, 1600), tutor: body.slice(-2400) }];
+      }
       persist();
-      return body + (c.warnings.length ? '\n\n> ' + c.warnings.join(' · ') : '');
+      const alerts = c.warnings.filter(w => w.startsWith('AI ') || (!model && w.startsWith('README.md')));
+      return body + (alerts.length ? '\n\n> ' + alerts.join(' · ') : '');
     };
-    const ask = wantsAnswer.test(message);
+    if (action?.kind === 'quiz' && currentQuiz(s)?.key !== action.key) throw new Error('测评已变化或已交卷，请刷新学习进度');
+    const form = action && action.kind !== 'quiz' ? action : undefined;
+    const selected = form ? selectedExercise(s, c, form.key) : undefined;
+    const ask = !action && wantsAnswer.test(message);
     if (s.phase === Phase.QUIZZING) {
       if (ask) return finish(refusal + ' 请先独立作答。\n\n' + showQuiz(s));
-      takeAnswers(s, message);
+      if (action?.kind === 'quiz') {
+        if (s.quiz.length !== action.answers.length) throw new Error('答题数量与本次测评不符');
+        s.answers = Object.fromEntries(action.answers.map((answer, i) => [i + 1, answer]));
+      } else takeAnswers(s, message);
       if (!s.quiz.every((_, i) => s.answers[i + 1])) return finish('测评尚未评分，先完成本次答题。\n\n' + showQuiz(s));
+      // Retain answers even if an interpreter or model is temporarily unavailable.
+      persist();
       const before = snapshot(root);
       let rerun: RunResult | undefined;
       if (s.quiz.some(q => q.kind === 'run')) {
-        progress('重新运行测评脚本');
+        progress('重新运行测评代码');
         const path = s.runs.at(-1)!.path;
         try {
-          rerun = (await tools.run_learner_code(path, c.tree)).result;
+          rerun = s.inline ? (await tools.run_inline_code(s.inline.source, s.inline.week, c.tree)).result
+            : (await tools.run_learner_code(path, c.tree)).result;
         } catch {
           signal.throwIfAborted();
-          if (s.answers[1] !== '跳过') throw new Error('无法复跑，测评未提交。修复后重交，或第 1 题填“跳过”。');
+          if (s.answers[1] !== '跳过') throw new Error('无法复跑，测评未提交。修复后重交，或跳过第 1 题。');
           rerun = { path, exit_code: null, timedOut: false, stdout: '', stderr: '未验证，按跳过计零分' };
         }
       }
+      progress('逐题批改');
+      const evaluations = await evaluateQuiz(s, signal, model);
       signal.throwIfAborted();
-      s.report = reportFor(s, c, rerun);
+      s.report = reportFor(s, c, rerun, evaluations);
+      s.dialogue = [...(s.dialogue ?? []).slice(-5), {
+        learner: '完成当日测评', tutor: JSON.stringify(s.report.grading).slice(0, 2400),
+      }];
       s.phase = Phase.DAILY_REPORT;
       progress('核对评分并写入档案');
       tools.record_daily_assessment(s, before, persist);
@@ -154,68 +223,82 @@ export async function tutorTurn(db: HubStore, root: string, message: string, sig
       s.quiz = [];
       s.runs = [];
       s.mistakes = {};
+      delete s.inline;
       delete s.report;
       s.phase = Phase.TEACHING;
     }
     if (ask) return finish(refusal + '\n\n' + hintFor(c.step + c.lesson.title));
-    if (wantsQuiz.test(message)) {
+    if (!model && !c.lesson.raw && !c.route.length && !form) {
+      return finish('当前没有课程讲义。点击“连接 AI”选择导师，然后告诉我你想学的主题和已有基础。');
+    }
+    if (!form && wantsQuiz.test(message)) {
       s.phase = Phase.QUIZZING;
       const mark = c.lesson.rubric.join(' ').match(/(?:通过线|及格线|达标线|至少(?=\s*\d{1,3}\s*分))[：: ]*(\d{1,3})(?!\d)/);
       s.passMark = mark && +mark[1] > 0 && +mark[1] <= 100 ? +mark[1] : 80;
-      s.quiz = makeQuiz(s, c);
+      s.quizId = randomUUID();
+      progress('根据本次学习内容出题');
+      const questions = await composeQuiz(c, s, message, signal, model);
+      if (!questions && !c.lesson.raw && !c.route.length) throw new Error('AI 出题失败，请检查导师配置后重试。');
+      s.quiz = makeQuiz(s, c, questions);
       return finish(showQuiz(s));
     }
-    if (wantsReview.test(message)) {
+    if (form?.kind === 'hint' && selected) {
+      const advice = await coach(c, s, message, signal, { mode: 'hint', task: selected, answer: form.answer }, model);
+      return finish(advice ? [advice.principle, advice.hint].join('\n\n') : hintFor(selected.text + c.step));
+    }
+    const pending = () => s.tasks.find(t => !t.done);
+    if (selected?.format === 'text' && form) {
       s.phase = Phase.REVIEWING;
-      const name = scriptPath(message, c, s);
-      if (!name) return finish('请指明本次脚本的相对路径，例如 `week1/day1/main.py`。尚未验证。');
-      const id = message.match(/\b[PA]\d+\b/i)?.[0]?.toUpperCase();
-      const task = id ? s.tasks.find(t => t.id === id) : s.tasks.find(t => t.kind === 'practice' && !t.done);
+      progress('对照题目检查你的思路');
+      const advice = await coach(c, s, message, signal, { mode: 'review', task: selected, answer: form.answer }, model);
+      if (!advice) return finish('本题需要 AI 导师批改，暂未验收。请连接导师后重新提交。');
+      if (advice.verified) { selected.done = true; s.phase = Phase.TEACHING; }
+      else s.mistakes[selected.text] = (s.mistakes[selected.text] || 0) + 1;
+      return finish((advice.verified ? '**本步已核验**' : '**再想一步**') + '\n\n' + advice.principle + '\n\n' + advice.hint);
+    }
+    if (form || (wantsReview.test(message) && !(model && /[?？]|为什么|怎么/.test(message) && !/\.py\b/.test(message)))) {
+      s.phase = Phase.REVIEWING;
+      const name = form ? '练习.py' : scriptPath(message, c, s);
+      if (!name) return finish('请在答题区直接提交代码，或告诉我已有脚本的相对路径。尚未验证。');
+      const id = !form && message.match(/\b[PA]\d+\b/i)?.[0]?.toUpperCase();
+      const task = selected || (id ? s.tasks.find(t => t.id === id) : s.tasks.find(t => t.kind === 'practice' && !t.done));
       if (id && !task) return finish('未找到该待办编号。\n\n' + assignments(s, c));
-      progress('读取并运行 ' + name);
-      const review = await tools.run_learner_code(name, c.tree, task);
+      progress('运行 ' + name);
+      const review = form ? await tools.run_inline_code(form.answer, c.week, c.tree, task)
+        : await tools.run_learner_code(name, c.tree, task);
       signal.throwIfAborted();
       const run = review.result;
+      s.inline = form ? { source: review.source, week: c.week } : undefined;
       remember(s, run);
       const actual = evidence(run);
       progress('核对真实输出与验收标准', actual);
-      const advice = await coach(c, s, message, signal, review);
-      const issue = reviewIssue(task, c, message, run, review.source, advice?.verified);
+      const explanation = form ? form.explanation || '' : message;
+      const advice = await coach(c, s, form ? '预测：' + (form.prediction || '') + '\n解释：' + explanation : message,
+        signal, { mode: 'review', task, review }, model);
+      const issue = reviewIssue(task, c, explanation, run, review.source, advice?.verified, form);
+      const feedback = advice && [advice.principle, advice.hint].join('\n\n');
       if (issue) {
         const count = s.mistakes[issue] = (s.mistakes[issue] || 0) + 1;
         const line = run.stderr.match(/(?:line |行号\s*)(\d+)/g)?.at(-1)?.match(/\d+/)?.[0];
         return finish(actual + '\n\n**' + (line ? '第 ' + line + ' 行 · ' : '') + issue + '**\n\n' +
-          (count >= 2 ? '换个角度。先画两列“操作前 / 操作后”，只跟踪一个元素，写出它的类型与值，再用空输入验证。验收标准不变。'
-            : advice?.hint || hintFor(issue)) + '\n\n改好后请重新提交路径、预测和你的解释。');
+          (feedback || (count >= 2 ? '换个角度。先画两列“操作前 / 操作后”，只跟踪一个元素，写出它的类型与值，再用空输入验证。'
+            : hintFor(issue))) + '\n\n在答题区修改后可以再次提交。');
       }
       if (task) { task.done = true; task.path = name; }
       s.phase = Phase.TEACHING;
-      const next = s.tasks.find(t => !t.done);
-      const step = next?.text || '按验收标准复盘，准备当日测评';
+      const step = pending()?.text || '按验收标准复盘，准备当日测评';
       s.taught = [...s.taught.slice(-19), step];
-      return finish(actual + '\n\n**本步已核验**\n\n' + teaching(c, step, advice?.principle, next?.fn));
+      return finish(actual + '\n\n**本步已核验**\n\n' + (feedback || localLesson(c, step, message)));
     }
-    if (wantsTask.test(message)) {
-      s.phase = Phase.ASSIGNING;
-      return finish(assignments(s, c));
-    }
-    s.phase = Phase.TEACHING;
+    const assign = wantsTask.test(message);
+    s.phase = assign ? Phase.ASSIGNING : Phase.TEACHING;
     const step = s.taught.at(-1) || c.step;
     if (!s.taught.length) s.taught.push(step);
-    progress('准备 Week ' + c.week + ' · Day ' + c.day + ' 的当前小步', purpose(c));
-    const advice = await coach(c, s, message, signal);
-    return finish(teaching(c, step, advice?.principle || hintFor(message + ' ' + step + ' ' + c.lesson.title),
-      undefined, advice?.hint));
+    progress(assign ? '准备练习' : '准备讲解');
+    const advice = await coach(c, s, message, signal, { mode: assign ? 'assign' : 'teach',
+      task: s.tasks.find(t => t.kind === 'guided' && !t.done) }, model);
+    if (advice && (!assign || advice.exercise)) return finish(teachWith(s, advice, assign));
+    if (!c.lesson.raw && !c.route.length) throw new Error('AI 导师未返回有效内容，请检查模型配置后重试。');
+    return finish(assign ? assignments(s, c) : localLesson(c, step, message));
   } finally { active.delete(root); }
-}
-
-function purpose(c: StudyContext) {
-  return '**用途**　Week ' + c.week + ' · Day ' + c.day + '　' + (c.goal || c.lesson.title);
-}
-
-function teaching(c: StudyContext, step: string, principle?: string, fn?: string, hint?: string) {
-  return [purpose(c),
-    '**原理与知识点**　' + (principle || hintFor(step)),
-    '**操作指引**　' + step + (fn ? ' · ' + fn + '(items)' : '') + '。' + (hint || '先选一个最小输入预测结果。'),
-    '**自己做**　自己敲代码并运行，贴脚本路径、真实输出和预测，用自己的话复述原因。'].join('\n\n');
 }

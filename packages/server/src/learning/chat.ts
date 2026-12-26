@@ -1,11 +1,13 @@
-import { LOCAL_STUDY_NODE, type ConversationRecord, type WorkspaceRecord } from '@agenthub/shared';
+import { LOCAL_STUDY_NODE, type ConversationRecord, type StudyAction, type WorkspaceRecord } from '@agenthub/shared';
 import type { FastifyInstance } from 'fastify';
 import path from 'node:path';
 import { z } from 'zod';
 import { runRegistry } from '../chat/run-registry.js';
 import type { HubStore } from '../db/store.js';
 import { hubEvents } from '../events.js';
-import { overview, tutorTurn } from './engine.js';
+import { overview, setTutor, tryExercise, tutorTurn } from './engine.js';
+import { runInput } from './activities.js';
+import { configuredTutor } from './model.js';
 import { studyRoot } from './workspace.js';
 
 export function studyWorkspace(db: HubStore, conv: ConversationRecord) {
@@ -53,14 +55,44 @@ export function registerStudyRoutes(app: FastifyInstance, db: HubStore) {
     try { return { progress: overview(db, studyRoot(ws.path)) }; }
     catch (e) { return reply.code(400).send({ error: message(e) }); }
   });
+  app.patch('/api/workspaces/:id/learning/tutor', async (request, reply) => {
+    const ws = db.getWorkspace((request.params as { id: string }).id);
+    if (!ws?.learning) return reply.code(404).send({ error: '未启用学习模式' });
+    const parsed = z.object({ profileId: z.string().min(1).max(100).nullable() }).strict().safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: '导师配置无效' });
+    if (workspaceRunning(db, ws.id)) return reply.code(409).send({ error: '请等待当前任务结束' });
+    try {
+      const root = studyRoot(ws.path);
+      setTutor(db, root, parsed.data.profileId ?? undefined);
+      hubEvents.broadcast('workspace.updated', ws);
+      return { progress: overview(db, root) };
+    } catch (e) { return reply.code(400).send({ error: message(e) }); }
+  });
+  app.post('/api/workspaces/:id/learning/run', async (request, reply) => {
+    const ws = db.getWorkspace((request.params as { id: string }).id);
+    if (!ws?.learning) return reply.code(404).send({ error: '未启用学习模式' });
+    const parsed = runInput.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: '练习代码或编号无效' });
+    if (workspaceRunning(db, ws.id)) return reply.code(409).send({ error: '请等待当前任务结束' });
+    const ctrl = new AbortController();
+    const abort = () => ctrl.abort();
+    reply.raw.once('close', abort);
+    try {
+      const { key, source } = parsed.data;
+      return { result: await tryExercise(db, studyRoot(ws.path), key, source, ctrl.signal) };
+    } catch (e) { return reply.code(400).send({ error: message(e) }); }
+    finally { reply.raw.off('close', abort); }
+  });
 }
 
-export function startStudyTurn(db: HubStore, conv: ConversationRecord, ws: WorkspaceRecord, text: string) {
+export function startStudyTurn(db: HubStore, conv: ConversationRecord, ws: WorkspaceRecord, text: string,
+  action?: StudyAction) {
+  const model = configuredTutor(db, db.loadStudy(path.resolve(ws.path))?.tutorProfileId);
   const ctrl = new AbortController();
   const start = Date.now();
   let live = db.createMessage({
     conversationId: conv.id, role: 'assistant', nodeId: conv.nodeId, agent: conv.agent,
-    model: process.env.LEARN_MODEL || '本地陪练', content: '', status: 'streaming',
+    model: model?.name || '本地练习 · 未连接 AI', content: '', status: 'streaming',
     steps: [{ id: 'study', title: '打开学习工作区', kind: 'info', ts: start, status: 'running' }],
   });
   runRegistry.register(conv.id, ctrl);
@@ -84,7 +116,7 @@ export function startStudyTurn(db: HubStore, conv: ConversationRecord, ws: Works
   setImmediate(async () => {
     try {
       ctrl.signal.throwIfAborted();
-      const result = await tutorTurn(db, studyRoot(ws.path), text, ctrl.signal, progress);
+      const result = await tutorTurn(db, studyRoot(ws.path), text, ctrl.signal, progress, undefined, action, model);
       complete(result, null);
     } catch (e) {
       complete(live.content, message(e));

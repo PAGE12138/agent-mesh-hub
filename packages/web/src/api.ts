@@ -30,6 +30,8 @@ import type {
   TerminalSessionSummary,
   WorkspaceRecord,
   StudyOverview,
+  StudyAction,
+  StudyRun,
 } from '@agenthub/shared';
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -224,6 +226,12 @@ export const api = {
       { method: 'PATCH', body: JSON.stringify({ enabled }) }),
   studyOverview: (id: string) =>
     req<{ progress: StudyOverview }>(`/api/workspaces/${encodeURIComponent(id)}/learning`),
+  setTutor: (id: string, profileId: string | null) =>
+    req<{ progress: StudyOverview }>(`/api/workspaces/${encodeURIComponent(id)}/learning/tutor`,
+      { method: 'PATCH', body: JSON.stringify({ profileId }) }),
+  runExercise: (id: string, key: string, source: string, signal: AbortSignal) =>
+    req<{ result: StudyRun }>(`/api/workspaces/${encodeURIComponent(id)}/learning/run`,
+      { method: 'POST', signal, body: JSON.stringify({ key, source }) }),
   createWorkspace: (body: { name?: string; nodeId: string; path: string; defaultAgent?: AgentType }) =>
     req<{ workspace: WorkspaceRecord }>('/api/workspaces', { method: 'POST', body: JSON.stringify(body) }),
   deleteWorkspace: (id: string) =>
@@ -280,6 +288,7 @@ export const api = {
     body: {
       requestId?: string;
       learning?: boolean;
+      studyAction?: StudyAction;
       content: string;
       attachments?: ChatAttachment[];
       mentions?: MentionRef[];
