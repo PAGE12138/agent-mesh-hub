@@ -248,7 +248,7 @@ export async function tutorTurn(db: HubStore, root: string, message: string, sig
     }
     if (ask) return finish(refusal + '\n\n' + hintFor(c.step + c.lesson.title));
     if (!model && !c.lesson.raw && !c.route.length && !form) {
-      return finish('当前没有课程讲义。请点击右上角「工具 → 选择 AI 导师」，然后告诉我你想学的主题和已有基础。');
+      return finish('当前没有课程讲义。请点击右上角「四格图标 → 选择 AI 导师」，然后告诉我你想学的主题和已有基础。');
     }
     if (!form && wantsQuiz.test(message)) {
       s.phase = Phase.QUIZZING;

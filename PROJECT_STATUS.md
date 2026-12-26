@@ -831,3 +831,12 @@ agent-mesh-hub/
 - 将学习工具菜单、笔记限制、主题、聊天与设备页布局及配套测试和文档共 26 个文件提交为 `32e61f7` 并推送到 `origin/main`。本次另更新本日志。
 - 暂存区空白检查通过，推送后已用 git ls-remote 核对 GitHub main 与本地提交一致。沿用上轮 172 项通过、2 项跳过的回归结果。
 - 未部署或重启 Hub，真实 Python 与真机验证仍待完成。
+
+### 2026-12-26 | Codex (GPT-6) | 右上角下拉菜单对齐
+- 更新 `packages/web/src/components/ChatToolsMenu.tsx`，移除可见的「工具」文字，保留无障碍名称、四格图标及箭头。图标、名称、状态分列对齐。同步 `packages/web/test/lazy-loading.test.mjs`、`packages/server/src/learning/engine.ts`、README 和 docs/learning.md。
+- 前端源码 tsc --noEmit 和 git diff --check 通过。学习和懒加载测试 20 通过，2 项缺 Python 3 跳过。Chromium 双主题各 13 组布局通过，320、360、768、1440 宽度下各行对齐，菜单与按钮右缘偏差 0px。
+- 仅在容器验证，未生产构建、部署或推送。
+
+### 2026-12-26 | Codex (GPT-6) | 发布右上角菜单调整至 GitHub
+- 将上条所列菜单、学习指引、文档、测试及本日志共 6 个文件纳入本次 main 推送。
+- 推送前本地和 GitHub main 均为 b012518，git diff --check 通过。沿用上轮浏览器及回归验证，未部署或重启 Hub。

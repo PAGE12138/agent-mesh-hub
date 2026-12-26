@@ -42,11 +42,11 @@ export function ChatToolsMenu({ studyTools, tools }: { studyTools: ChatTool[]; t
 
   const renderTool = ({ label, icon: Icon, run, active, disabled, hint, count, running }: ChatTool) => (
     <button key={label} type="button" aria-label={label} aria-pressed={active} aria-description={hint} disabled={disabled}
-      className="ovis-ghost-pill flex h-10 w-full shrink-0 cursor-pointer items-center gap-2.5 whitespace-nowrap rounded-xl px-3 text-[13px] text-zinc-200 disabled:cursor-not-allowed disabled:opacity-50"
+      className="ovis-ghost-pill grid h-10 w-full grid-cols-[1rem_auto_minmax(0,1fr)] text-left shrink-0 cursor-pointer items-center gap-2.5 whitespace-nowrap rounded-xl px-3 text-[13px] text-zinc-200 disabled:cursor-not-allowed disabled:opacity-50"
       onClick={() => { close(); run(); }}>
       <Icon className={`size-4 shrink-0 ${active || running ? 'text-sky-400' : 'text-zinc-400'}`} />
-      {label}
-      <span className="ml-auto flex min-w-0 items-center gap-1.5 text-xs text-zinc-500 tabular-nums">
+      <span>{label}</span>
+      <span className="flex min-w-0 items-center justify-end gap-1.5 text-xs text-zinc-500 tabular-nums">
         {hint && <span className="truncate" title={hint}>{hint}</span>}
         {!!count && <span className={running ? 'text-sky-400' : ''}>{count}</span>}
         {active && <Check className="size-3.5 text-sky-400" />}
@@ -77,7 +77,7 @@ export function ChatToolsMenu({ studyTools, tools }: { studyTools: ChatTool[]; t
       <button ref={trigger} type="button" aria-label="工具" aria-expanded={open} aria-controls={open ? id : undefined}
         className="ovis-pill-surface flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 text-xs font-medium text-zinc-200"
         onClick={() => setOpen(value => !value)}>
-        <LayoutGrid className="size-4 @max-[24rem]/chat:hidden" />工具
+        <LayoutGrid className="size-4 shrink-0 text-zinc-400" />
         {running > 0 && <span className="ovis-mesh-count rounded-full bg-sky-400 px-1.5 text-[11px] text-black tabular-nums" aria-label={`${running} 项运行中`}>{running}</span>}
         <ChevronDown className={`size-3.5 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>

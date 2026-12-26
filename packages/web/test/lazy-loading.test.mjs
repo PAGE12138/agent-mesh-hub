@@ -36,6 +36,7 @@ test('the initial chat defers closed panels, learning tools and the rich message
   const { App } = await vite.ssrLoadModule('/src/App.tsx');
   const html = await render(createElement(App));
   assert.match(html, /aria-label="工具" aria-expanded="false"/);
+  assert.doesNotMatch(html, />工具</);
   assert.doesNotMatch(html, /工作区笔记|答题区/);
   assert.deepEqual([...loaded], []);
 
