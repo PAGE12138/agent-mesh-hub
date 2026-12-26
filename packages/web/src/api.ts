@@ -30,6 +30,7 @@ import type {
   RemoteSessionSummary,
   SlashCommandOption,
   TerminalSessionSummary,
+  WorkspaceNote,
   WorkspaceRecord,
   StudyOverview,
   StudyAction,
@@ -47,7 +48,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw Object.assign(new Error((data as { error?: string }).error || `HTTP ${res.status}`), { status: res.status });
+    throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status, data });
   }
   return data as T;
 }
@@ -239,8 +240,17 @@ export const api = {
       { method: 'POST', signal, body: JSON.stringify({ key, source }) }),
   createWorkspace: (body: { name?: string; nodeId: string; path: string; defaultAgent?: AgentType; learning?: boolean }) =>
     req<{ workspace: WorkspaceRecord }>('/api/workspaces', { method: 'POST', body: JSON.stringify(body) }),
-  deleteWorkspace: (id: string) =>
-    req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deleteWorkspace: (id: string, deleteNotes = false) =>
+    req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}${deleteNotes ? '?deleteNotes=1' : ''}`, { method: 'DELETE' }),
+  listWorkspaceNotes: (id: string) =>
+    req<{ notes: WorkspaceNote[] }>(`/api/workspaces/${encodeURIComponent(id)}/notes`, { signal: AbortSignal.timeout?.(15_000) }),
+  saveWorkspaceNote: (id: string, { id: noteId, title, content, version }: WorkspaceNote) =>
+    req<{ note: WorkspaceNote }>(`/api/workspaces/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`, {
+      method: 'PUT', body: JSON.stringify({ title, content, version }), signal: AbortSignal.timeout?.(15_000),
+    }),
+  deleteWorkspaceNote: (id: string, note: WorkspaceNote) =>
+    req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/notes/${encodeURIComponent(note.id)}?version=${note.version}`,
+      { method: 'DELETE', signal: AbortSignal.timeout?.(15_000) }),
 
   listChats: () => req<{ conversations: ConversationRecord[]; runningChatIds?: string[] }>('/api/chats'),
   createChat: (body: {

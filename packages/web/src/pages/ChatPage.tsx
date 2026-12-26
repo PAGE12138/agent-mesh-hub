@@ -1,3 +1,4 @@
+import { isComposing } from '../lib/keyboard';
 import { useShallow } from 'zustand/react/shallow';
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -27,6 +28,7 @@ import {
 import { LOCAL_STUDY_NODE, type AgentType, type ApprovalRecord, type ChatAttachment, type ChatMessageRecord, type DelegationSummary, type MentionRef, type PastedTextBlock, type PermissionMode, type SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
 import type { StudyAction, StudyOverview } from '@agenthub/shared';
+import { uploadDraftFiles } from '../lib/draft-uploads';
 import { conversationMarkdown } from '../lib/conversation-markdown';
 import { EMPTY_DRAFT, MAX_ATTACHMENTS, restoreQueuedDraft, syncQueues, useAppStore } from '../store';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
@@ -68,7 +70,6 @@ import { deriveTokenUsageSummary } from '../lib/token-usage';
 
 const PASTE_CHIP_MIN_CHARS = 600;
 const PASTE_CHIP_MIN_LINES = 12;
-const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const EMPTY_DELEGATIONS: DelegationSummary[] = [];
 const EMPTY_APPROVALS: ApprovalRecord[] = [];
 
@@ -155,7 +156,7 @@ export const ChatPage = memo(function ChatPage({
 }) {
   const {
     bootstrapped, loadingChat, loadFailed, sseConnected, nodes, workspaces, activeConv, activeChatId,
-    activeMessages, messagePage, running, waiting, queue, queuePaused, activeDraft, commandsCache, meshDrawerOpen,
+    activeMessages, messagePage, running, waiting, queue, queuePaused, activeDraft, uploadingFiles, commandsCache, meshDrawerOpen,
   } = useAppStore(useShallow(s => ({
     bootstrapped: s.bootstrapped, loadingChat: s.loadingChat, loadFailed: s.loadFailed, sseConnected: s.sseConnected,
     nodes: s.nodes, workspaces: s.workspaces, activeChatId: s.activeChatId,
@@ -166,6 +167,7 @@ export const ChatPage = memo(function ChatPage({
     waiting: s.activeChatId ? s.waitingChats[s.activeChatId] : undefined,
     queue: s.activeChatId ? s.queuedByChat[s.activeChatId] : undefined,
     queuePaused: Boolean(s.activeChatId && s.queuePausedByChat[s.activeChatId]),
+    uploadingFiles: Boolean(s.uploadsByChat[s.activeChatId || '__new__']),
     activeDraft: s.draftsByChat[s.activeChatId || '__new__'] ?? EMPTY_DRAFT,
     commandsCache: s.commandsCache, meshDrawerOpen: s.meshDrawerOpen,
   })));
@@ -191,18 +193,9 @@ export const ChatPage = memo(function ChatPage({
     },
     [draftKey, setChatDraft],
   );
-  const setPendingAttachments = useCallback(
-    (
-      val: ChatAttachment[] | ((prev: ChatAttachment[]) => ChatAttachment[]),
-      targetKey: string = draftKey,
-    ) => {
-      setChatDraft(targetKey, (prev) => ({
-        ...prev,
-        attachments: typeof val === 'function' ? val(prev.attachments) : val,
-      }));
-    },
-    [draftKey, setChatDraft],
-  );
+  const removeAttachment = (id: string) => {
+    setChatDraft(draftKey, prev => ({ ...prev, attachments: prev.attachments.filter(a => a.id !== id) }));
+  };
   const setPastedBlocks = useCallback(
     (
       val: PastedTextBlock[] | ((prev: PastedTextBlock[]) => PastedTextBlock[]),
@@ -244,7 +237,7 @@ export const ChatPage = memo(function ChatPage({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'Backquote') {
+      if (!isComposing(e) && e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'Backquote') {
         e.preventDefault();
         setTerminalOpen((v) => !v);
       }
@@ -260,7 +253,6 @@ export const ChatPage = memo(function ChatPage({
     kind: 'rollback' | 'regenerate';
     messageId: string;
   } | null>(null);
-  const [uploadingFiles, setUploadingFiles] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
   const timelineRef = useRef<TimelineHandle>(null);
@@ -285,6 +277,8 @@ export const ChatPage = memo(function ChatPage({
   const [studySending, setStudySending] = useState(false);
   const quizKey = overview?.quiz?.key;
   const exerciseKey = overview?.exercises[0]?.key;
+  const resumePractice = overview?.exercises.some(t => !t.done && (t.id === '随堂题' ||
+    overview.phase === 'ASSIGNING' || overview.phase === 'REVIEWING'));
   const [pythonChat, setPythonChat] = useState<string | null>(null);
   const pythonVisible = !!study && !localStudy && !!activeConv && pythonChat === activeConv.id;
   const panelVisible = !!(panelOpen && localStudy && study && overview && (quizKey || exerciseKey));
@@ -767,36 +761,9 @@ export const ChatPage = memo(function ChatPage({
     setPastedBlocks((prev) => [...prev, block]);
   };
 
-  const uploadFiles = async (files: File[]) => {
+  const uploadFiles = (files: File[]) => {
     if (localStudy) { showToast('请在答题区粘贴代码或直接作答'); return; }
-    if (files.length === 0) return;
-    const targetKey = draftKey;
-    const room = Math.max(0, MAX_ATTACHMENTS - pendingAttachments.length);
-    if (files.length > room) {
-      showToast(`单条消息最多附带 ${MAX_ATTACHMENTS} 个附件`);
-    }
-    const batch = files.slice(0, room);
-    if (batch.length === 0) return;
-
-    setUploadingFiles(true);
-    try {
-      for (const file of batch) {
-        if (file.size > MAX_UPLOAD_BYTES) {
-          showToast(`文件 ${file.name} 超过 50 MB 限制`);
-          continue;
-        }
-        if (file.size === 0) {
-          showToast(`文件 ${file.name} 为空文件`);
-          continue;
-        }
-        const { attachment } = await api.uploadFile(file);
-        setPendingAttachments((prev) => [...prev, attachment], targetKey);
-      }
-    } catch (err) {
-      showToast(`上传附件失败: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setUploadingFiles(false);
-    }
+    return uploadDraftFiles(draftKey, files);
   };
 
   // Auto-dispatch next queued follow-up message as soon as the active turn finishes
@@ -865,8 +832,8 @@ export const ChatPage = memo(function ChatPage({
   // Quick actions and submissions leave any unfinished chat question intact.
   const sendStudy = async (value: string | StudyAction) => {
     if (!localStudy || !activeConv || isStreaming || studySending || !canDispatch) return;
-    if (typeof value === 'string' && overview?.quiz) { setPanelOpen(true); return; }
-    if (!overview?.tutor && typeof value === 'string' && (!overview?.hasPlan || value === '继续学习')) {
+    if (typeof value === 'string' && (overview?.quiz || value === '继续练习')) { setPanelOpen(true); return; }
+    if (!overview?.tutor && typeof value === 'string' && !overview?.hasPlan) {
       setTutorOpen(true);
       return;
     }
@@ -900,7 +867,7 @@ export const ChatPage = memo(function ChatPage({
       return;
     }
     const composedText = composeOutgoingContent(typedText, pastedBlocks);
-    if ((!composedText && pendingAttachments.length === 0) || uploadingFiles) return;
+    if ((!composedText && pendingAttachments.length === 0) || useAppStore.getState().uploadsByChat[draftKey]) return;
     setSlashQuery(null);
     if (!localStudy && typedText.startsWith('/') && !goalText && pendingAttachments.length === 0 && pastedBlocks.length === 0) {
       const handled = await tryExecuteOvisSlashCommand(typedText);
@@ -990,7 +957,7 @@ export const ChatPage = memo(function ChatPage({
     } catch (err) {
       const state = useAppStore.getState();
       if (!state.conversations.some(c => c.id === chatId)) return;
-      if (state.draftsByChat[chatId]) {
+      if (state.draftsByChat[chatId] || state.uploadsByChat[chatId]) {
         setQueuePaused(chatId, true);
         enqueueMessage(chatId, outgoing);
         showToast('发送失败，原消息已保留在暂停队列');
@@ -1041,6 +1008,7 @@ export const ChatPage = memo(function ChatPage({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isComposing(e.nativeEvent)) return;
     if (slashQuery !== null) {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -1080,7 +1048,7 @@ export const ChatPage = memo(function ChatPage({
   const peerMention = peerNode ? `@${peerNode.id}/${peerNode.agents[0] || 'agy'}` : '@node/agy';
   const starterCards = localStudy ? [
     { icon: Play, title: overview?.phase === 'QUIZZING' ? '继续测评' : '开始上课', desc: overview?.hasPlan ? overview.step : '从学习目标开始', prompt: '继续学习' },
-    { icon: FileCode2, title: '出一道练习', desc: overview?.pending.length ? `${overview.pending.length} 项待办` : '独立作答', prompt: '布置一道配套练习' },
+    { icon: FileCode2, title: resumePractice ? '继续练习' : '出一道练习', desc: overview?.pending.length ? `${overview.pending.length} 项待办` : '独立作答', prompt: resumePractice ? '继续练习' : '布置一道配套练习' },
     { icon: Sigma, title: '当日测评', desc: overview?.lastScore != null ? `上次 ${overview.lastScore} 分` : '独立作答', prompt: '今天结束，请测试我' },
   ] : study ? [
     { icon: Play, title: '开始学习', desc: '先了解目标和基础，再安排小步练习', prompt: '我想开始学习，请先问我的目标、基础和可用时间，再给我一个学习计划。' },
@@ -1677,7 +1645,7 @@ export const ChatPage = memo(function ChatPage({
             )}
 
             {(pendingAttachments.length > 0 || uploadingFiles) && (
-              <div className="mb-2.5 flex flex-wrap items-center gap-2 px-1">
+              <div className="mb-2.5 flex max-h-[22dvh] flex-wrap items-center gap-2 overflow-y-auto overscroll-contain px-1">
                 {pendingAttachments.map((att) =>
                   isImageAttachment(att) ? (
                     <div
@@ -1692,9 +1660,7 @@ export const ChatPage = memo(function ChatPage({
                       />
                       <button
                         type="button"
-                        onClick={() =>
-                          setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))
-                        }
+                        onClick={() => removeAttachment(att.id)}
                         title="移除附件"
                         className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full ovis-remove-attachment transition-colors cursor-pointer"
                       >
@@ -1715,9 +1681,7 @@ export const ChatPage = memo(function ChatPage({
                       </div>
                       <button
                         type="button"
-                        onClick={() =>
-                          setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))
-                        }
+                        onClick={() => removeAttachment(att.id)}
                         title="移除附件"
                         className="shrink-0 rounded-md p-1 text-zinc-500 hover:bg-white/[0.08] hover:text-red-400 cursor-pointer"
                       >
@@ -1810,7 +1774,7 @@ export const ChatPage = memo(function ChatPage({
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
               <div className="flex items-center gap-0.5">
                 {localStudy ? (overview?.phase === 'QUIZZING' ? ['继续测评'] :
-                  ['继续学习', '布置练习', overview?.phase === 'DAILY_REPORT' ? '再测一次' : '当日测评']).map(action => (
+                  ['继续学习', resumePractice ? '继续练习' : '布置练习', overview?.phase === 'DAILY_REPORT' ? '再测一次' : '当日测评']).map(action => (
                   <button key={action} type="button" disabled={studySending || isStreaming || !canDispatch}
                     className="ovis-ghost-pill h-7 shrink-0 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-50 cursor-pointer"
                     onClick={() => void sendStudy(action)}>

@@ -204,3 +204,48 @@ test('an uncertain peer send stays separate from newer typing through retries an
   assert.deepEqual(peer(), { sending: false, text: 'second' });
   assert.doesNotMatch(render(), /重试原追问|aria-label="发送给远端 Agent"[^>]* disabled=/);
 });
+
+test('reloading a sending peer restores a manual retry with its ID and keeps newer drafts separate', async t => {
+  const { meshAttempt } = await vite.ssrLoadModule('/src/lib/mesh.ts');
+  const { readMeshDraft, saveMeshDraft } = await vite.ssrLoadModule('/src/lib/mesh-drafts.ts');
+  const { useAppStore } = await vite.ssrLoadModule('/src/store.ts');
+  const storage = new Map();
+  globalThis.sessionStorage = {
+    getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key),
+  };
+  t.after(() => { delete globalThis.sessionStorage; });
+  const key = 'b:codex';
+  const attempt = meshAttempt('first', false);
+  let state = {};
+  const act = action => { state = editMeshDraft(state, { chatId: 'one', key, ...action }); };
+  act({ kind: 'select' });
+  act({ kind: 'notify', enabled: false });
+  act({ kind: 'edit', text: 'first' });
+  act({ kind: 'send', attempt });
+  act({ kind: 'edit', text: 'second' });
+  act({ kind: 'edit', key: 'b:claude', text: 'another agent' });
+  saveMeshDraft('one', state.one);
+  saveMeshDraft('two', { peers: { [key]: { text: 'other chat', sending: false } } });
+  const restored = readMeshDraft('one');
+  assert.equal(restored.target, key);
+  assert.equal(restored.notify, false);
+  assert.deepEqual(restored.peers[key], { text: 'second', pending: attempt, sending: false });
+  assert.equal(restored.peers['b:claude'].text, 'another agent');
+  assert.equal(readMeshDraft('two').peers[key].text, 'other chat');
+  state = { one: restored };
+  act({ kind: 'send', attempt });
+  act({ kind: 'finish', text: '' });
+  saveMeshDraft('one', state.one);
+  assert.deepEqual(readMeshDraft('one').peers[key], { text: 'second', sending: false });
+  useAppStore.setState({ activeChatId: null, meshDraftsByChat: state });
+  useAppStore.getState().removeConversationLocal('one');
+  assert.equal(useAppStore.getState().meshDraftsByChat.one, undefined);
+  assert.equal(readMeshDraft('one'), undefined);
+  assert.ok(readMeshDraft('two'));
+  saveMeshDraft('two', { peers: {} });
+  assert.equal(storage.size, 0);
+  globalThis.sessionStorage.getItem = () => 'broken';
+  assert.equal(readMeshDraft('one'), undefined);
+  globalThis.sessionStorage.setItem = () => { throw new Error('quota'); };
+  assert.doesNotThrow(() => saveMeshDraft('one', state.one));
+});

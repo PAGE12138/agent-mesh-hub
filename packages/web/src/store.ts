@@ -24,6 +24,8 @@ import type {
   WorkspaceRecord,
 } from '@agenthub/shared';
 import { api } from './api';
+import type { MeshDraft } from './lib/mesh';
+import { saveMeshDraft } from './lib/mesh-drafts';
 
 export interface QueuedMessage {
   learning?: boolean;
@@ -233,7 +235,7 @@ export function restoreQueuedDraft(chatId: string, itemId: string) {
   const item = state.queuedByChat[chatId]?.find(entry => entry.id === itemId);
   if (!item) return 'missing';
   const draft = state.draftsByChat[chatId] ?? EMPTY_DRAFT;
-  if (draft.attachments.length + item.attachments.length > MAX_ATTACHMENTS) {
+  if (draft.attachments.length + item.attachments.length + (state.uploadsByChat[chatId]?.length ?? 0) > MAX_ATTACHMENTS) {
     state.setQueuePaused(chatId, true);
     return 'overflow';
   }
@@ -425,6 +427,8 @@ interface AppState {
   queuedByChat: Record<string, QueuedMessage[]>;
   queuePausedByChat: Record<string, boolean>;
   draftsByChat: Record<string, ChatDraft>;
+  meshDraftsByChat: Record<string, MeshDraft>;
+  uploadsByChat: Record<string, File[]>;
   runningChatIds: Record<string, boolean>;
   capacities: Record<string, NodeCapacity>;
   waitingChats: Record<string, QueuedRun>;
@@ -716,6 +720,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   messagePagesByChat: {},
   ...readQueues(),
   draftsByChat: readInitialDrafts(),
+  meshDraftsByChat: {},
+  uploadsByChat: {},
   runningChatIds: {},
   capacities: {},
   waitingChats: {},
@@ -1192,6 +1198,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       const { [id]: removed, ...restQueued } = queuedByChat;
       const { [id]: _p, ...restPaused } = queuePausedByChat;
       const { [id]: _d, ...restDrafts } = s.draftsByChat;
+      const { [id]: _mesh, ...meshDraftsByChat } = s.meshDraftsByChat;
+      saveMeshDraft(id);
+      const { [id]: _uploads, ...restUploads } = s.uploadsByChat;
       for (const item of removed || []) removeQueueItem(id, item.id);
       writePause(id, false);
       saveDrafts(restDrafts);
@@ -1212,6 +1221,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         queuedByChat: restQueued,
         queuePausedByChat: restPaused,
         draftsByChat: restDrafts,
+        meshDraftsByChat,
+        uploadsByChat: restUploads,
         runningChatIds: nextRunning,
         unreadChatIds: nextUnread,
       };

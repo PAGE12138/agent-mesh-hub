@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { readMeshDraft, saveMeshDraft } from '../lib/mesh-drafts';
 import { useShallow } from 'zustand/react/shallow';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -457,14 +458,22 @@ function estimateHeight(row: DelegationRecord) {
 export const MeshDrawer = memo(function MeshDrawer() {
   const chatId = useAppStore(s => s.meshDrawerOpen ? s.activeChatId : null);
   const selected = useAppStore(s => s.selectedDelegationId);
-  const [drafts, dispatch] = useReducer(editMeshDraft, {});
+  const initial = useMemo(() => chatId ? useAppStore.getState().meshDraftsByChat[chatId] ?? readMeshDraft(chatId) : undefined, [chatId]);
+  const draft = useAppStore(s => chatId ? s.meshDraftsByChat[chatId] : undefined) ?? initial;
   const edit = useCallback((action: MeshEdit) => {
-    if (chatId) dispatch({ ...action, chatId });
-  }, [chatId]);
+    if (!chatId) return;
+    const { conversations, meshDraftsByChat } = useAppStore.getState();
+    if (!conversations.some(c => c.id === chatId)) return;
+    const current = initial && !meshDraftsByChat[chatId]
+      ? { ...meshDraftsByChat, [chatId]: initial } : meshDraftsByChat;
+    const next = editMeshDraft(current, { ...action, chatId });
+    saveMeshDraft(chatId, next[chatId]);
+    useAppStore.setState({ meshDraftsByChat: next });
+  }, [chatId, initial]);
 
   return (
     <AnimatePresence>
-      {chatId && <MeshDialog key={chatId} chatId={chatId} selected={selected} draft={drafts[chatId]} edit={edit} />}
+      {chatId && <MeshDialog key={chatId} chatId={chatId} selected={selected} draft={draft} edit={edit} />}
     </AnimatePresence>
   );
 });

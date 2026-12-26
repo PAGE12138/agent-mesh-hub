@@ -1,4 +1,4 @@
-import { createMessageEncoder, type ChatMessageRecord } from '@agenthub/shared';
+import { createDelegationEncoder, createMessageEncoder, type ChatMessageRecord } from '@agenthub/shared';
 import type { FastifyInstance } from 'fastify';
 import type { ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
@@ -26,6 +26,7 @@ import {
 } from '../ssh/agent-config.js';
 import { listHubSkills } from '../skills/hub-skills.js';
 import { registerProfileRoutes } from './profiles-routes.js';
+import { registerWorkspaceNoteRoutes } from './workspace-notes.js';
 import { registerSkillRoutes } from './skills-routes.js';
 import { registerTerminalRoutes } from './terminals-routes.js';
 import { registerGitRoutes } from './git-routes.js';
@@ -147,6 +148,7 @@ export function registerApiRoutes(
   registerGitRoutes(app, store, pools);
   registerDeployRoutes(app, store);
   registerStudyRoutes(app, store);
+  registerWorkspaceNoteRoutes(app, store);
 
   app.get('/api/health', async () => ({
     ok: true,
@@ -164,7 +166,9 @@ export function registerApiRoutes(
       Connection: 'keep-alive',
     });
     sseResponses?.add(reply.raw);
-    const encode = (request.query as { delta?: string }).delta === '1' ? createMessageEncoder() : null;
+    const query = request.query as { delta?: string; delegationDelta?: string };
+    const encode = query.delta === '1' ? createMessageEncoder() : null;
+    const encodeDelegation = query.delegationDelta === '1' ? createDelegationEncoder() : null;
     const safeWrite = (chunk: string) => {
       if (reply.raw.destroyed || reply.raw.writableEnded) return;
       try {
@@ -177,10 +181,10 @@ export function registerApiRoutes(
     safeWrite(`data: ${JSON.stringify({ type: 'connected', payload: capacitySnapshot(store), ts: Date.now() })}\n\n`);
 
     const onEvent = (ev: HubBroadcastEvent) => {
-      const frame = encode && ev.type === 'message.updated'
-        ? { ...ev, payload: encode(ev.payload as ChatMessageRecord) }
-        : ev;
-      safeWrite(`data: ${JSON.stringify(frame)}\n\n`);
+      let payload = ev.payload;
+      if (encode && ev.type === 'message.updated') payload = encode(payload as ChatMessageRecord);
+      if (encodeDelegation && ev.type === 'delegation.updated') payload = encodeDelegation(payload as DelegationRecord);
+      safeWrite(`data: ${JSON.stringify({ ...ev, payload })}\n\n`);
     };
     const keepalive = setInterval(() => {
       safeWrite(': keepalive\n\n');
@@ -1143,7 +1147,11 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     if (store.getWorkspace(id)?.learning && workspaceRunning(store, id)) {
       return reply.code(409).send({ error: '请先等待学习任务结束' });
     }
-    store.deleteWorkspace(id);
+    const { deleteNotes } = request.query as { deleteNotes?: string };
+    const { remainingNotes } = store.deleteWorkspace(id, deleteNotes === '1');
+    if (remainingNotes) {
+      return reply.code(409).send({ error: '移除工作区将同时删除笔记', remainingNotes });
+    }
     return { ok: true, id };
   });
 

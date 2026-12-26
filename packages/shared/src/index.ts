@@ -1,4 +1,4 @@
-export { createMessageEncoder, createMessageDecoder } from './message-stream.js';
+export { createMessageEncoder, createMessageDecoder, createDelegationEncoder, createDelegationDecoder } from './message-stream.js';
 
 export type NodeStatus = 'online' | 'offline' | 'degraded';
 export type AgentType = 'agy' | 'claude' | 'codex' | 'penguin';
@@ -144,6 +144,18 @@ export interface WorkspaceRecord {
   defaultAgent: AgentType;
   learning?: boolean;
   createdAt: number;
+}
+
+export const NOTE_TITLE_LIMIT = 160;
+export const NOTE_CONTENT_LIMIT = 100_000;
+
+export interface WorkspaceNote {
+  id: string;
+  title: string;
+  content: string;
+  /** Zero for a new draft. Updates and deletes must match the saved version. */
+  version: number;
+  updatedAt: number;
 }
 
 export interface RemoteDirEntry {

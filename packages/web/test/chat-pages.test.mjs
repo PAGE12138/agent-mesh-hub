@@ -425,3 +425,25 @@ test('indexed chat selection replays live changes, drops stale switches and prun
   assert.deepEqual(state().delegationIndex.map(d => d.id), ['active']);
   assert.deepEqual(state().delegations.map(d => d.id), ['active']);
 });
+
+test('candidate confirmation is distinct from a normal keyboard shortcut', async () => {
+  const { isComposing } = await vite.ssrLoadModule('/src/lib/keyboard.ts');
+  assert.equal(isComposing({ isComposing: true, keyCode: 13 }), true);
+  assert.equal(isComposing({ isComposing: false, keyCode: 229 }), true);
+  assert.equal(isComposing({ isComposing: false, keyCode: 13 }), false);
+});
+
+test('chat popovers stay inside the visible stage on narrow screens and with the keyboard open', async () => {
+  const { popoverPosition } = await vite.ssrLoadModule('/src/lib/use-popover-bounds.ts');
+  const phone = { left: 8, right: 352, top: 8, bottom: 792 };
+  const folder = { left: 233, right: 336, top: 8, bottom: 40 };
+  const model = { left: 166, right: 211, top: 689, bottom: 717 };
+  assert.equal(folder.left + popoverPosition(folder, phone, 344, 'bottom').left, 8);
+  assert.equal(model.left + popoverPosition(model, phone, 320, 'top').left, 8);
+  const keyboard = popoverPosition(model, { ...phone, bottom: 408 }, 320, 'top');
+  assert.equal(model.top - keyboard.shift, 408);
+  assert.equal(keyboard.maxHeight, 392);
+  const desktop = { left: 284, right: 1432, top: 8, bottom: 892 };
+  const anchor = { ...model, left: 1058, right: 1102 };
+  assert.equal(anchor.left + popoverPosition(anchor, desktop, 320, 'top').left, 782);
+});

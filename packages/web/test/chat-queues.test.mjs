@@ -158,3 +158,57 @@ test('device snapshots keep follow-up drafts independent and replace stale waits
   assert.deepEqual(state().waitingPeers, {});
   assert.equal(state().draftsByChat, drafts);
 });
+
+test('overlapping draft uploads reserve slots, keep order and let other chats finish independently', async t => {
+  const { uploadDraftFiles } = await vite.ssrLoadModule('/src/lib/draft-uploads.ts');
+  const { api } = await vite.ssrLoadModule('/src/api.ts');
+  const slow = Promise.withResolvers();
+  const calls = [];
+  const notices = [];
+  data.clear();
+  store.setState({ draftsByChat: {}, uploadsByChat: {} });
+  const { showToast } = state();
+  t.after(() => store.setState({ showToast }));
+  store.setState({ showToast: text => notices.push(text) });
+  t.mock.method(api, 'uploadFile', async file => {
+    calls.push(file.name);
+    if (file.name === 'slow') await slow.promise;
+    if (file.name === 'failed') throw new Error('unavailable');
+    return { attachment: { id: file.name } };
+  });
+  const files = (...names) => names.map(name => new File(['a'], name));
+  const first = uploadDraftFiles('a', files('slow', 'failed'));
+  await uploadDraftFiles('a', files('1', '2', '3', '4', '5', '6', '7', '8', '9'));
+  await uploadDraftFiles('b', files('other'));
+  assert.deepEqual(calls, ['slow', 'other']);
+  assert.equal(state().uploadsByChat.a.length, 10);
+  assert.equal(state().uploadsByChat.b, undefined);
+  assert.deepEqual(state().draftsByChat.b.attachments, [{ id: 'other' }]);
+  state().enqueueMessage('a', { ...item('one'), attachments: [{ id: 'queued' }] });
+  assert.equal(restoreQueuedDraft('a', 'one'), 'overflow');
+  state().setChatDraft('a', { text: 'new typing' });
+  slow.resolve();
+  await first;
+  assert.deepEqual(state().uploadsByChat, {});
+  assert.equal(state().draftsByChat.a.text, 'new typing');
+  assert.deepEqual(state().draftsByChat.a.attachments.map(a => a.id), ['slow', '1', '2', '3', '4', '5', '6', '7', '8']);
+  assert.match(notices[0], /10/);
+  assert.match(notices[1], /failed.*unavailable/);
+  assert.equal(restoreQueuedDraft('a', 'one'), 'restored');
+  assert.equal(state().draftsByChat.a.attachments.length, 10);
+});
+
+test('deleting a chat discards its remaining uploads and ignores a late result', async t => {
+  const { uploadDraftFiles } = await vite.ssrLoadModule('/src/lib/draft-uploads.ts');
+  const { api } = await vite.ssrLoadModule('/src/api.ts');
+  const slow = Promise.withResolvers();
+  const upload = t.mock.method(api, 'uploadFile', () => slow.promise);
+  store.setState({ activeChatId: null, conversations: [{ id: 'a' }], draftsByChat: {}, uploadsByChat: {} });
+  const done = uploadDraftFiles('a', [new File(['1'], 'one'), new File(['2'], 'two')]);
+  state().removeConversationLocal('a');
+  slow.resolve({ attachment: { id: 'late' } });
+  await done;
+  assert.equal(upload.mock.callCount(), 1);
+  assert.equal(state().draftsByChat.a, undefined);
+  assert.equal(state().uploadsByChat.a, undefined);
+});

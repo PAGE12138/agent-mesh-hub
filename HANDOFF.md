@@ -2,6 +2,12 @@
 
 ## 1. 当前总目标与验收标准
 
+**2026-12-26 学习区体验复查。** 本地课程可续答、对照预测与样例、区分未答和跳过并补答。设备学习能返回自由练习。
+
+**2026-12-26 前端四项修复与协同增量传输。** 中文输入法选词不触发发送，慢上传不阻塞其他对话且不超 10 个附件，窄屏菜单完整可用，刷新能恢复本标签页的追问及重试状态。第 4 节协同增量目标为 256 帧传输量降低至少 90%，同时兼容旧客户端。以下保留历史交接。
+
+**2026-12-26 工作区笔记，隔离验证完成。** 普通和学习工作区从左栏笔记本图标打开独立笔记，可新建、搜索、编辑、删除。切换笔记和关窗前完成保存，跨标签页编辑冲突时保留草稿。移除含笔记的工作区需额外确认，已有对话保留。
+
 **2026-12-26 协同历史分页与检索。** 本批聚焦第 4 节第 3 项。在当前对话按页浏览并跨页搜索历史，时间戳相同的记录不重不漏，刷新、断线重连以及大量其他对话更新后仍能找到、取消活动任务。
 
 **2026-12-26 协同脉络体验升级。** 在桌面和手机的深浅主题中能定位运行、排队和失败记录，检索结果、查看实际派发方向、追问指定智能体并回传。切换对话或收件人不会混用草稿，阅读旧记录不受新输出干扰。以下各项为其他批次进度。
@@ -19,6 +25,17 @@
 逐项处理 `7141eb4` 前后端检查报告的 12 组问题，以历史和草稿无损、运行与回传可控、设备并发受限、连接及时回收、长对话切换无位移且有性能复测、构建与回归通过并推送 GitHub 为验收标准。
 
 ## 2. 已完成改动清单
+
+**2026-12-26 学习区体验复查。** 更新 packages/web/src/pages/ChatPage.tsx 的 sendStudy 和练习入口，components/StudyPanel.tsx 的 RunOutput、QuizForm 和题目选择，新增 packages/web/src/lib/study-practice.ts 的 quizProgress、practiceFeedback。更新 packages/web/src/components/AgentPythonPanel.tsx、packages/web/src/lib/python-practice.ts 的自由练习入口和定位、packages/server/src/learning/assessment.ts 的 showQuiz、packages/web/test/python-practice.test.mjs 和 docs/learning.md。
+
+**前端四项修复与协同增量传输，基线 `1f39e81`。**
+- `packages/web/src/lib/keyboard.ts` 的 isComposing 用于 `pages/{ChatPage,FleetPage}.tsx`、`components/{ApprovalCard,ChatMessageBlocks,ConversationRow,FolderPickerPopover,MeshComposer,MeshNavigation,PythonEditor,WorkspaceModal,ui/primitives}.tsx`，拦截选词期间的页面快捷键。
+- `packages/web/src/lib/draft-uploads.ts` 的 uploadDraftFiles、`store.ts` 的 uploadsByChat 和 restoreQueuedDraft、`pages/ChatPage.tsx` 按草稿预占名额、顺序上传，移除对话时丢弃未上传文件和迟到响应。
+- `packages/web/src/lib/use-popover-bounds.ts` 的 usePopoverBounds 与 popoverPosition 为 `components/{AgentPicker,FolderPicker,ModelPicker,ReasoningEffort,AgyQuota}Popover.tsx` 计算可用宽高和位置。
+- `packages/web/src/lib/{mesh,mesh-drafts}.ts` 的 editMeshDraft、readMeshDraft、saveMeshDraft 和 `store.ts`、`components/{MeshDrawer,MeshComposer}.tsx` 保存当前标签页草稿。发送中刷新，原请求保留编号并等待手动确认，后续输入单独保留。
+- `packages/shared/src/{message-stream,index}.ts`、`packages/server/src/routes/api.ts`、`packages/web/src/App.tsx` 接入 createDelegationEncoder 和 createDelegationDecoder。补充 `packages/server/test/upload-stream.test.mjs`、`packages/web/test/{chat-pages,chat-queues,mesh}.test.mjs`、README 和交接文档。保留并行工作区笔记改动。
+
+**工作区笔记，基线 `1f39e81`。** `packages/shared/src/index.ts` 增加 WorkspaceNote 和长度限制。`packages/server/src/db/{schema.sql,store.ts}` 新增 workspace_notes 表，按工作区和版本读写，删除工作区时检查笔记。`packages/server/src/routes/{workspace-notes,api}.ts` 接入接口。前端 `packages/web/src/{App.tsx,api.ts,components/WorkspaceNotes.tsx,lib/workspace-notes.ts}` 按需打开编辑器，处理自动保存、切换、重试和冲突另存。新增 `packages/{server,web}/test/workspace-notes.test.mjs`，同步 README 和开发日志。
 
 **协同历史分页与检索，基线 `fc01222`。** `packages/shared/src/index.ts` 增加 DelegationSummary、DelegationPage。服务端 `packages/server/src/db/store.ts` 的 listDelegations、listDelegationIndex、listDelegationsPage 与 `packages/server/src/routes/api.ts` 分开提供活动快照、当前对话目录和按开始时间及 rowid 排序的分页检索。前端 `packages/web/src/{api.ts,store.ts,pages/ChatPage.tsx,components/ChatMessageBlocks.tsx}` 管理活动任务、轻量目录与卡片定位。新增 `packages/web/src/lib/use-mesh-history.ts`，配合 `lib/mesh.ts` 和 `components/{MeshDrawer,MeshNavigation}.tsx` 合并实时帧和正文页，提供搜索、翻页、失败重试和跨页定位。补充 `packages/server/test/chat-lifecycle.test.mjs`、`packages/web/test/{chat-pages,mesh}.test.mjs`、README 及交接文档。保留工作区其他改动。
 
@@ -130,6 +147,15 @@
 
 ## 3. 已运行验证与真实结果
 
+**2026-12-26 学习区体验复查。** 三包源码映射 tsc --noEmit 通过。首次测试因 Vite 已关闭报 transport was disconnected，调整测试模块加载顺序后练习测试 6/6，串行全仓 163/165 通过，0 失败、2 项因缺 Python 3 跳过。Chromium 深浅主题、临时课程和模拟导师跑通继续练习、提示、改错重交、切题、手机刷新、跳过补答和交卷。
+
+**前端四项修复与协同增量。** Node 22.24.0，`bash .git/ovis-history/check.sh` 三包源码映射类型检查通过，`bash .git/ovis-ui4/run.sh --test --test-concurrency=1 --test-reporter=spec packages/{server,web}/test/*.test.mjs` 工作区 160/162 通过。仅叠加本轮改动的 `1f39e81` 快照 149/151 通过。两次均 0 失败，2 项缺 Python 3 跳过。首次删除用例误用已满的草稿，隔离数据后通过。首次临时快照的零上下文补丁插错了解码器位置，已用带上下文补丁重建并检查位置，以上采用修正后结果。
+
+- Chromium 双主题、内存库和模拟请求。原 360 宽度目录与模型分别越界 201 和 109 px，修后 320、360、768、1440 宽度检查越界均为 0。超长设备名、额度、菜单打开时改宽及模型缓存检查通过。两种选词回车从两次误发降至零，普通发送、换行、两对话慢上传和 11 个附件截至 10 个通过。刷新恢复两个 Agent 草稿，发送中刷新不自动提交，手动重试复用原编号且保留新稿。
+- 单连接 256 帧，每帧增加 1 KiB 正文，五个步骤各 800 个 ASCII 字符。协同 SSE 从 34,899,712 降至 1,306,769 字节，降低 96.26%。正文追加、改写、步骤变更、断线重连、终态与旧客户端全量兼容通过。321 条同时间戳记录补页位移 0 px。模拟断线和 HTTP 500 的网络报错符合预期。临时脚本在 `.git/ovis-ui4/`，不入库。未构建生产包、连接设备、访问运行库、部署或推送。
+
+**工作区笔记。** 从 `1f39e81` 仅叠加笔记功能的临时快照通过三包源码映射 `tsc --noEmit`，串行源码回归 156 项中 154 通过、0 失败、2 项缺 Python 3 跳过，含笔记 11/11。容器 Chromium 和临时库通过深浅主题 1440×900、360×800、320×568 的入口、搜索、延迟保存、刷新、模拟断网和重试、双标签冲突另存、删除保护与聊天草稿检查。临时脚本在 `.git/ovis-notes/`。
+
 **协同历史分页与检索。** Node 22.24.0，`bash .git/ovis-history/check.sh` 三包源码映射 no-emit 通过，`bash .git/ovis-pages/run.sh --test --test-reporter=spec --test-concurrency=1 packages/{server,web}/test/*.test.mjs` 全仓 145 项中 143 通过、0 失败、2 项因缺少 Python 3 跳过，空白检查通过。中途并行草稿改动曾报 TS2339，待 send 与 dismiss 的类型拆开后复跑通过。Chromium 回环、临时内存库和模拟执行器在深浅主题 1440×900、360×800 和 320×568 检查了布局。321 条同时间戳记录分 7 页，直达旧卡片、补页位移 0px、第 2 页断流后继续取第 3 页、搜索过期响应、500 后重试以及另一个对话增加 301 条后刷新、重连、取消排队和停止运行均通过。首次脚本缺同设备第二个智能体样例，补全后通过。模拟 500 和断流会出现预期的网络报错。临时脚本在 `.git/ovis-pages/`。2,000 条记录各约 1 KiB 回复、5 个各含 800 字符的步骤，目录 496,001 字节，50 条正文 285,558 字节，单条命中检索的 7 次中位耗时 17.84 ms。未构建生产包、操作运行库、访问外部设备、部署或推送。
 
 **协同脉络。** Node 22.24.0，三包源码映射 `tsc --noEmit` 通过。六项协同测试通过。全仓串行源码回归 124 项中 122 通过，0 失败，2 项因缺少 Python 3 跳过。首次与浏览器并行有 Vite 端口占用提示，错开后复跑无该提示。Chromium、内存 SQLite、回环 SSE 与模拟 SSH 在双主题验证 1440×900 和 360×800，另检查 320×568。125 条记录首次从顶栏打开挂载 4 条正文，目录跳转后新任务到达时位移 0px。验证了搜索、状态、拓扑、步骤、键盘、复制、跨对话与同机不同 Agent 草稿、延迟 409、排队取消及手动回传。主聊天 400 条连续遍历、编辑、分支和回滚通过，切换、变高和 SSE 阅读位移 0px，补页偏差约 0.17px。初次禁用 Vite 开发 WebSocket 曾报 `WebSocket closed without opened.`，恢复后重跑双主题通过。临时脚本在 `.git/ovis-mesh/`。
@@ -191,14 +217,18 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
-### 2026-12-26 协同脉络后续四项优化建议
+**2026-12-26 学习区体验复查。** 学习区本批已完成。后续建议先核对 git status -sb，在获准的 Linux Hub 独立目录验证 Python 真实样例和导师。下一轮学习体验优先考虑从错题生成针对性复练，关联原答案与讲评，允许手动保存为工作区笔记。
 
-基线 `fc01222`，第 1–3 项已在隔离容器实现并验证。第 3 项验收完成。若继续第 4 项，先核对工作区与最新开发日志，再复测协同 SSE 基线。
+工作区笔记的隔离验证已完成。生产构建仍待授权的 Hub 工作目录，沿用下方标准构建和回归命令，勿操作运行库。
 
-1. **追问重试只执行一次，已完成。** 前端随失败草稿保存请求编号，服务端在委派记录写入编号和参数摘要，按对话及编号唯一约束。模拟响应丢失后原样重试只执行一次，自动回传一次。并发重试、取消、主动重发与数据库重开通过。刷新或离开聊天页后草稿及重试编号会丢失。旧客户端未传编号的请求不去重。 若响应丢失且用户已输入下一条，原追问单独显示为待确认，重试或忽略均保留新草稿。
+### 2026-12-26 协同脉络四项优化验收
+
+四项均已在隔离容器完成。后续在获准的 Hub 目录先执行 `git status -sb && git log -3 --oneline`，再用独立 HUB_DATA_DIR 执行下方构建和串行回归。用真实手机输入法与软键盘复查候选词、菜单和多附件，验证协同断线与响应丢失后的手动重试。
+
+1. **追问重试只执行一次，已完成。** 前端随失败草稿保存请求编号，服务端在委派记录写入编号和参数摘要，按对话及编号唯一约束。模拟响应丢失后原样重试只执行一次，自动回传一次。并发重试、取消、主动重发与数据库重开通过。同一标签页刷新可保留草稿及重试编号。旧客户端未传编号的请求不去重。 若响应丢失且用户已输入下一条，原追问单独显示为待确认，重试或忽略均保留新草稿。
 2. **合并自动与手动回传，已完成。** `schedulePrimaryHandoff` 按委派 ID 去重。手动提前回传时只取出选中的结果，其他结果保留原定时器。停止对话取消待发批次和迟到回调。SQLite 的 `delegation_handoffs` 与回传提问同事务写入，重开数据库后仍生效。回滚删除该提问后，保留的协同结果可再次手动回传。升级前没有关联记录的历史消息不做推断。50 ms 重叠从两轮降为一轮，350 ms 边界、忙碌、批量、并发重试、停止和双主题桌面及手机复测通过。
 3. **按对话分页查协同记录，保留活动任务，已完成。** 活动快照独立获取，当前对话目录支撑卡片、计数和拓扑。协同面板按页签、节点、状态及关键词取正文页，支持旧任务直达、继续补页及失败重试。同时间戳顺序、跨对话隔离、刷新重连和单项取消已验证。
-4. **协同流式回复按增量传输。** `/api/events?delta=1` 当前仅压缩主聊天事件。模拟单连接 256 帧，每帧正文增加 1 KiB，五个步骤各含 800 个 ASCII 字符，`delegation.updated` 未压缩 SSE 累计 34,899,712 字节。参考 `packages/shared/src/message-stream.ts`，为协同增量单独协商兼容开关。建议验收目标为同一组数据减量至少 90%，正文改写、步骤变化、断线重连及终态还原一致，旧客户端继续接收完整事件。
+4. **协同流式回复按增量传输，已完成。** `/api/events?delta=1&delegationDelta=1` 分别协商聊天与协同。首帧、改写、每 32 帧和终态全量传输，重连清空基线。未传 `delegationDelta=1` 的客户端仍收完整协同事件。
 
 ### 既有批次的 Hub 验收
 
@@ -226,8 +256,11 @@
 
 ## 5. 关键约束与已排雷结论
 
+**2026-12-26 学习区体验复查。** 仅容器验证，未执行生产构建、部署或重启。练习草稿和选题按当前标签页保存。保留工作区笔记和其他并行改动。
+
+- 工作区笔记存在 Hub SQLite，按工作区 ID 隔离。同目录的不同工作区不共享笔记。不写入项目目录或自动发送给 Agent。打开时按工作区读取全部笔记并在前端检索，未保存内容仅驻当前编辑器。标题上限 160，正文上限 100,000，按 JavaScript 字符串长度计。
 - 学习工作区自 `fc01222` 起有两个入口，详见 [使用指南](docs/learning.md)。在线设备的「学习模式」由所选 Agent 在当前目录带课，卡片填入提示词后需发送。设备学习对话现有独立 Python 答题区，Hub 受限试跑，当前 Agent 负责提示和批改。结构化测评和交卷保留在本地课程。模拟设备和浏览器双主题验证通过，真实设备、导师和 Python 仍待 Hub 验收。
-- 当前对话在首屏随消息获取协同目录，含路由、状态及指令和错误短前缀，正文按 50 条一页读取。全局活动任务不计入前端 300 条已结束记录上限。检索只查当前对话和对应页签，使用字面子串匹配，目录大小与冷检索耗时仍随该对话历史增长。草稿在聊天页内按对话、设备及 Agent 分开，关闭面板后保留，刷新或离开聊天页会清空。等待状态来自额度快照，手动停止沿用服务端的两种错误文本。仅在用户点击追问或选择对象时切换已选收件人，筛选不改变发送目标。
+- 当前对话在首屏随消息获取协同目录，含路由、状态及指令和错误短前缀，正文按 50 条一页读取。全局活动任务不计入前端 300 条已结束记录上限。检索只查当前对话和对应页签，使用字面子串匹配，目录大小与冷检索耗时仍随该对话历史增长。追问草稿按对话、设备及 Agent 分开，保存在本标签页 sessionStorage。关闭标签页后不保证保留，存储不可用时只在内存中保留。刷新不会续传未完成的文件。等待状态来自额度快照，手动停止沿用服务端的两种错误文本。仅在用户点击追问或选择对象时切换已选收件人，筛选不改变发送目标。
 - 本批仅改动多对话前端。工作区还有并行主题、协同面板、用量仪表和学习模式改动，共用 App、ChatPage、store 等文件，请按差异保留。首次并发跑浏览器与回归出现 `runtime: failed to create new OS thread` 和 `WebSocket server error: Port 24678 is already in use`，限核、串行执行并分配独立 Vite 端口后通过。断流测试预期出现 `ERR_INCOMPLETE_CHUNKED_ENCODING`。本批未执行 Hub 构建、实机压测、部署、重启或推送。
 - 同一设备按 nodeId 共享额度。分子为占用执行槽的任务，含准备、停止清理阶段。等待者不占槽。长连接每条最多 5 个流通道，按需顺序建连。控制命令最多并行 4 条，可能影响冷启动。服务器策略、外部服务配额和资源余量会影响实际吞吐。传输中断后无法确认远端进程是否存活，禁止盲目重放。
 - 旧库没有记录模式。一次性迁移只将有内存记录且恰好匹配旧自动档的值视为自动，旧手动值若恰好同档也会归入自动。此后显式设置即锁定。手动可超出推荐值，低内存设备建议保持自动。只持久化配置，运行队列仍在进程内。

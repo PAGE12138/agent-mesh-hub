@@ -25,6 +25,7 @@ import type {
   NodeStatus,
   PermissionMode,
   RemoteSessionMessage,
+  WorkspaceNote,
   WorkspaceRecord,
 } from '@agenthub/shared';
 
@@ -824,10 +825,44 @@ export class HubStore {
       .run(root, JSON.stringify(session));
   }
 
-  deleteWorkspace(id: string) {
-    this.runInTx(() => {
+  listWorkspaceNotes(workspaceId: string): WorkspaceNote[] {
+    return this.stmt(`SELECT id, title, content, version, updated_at AS updatedAt FROM workspace_notes
+      WHERE workspace_id = ? ORDER BY updated_at DESC, rowid DESC`).all(workspaceId) as unknown as WorkspaceNote[];
+  }
+
+  saveWorkspaceNote(workspaceId: string, note: Omit<WorkspaceNote, 'updatedAt'>): WorkspaceNote | null {
+    const { id, title, content, version } = note;
+    const updatedAt = Date.now();
+    const result = version === 0
+      ? this.stmt(`INSERT INTO workspace_notes (workspace_id, id, title, content, version, updated_at)
+          VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT(workspace_id, id) DO NOTHING`)
+        .run(workspaceId, id, title, content, updatedAt)
+      : this.stmt(`UPDATE workspace_notes SET title = ?, content = ?, version = version + 1, updated_at = ?
+          WHERE workspace_id = ? AND id = ? AND version = ?`)
+        .run(title, content, updatedAt, workspaceId, id, version);
+    if (result.changes) return { id, title, content, version: version + 1, updatedAt };
+
+    // A lost response can cause the same write to arrive twice.
+    const saved = this.stmt(`SELECT updated_at FROM workspace_notes
+      WHERE workspace_id = ? AND id = ? AND version = ? AND title = ? AND content = ?`)
+      .get(workspaceId, id, version + 1, title, content);
+    return saved ? { id, title, content, version: version + 1, updatedAt: Number(saved.updated_at) } : null;
+  }
+
+  deleteWorkspaceNote(workspaceId: string, id: string, version: number): boolean {
+    return Boolean(this.stmt('DELETE FROM workspace_notes WHERE workspace_id = ? AND id = ? AND version = ?')
+      .run(workspaceId, id, version).changes);
+  }
+
+  deleteWorkspace(id: string, deleteNotes = false) {
+    return this.runInTx(() => {
+      if (!deleteNotes) {
+        const count = Number(this.stmt('SELECT count(*) AS n FROM workspace_notes WHERE workspace_id = ?').get(id)!.n);
+        if (count) return { remainingNotes: count };
+      }
       this.stmt('UPDATE conversations SET workspace_id = NULL WHERE workspace_id = ?').run(id);
       this.stmt('DELETE FROM workspaces WHERE id = ?').run(id);
+      return { remainingNotes: 0 };
     });
   }
 

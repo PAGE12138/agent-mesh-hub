@@ -1,27 +1,30 @@
-import type { ChatMessageRecord } from './index.js';
+import type { ChatMessageRecord, ChatStep, DelegationRecord } from './index.js';
 
-type Delta = Omit<ChatMessageRecord, 'content' | 'steps'> & {
+type StreamRecord = ChatMessageRecord | DelegationRecord;
+type Delta<T, K extends keyof T> = Omit<T, K | 'steps'> & {
+  id: string;
   offset: number;
   append: string;
-  steps?: ChatMessageRecord['steps'];
+  steps?: ChatStep[];
 };
 
-// Both caches belong to one ordered SSE connection. Keep the first and
-// terminal frames self-contained, and periodically refresh the baseline.
+// Each stream type has its own bounded cache per ordered SSE connection.
+// Keep the first and terminal frames self-contained and refresh every 32 frames.
 function remember<T>(cache: Map<string, T>, id: string, value: T) {
   cache.delete(id);
   if (cache.size >= 32) cache.delete(cache.keys().next().value!);
   cache.set(id, value);
 }
 
-export function createMessageEncoder() {
+function createEncoder<T extends StreamRecord & Record<K, string>, K extends string>(field: K, active: T['status']) {
   const cache = new Map<string, { content: string; steps: string; count: number }>();
-  return (message: ChatMessageRecord): ChatMessageRecord | Delta => {
-    const { id, content, steps, ...rest } = message;
-    if (message.status !== 'streaming') {
+  return (message: T): T | Delta<T, K> => {
+    const { id } = message;
+    if (message.status !== active) {
       cache.delete(id);
       return message;
     }
+    const { [field]: content, steps, ...rest } = message;
     const previous = cache.get(id);
     const serialized = JSON.stringify(steps);
     if (!previous || previous.count >= 31 || !content.startsWith(previous.content)) {
@@ -34,23 +37,30 @@ export function createMessageEncoder() {
   };
 }
 
-export function createMessageDecoder() {
-  const cache = new Map<string, ChatMessageRecord>();
-  return (frame: ChatMessageRecord | Delta): ChatMessageRecord | null => {
-    let message: ChatMessageRecord;
+function createDecoder<T extends StreamRecord & Record<K, string>, K extends string>(field: K, active: T['status']) {
+  const cache = new Map<string, T>();
+  return (frame: T | Delta<T, K>): T | null => {
+    let message: T;
     if ('offset' in frame) {
       const { offset, append, ...rest } = frame;
       const previous = cache.get(frame.id);
-      if (!previous || previous.content.length !== offset) {
+      if (!previous || previous[field].length !== offset) {
         cache.delete(frame.id);
         return null;
       }
-      message = { ...rest, content: previous.content + append, steps: frame.steps ?? previous.steps };
+      // Rebuild only the two omitted fields. Optional metadata (e.g. usage)
+      // belongs to this frame and must not leak from a prior snapshot.
+      message = { ...rest, [field]: previous[field] + append, steps: frame.steps ?? previous.steps } as unknown as T;
     } else {
       message = frame;
     }
-    if (message.status === 'streaming') remember(cache, message.id, message);
+    if (message.status === active) remember(cache, message.id, message);
     else cache.delete(message.id);
     return message;
   };
 }
+
+export const createMessageEncoder = () => createEncoder<ChatMessageRecord, 'content'>('content', 'streaming');
+export const createMessageDecoder = () => createDecoder<ChatMessageRecord, 'content'>('content', 'streaming');
+export const createDelegationEncoder = () => createEncoder<DelegationRecord, 'resultText'>('resultText', 'running');
+export const createDelegationDecoder = () => createDecoder<DelegationRecord, 'resultText'>('resultText', 'running');

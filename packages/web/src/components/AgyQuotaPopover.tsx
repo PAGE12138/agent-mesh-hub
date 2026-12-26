@@ -1,3 +1,4 @@
+import { usePopoverBounds } from '../lib/use-popover-bounds';
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronDown, Gauge, Loader2, RefreshCw } from 'lucide-react';
@@ -81,6 +82,7 @@ export function AgyQuotaPopover({
   const { loadNodeQuota } = useAppStore.getState();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  const panel = usePopoverBounds(open, placement);
   useEscapeKey(open, () => setOpen(false));
 
   const entry = useAppStore(s => nodeId ? s.quotaCache[nodeId] : undefined);
@@ -116,6 +118,7 @@ export function AgyQuotaPopover({
     <div ref={ref} className="relative">
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className={
           compact
@@ -147,13 +150,14 @@ export function AgyQuotaPopover({
       <AnimatePresence>
         {open && (
           <motion.div
+            ref={panel}
             initial={{ opacity: 0, y: opensUp ? 4 : -4, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: opensUp ? 3 : -3, scale: 0.98 }}
             transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
             style={{ transformOrigin: opensUp ? 'bottom right' : 'top left' }}
-            className={`ovis-pop-panel absolute z-50 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl p-3 ${
-              opensUp ? 'bottom-full right-0 mb-2' : 'left-0 top-full mt-2'
+            className={`ovis-pop-panel absolute z-50 w-72 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-2xl p-3 ${
+              opensUp ? 'bottom-full mb-2' : 'left-0 top-full mt-2'
             }`}
           >
             <div className="mb-2.5 flex items-center justify-between">

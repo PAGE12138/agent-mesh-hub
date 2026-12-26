@@ -80,7 +80,7 @@ export function makeQuiz(s: StudySession, c: StudyContext, questions?: Pick<Quiz
 
 export function showQuiz(s: StudySession) {
   return ['**当日测评 · 100 分**　通过线 ' + (s.passMark ?? 80) + ' 分', ...s.quiz.map((q, i) =>
-    (i + 1) + '. ' + q.prompt + '（' + q.points + ' 分' + (s.answers[i + 1] ? '，已答' : '') + '）'),
+    (i + 1) + '. ' + q.prompt + '（' + q.points + ' 分' + (s.answers[i + 1]?.trim() === '跳过' ? '，已跳过' : s.answers[i + 1]?.trim() ? '，已答' : '') + '）'),
   '', '在答题区逐题作答并交卷，也可以在对话中按题号分次回答。'].join('\n');
 }
 

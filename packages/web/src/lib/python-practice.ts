@@ -47,7 +47,7 @@ export function listPythonQuestions(messages: ChatMessageRecord[]) {
 }
 
 export function questionPosition(questions: ChatMessageRecord[], selectedId: string) {
-  if (!questions.length) return -1;
+  if (selectedId === 'free' || !questions.length) return -1;
   const selected = selectedId ? questions.findIndex(question => question.id === selectedId) : -1;
   return selected >= 0 ? selected : questions.length - 1;
 }

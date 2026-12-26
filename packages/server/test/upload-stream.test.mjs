@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 import Fastify from 'fastify';
-import { createMessageDecoder, createMessageEncoder } from '@agenthub/shared';
+import { createDelegationDecoder, createDelegationEncoder, createMessageDecoder, createMessageEncoder } from '@agenthub/shared';
 import { HubStore } from '../dist/db/store.js';
 import { cleanupOrphanUploads } from '../dist/upload-cleanup.js';
 import { hubEvents } from '../dist/events.js';
@@ -287,14 +287,58 @@ test('SSE deltas require opt-in and a fresh connection starts with a snapshot', 
     hubEvents.broadcast('message.updated', initial);
     assert.deepEqual((await legacy()).payload, initial);
     assert.deepEqual((await modern()).payload, initial);
-    const fresh = await connect('?delta=1');
+    const fresh = await connect('?delta=1&delegationDelta=1');
     const next = { ...initial, content: initial.content + ' added' };
     hubEvents.broadcast('message.updated', next);
     assert.deepEqual((await legacy()).payload, next);
     assert.equal((await modern()).payload.append, ' added');
     assert.deepEqual((await fresh()).payload, next);
+    const peer = { id: initial.id, status: 'running', resultText: '开始', steps: [] };
+    hubEvents.broadcast('delegation.updated', peer);
+    for (const receive of [legacy, modern, fresh]) assert.deepEqual((await receive()).payload, peer);
+    const reconnected = await connect('?delegationDelta=1');
+    const update = { ...peer, resultText: '开始检查' };
+    hubEvents.broadcast('delegation.updated', update);
+    for (const receive of [legacy, modern, reconnected]) assert.deepEqual((await receive()).payload, update);
+    assert.deepEqual((await fresh()).payload, { id: peer.id, status: 'running', offset: 2, append: '检查' });
   } finally {
     controller.abort();
     app.server.closeAllConnections();
+  }
+});
+
+test('delegation deltas restore every update and cut repeated SSE bytes by at least 90%', t => {
+  const { db, chat } = setup(t);
+  const task = db.createDelegation({ conversationId: chat.id, parentMessageId: '', fromNodeId: 'mock',
+    fromAgent: 'codex', toNodeId: 'mock', toAgent: 'agy', prompt: 'fixture' });
+  const steps = Array.from({ length: 5 }, (_, i) => ({
+    id: 's' + i, kind: 'tool', title: 'check', status: 'done', ts: 1, detail: 'x'.repeat(800),
+  }));
+  const encode = createDelegationEncoder();
+  const decode = createDelegationDecoder();
+  const sse = payload => 'data: ' + JSON.stringify({ type: 'delegation.updated', payload, ts: Date.now() }) + '\n\n';
+  let bytes = 0, full = 0;
+  for (let i = 1; i <= 256; i++) {
+    const current = { ...task, steps, resultText: 'x'.repeat(1024 * i) };
+    const frame = encode(current);
+    full += Buffer.byteLength(sse(current));
+    bytes += Buffer.byteLength(sse(frame));
+    assert.deepEqual(decode(JSON.parse(JSON.stringify(frame))), current);
+    assert.equal('resultText' in frame, (i - 1) % 32 === 0);
+  }
+  assert.ok(bytes < full * 0.1, JSON.stringify({ bytes, full }));
+  const rewrite = { ...task, resultText: '正文改写', steps };
+  assert.equal(encode(rewrite), rewrite);
+  assert.deepEqual(decode(rewrite), rewrite);
+  const cleared = { ...rewrite, steps: [] };
+  assert.deepEqual(decode(encode(cleared)), cleared);
+  const delta = encode({ ...cleared, resultText: '正文改写后' });
+  assert.equal(createDelegationDecoder()(delta), null);
+  assert.equal(decode({ ...delta, offset: 0 }), null);
+  assert.equal(decode(delta), null);
+  for (const status of ['done', 'error']) {
+    const final = { ...cleared, status, error: status === 'error' ? 'offline' : null };
+    assert.deepEqual(decode(encode(final)), final);
+    assert.equal(encode(rewrite), rewrite);
   }
 });

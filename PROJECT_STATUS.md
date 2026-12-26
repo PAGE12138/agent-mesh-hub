@@ -751,3 +751,23 @@ agent-mesh-hub/
 - **Changes**: 新增 `packages/web/src/lib/python-practice.ts`，集中题目识别、题目位置回退和草稿存储。更新 `packages/web/src/components/AgentPythonPanel.tsx`，修复历史题目被淘汰后空题、首题“上一题”误切自由练习和重复提交竞态，并在 `sessionStorage` 不可用时保留当前页草稿。更新 `packages/web/src/index.css`，为 Studio Paper Light 补齐 Python 关键字、字符串、内置函数、数字和注释的高对比度颜色。新增 `packages/web/test/python-practice.test.mjs` 覆盖这些逻辑。
 - **Verification**: `npm run build` 通过。全量 `node --test packages/server/test/*.test.mjs packages/web/test/*.test.mjs` 通过 143 项，2 项 Python 集成因隔离容器缺少 `python3` 跳过，0 失败。新增答题区回归 3 项通过，`git diff --check` 通过。全仓测试中出现已有的 Vite WebSocket `Port 24678 is already in use` 提示，但测试进程最终成功退出。
 - **Open items**: 仍需在 Linux Hub 运行真实 Python/seccomp、检查真实 Agent 出题和批改，并在 Hub 做最终生产构建与双主题浏览器验收。未访问设备、生产数据，未部署或重启。
+
+### 2026-12-26 | Codex (GPT-6) | 左侧工作区笔记
+- 更新 `packages/shared/src/index.ts`、`packages/server/src/{db/schema.sql,db/store.ts,routes/api.ts,routes/workspace-notes.ts}`、`packages/web/src/{App.tsx,api.ts,components/WorkspaceNotes.tsx,lib/workspace-notes.ts}`、前后端 `test/workspace-notes.test.mjs`、README 和 HANDOFF。按工作区 ID 存储多篇纯文本笔记，按需读取，支持搜索、自动保存、版本冲突另存、移除前确认。
+- Node 22.24.0，三包源码映射 `tsc --noEmit` 与 `git diff --check` 通过。仅叠加笔记的 `1f39e81` 快照串行源码回归 154/156 通过，含并行改动的工作区 160/162 通过，两轮均 0 失败、2 项缺 Python 3 跳过，笔记用例 11/11。首次快照零上下文提取导致 JSX 错位，改用带上下文补丁复测通过。早期全仓运行的 Vite 端口提示在最终串行复测未再出现。
+- 临时 SQLite 验证旧库升级、重开和独立删除。Chromium 回环双主题 1440×900、360×800、320×568 通过延迟保存、聊天草稿保留、双标签冲突另存、超长粘贴、断网重试和离线放弃等检查。笔记按工作区一次性加载，未保存草稿仅驻内存。保留并行改动，未访问远端或运行库，未部署、推送或做 Hub 生产构建。
+
+### 2026-12-26 | Codex (GPT-6) | 前端输入、上传、窄屏菜单、协同草稿与增量传输
+- 更新 `packages/web/src/{App.tsx,store.ts,pages/{ChatPage,FleetPage}.tsx,lib/{keyboard,draft-uploads,use-popover-bounds,mesh,mesh-drafts}.ts}`、五个聊天选择菜单、输入与协同组件（详见 HANDOFF 第 2 节）。保护输入法选词，按对话排入上传文件，修复菜单越界，在本标签页恢复追问与重试编号。更新 `packages/shared/src/{index,message-stream}.ts`、`packages/server/src/routes/api.ts`、服务端 upload-stream 和前端 chat-pages、chat-queues、mesh 测试、README、HANDOFF。保留并行工作区笔记改动。
+- Node 22.24.0，三包源码映射类型检查与空白检查通过。仅叠加本轮的快照 149/151 通过，工作区串行回归 160/162 通过，均 0 失败，缺 Python 3 各跳过 2 项。Chromium 深浅双主题验证四种宽度、长名称、缩放、缓存、模拟输入法、上传上限和中断刷新后手动重试。协同 SSE 同一 256 帧样例减少 96.26%，全量兼容、改写、步骤变化、重连及终态通过。
+- 禁用会话存储时仅保留内存追问草稿，上传中刷新不会续传。真实软键盘、设备及生产包待获准的 Hub 环境验证。本轮未访问运行库、部署、重启或推送。
+
+### 2026-12-26 | Codex (GPT-6) | 学习区续答、试跑反馈和测评补答
+- 更新 packages/web/src/pages/ChatPage.tsx 的 sendStudy 和练习入口，components/StudyPanel.tsx 的 RunOutput、QuizForm 和题目选择，新增 packages/web/src/lib/study-practice.ts 的 quizProgress、practiceFeedback。更新 packages/web/src/components/AgentPythonPanel.tsx、packages/web/src/lib/python-practice.ts 的自由练习入口和定位、packages/server/src/learning/assessment.ts 的 showQuiz、packages/web/test/python-practice.test.mjs 和 docs/learning.md。同步 HANDOFF。
+- 三包源码映射 tsc --noEmit 通过。首次测试因 Vite 已关闭报 transport was disconnected，调整测试模块加载顺序后练习测试 6/6，串行全仓 163/165 通过，0 失败、2 项因缺 Python 3 跳过。Chromium 深浅主题、临时课程和模拟导师跑通继续练习、提示、改错重交、切题、手机刷新、跳过补答和交卷。
+- 仅容器验证，未执行生产构建、部署或重启。练习草稿和选题按当前标签页保存。保留工作区笔记和其他并行改动。
+
+### 2026-12-26 | Codex (GPT-6) | 提交并推送工作区全部改动
+- **Changes**: 汇总当前工作区的应用代码、测试、文档、交接记录和本次 AI Worklog，准备提交到 `origin/main`。
+- **Verification**: `npm run build` 通过；`node --test packages/server/test/*.test.mjs packages/web/test/*.test.mjs` 通过 163 项，跳过 2 项，0 失败；`git diff --check` 通过。
+- **Notes / Next**: 当前隔离容器未连接真实设备，下一步将把本次全部改动提交并推送到 GitHub `origin/main`。

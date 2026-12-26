@@ -1,3 +1,4 @@
+import { isComposing } from '../lib/keyboard';
 import { useEffect, useState } from 'react';
 import { ArrowUp, Folder, FolderPlus, GraduationCap, Loader2, Server } from 'lucide-react';
 import type { AgentType, RemoteDirEntry } from '@agenthub/shared';
@@ -176,6 +177,7 @@ export function WorkspaceModal({ open, onClose }: { open: boolean; onClose: () =
               value={currentPath}
               onChange={(e) => setCurrentPath(e.target.value)}
               onKeyDown={(e) => {
+                if (isComposing(e.nativeEvent)) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   if (selectedNode) void browse(selectedNode.id, currentPath);

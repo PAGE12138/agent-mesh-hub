@@ -1,4 +1,4 @@
-import { createMessageDecoder, LOCAL_STUDY_NODE, type WorkspaceRecord } from '@agenthub/shared';
+import { createDelegationDecoder, createMessageDecoder, LOCAL_STUDY_NODE, type WorkspaceRecord } from '@agenthub/shared';
 import { useShallow } from 'zustand/react/shallow';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
@@ -13,6 +13,7 @@ import {
   History,
   MessageSquare,
   Moon,
+  NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
   Pin,
@@ -25,13 +26,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { AgentType, ApprovalRecord, ConversationRecord, DelegationRecord, NodeCapacity, NodeRecord } from '@agenthub/shared';
+import type { AgentType, ApprovalRecord, ConversationRecord, NodeCapacity, NodeRecord } from '@agenthub/shared';
 import { api } from './api';
 import { createChatEventBuffer } from './lib/chat-events';
 import { useAppStore, watchQueues, type NavTab } from './store';
 import { ConversationRow, type ConversationActions } from './components/ConversationRow';
 import { SheepLogo } from './components/SheepLogo';
-import { Button, ToastBanner } from './components/ui/primitives';
+import { Button, Modal, ToastBanner } from './components/ui/primitives';
 import { useDeferredPanel } from './lib/use-deferred-panel';
 import { ChatPage } from './pages/ChatPage';
 
@@ -42,6 +43,7 @@ const QuickConnectModal = lazy(() =>
 );
 const loadRemoteHistory = () => import('./components/RemoteHistoryModal').then(m => m.RemoteHistoryModal);
 const WorkspaceModal = lazy(() => import('./components/WorkspaceModal').then((m) => ({ default: m.WorkspaceModal })));
+const loadWorkspaceNotes = () => import('./components/WorkspaceNotes').then(m => m.WorkspaceNotes);
 
 const NAV_ITEMS: { key: NavTab; label: string; icon: typeof MessageSquare }[] = [
   { key: 'chat', label: '对话', icon: MessageSquare },
@@ -95,6 +97,9 @@ export function App() {
 
   const [connectOpen, setConnectOpen] = useState(false);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [notesWorkspace, setNotesWorkspace] = useState<WorkspaceRecord | null>(null);
+  const closeNotes = useCallback(() => setNotesWorkspace(null), []);
+  const WorkspaceNotes = useDeferredPanel(!!notesWorkspace, loadWorkspaceNotes, closeNotes);
   const [historyOpen, setHistoryOpen] = useState(false);
   const RemoteHistoryModal = useDeferredPanel(historyOpen, loadRemoteHistory, setHistoryOpen);
   const [historyTarget, setHistoryTarget] = useState<{ nodeId?: string; agent?: AgentType }>({});
@@ -117,6 +122,7 @@ export function App() {
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null);
   const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
+  const [removeWithNotes, setRemoveWithNotes] = useState<{ workspace: WorkspaceRecord; count: number } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const openConnect = useCallback(() => setConnectOpen(true), []);
   const openMobileMenu = useCallback(() => setMobileMenuOpen(true), []);
@@ -145,6 +151,19 @@ export function App() {
       window.removeEventListener('keydown', onKey);
     };
   }, [moveMenu]);
+
+  const removeWorkspace = async (ws: WorkspaceRecord, deleteNotes = false) => {
+    setRemoveWithNotes(null);
+    try {
+      await api.deleteWorkspace(ws.id, deleteNotes);
+      removeWorkspaceLocal(ws.id);
+      showToast(`已移除工作区 ${ws.name}`);
+    } catch (err) {
+      const count = (err as { data?: { remainingNotes?: number } }).data?.remainingNotes;
+      if (count) setRemoveWithNotes({ workspace: ws, count });
+      else showToast(`移除失败: ${(err as Error).message}`);
+    }
+  };
 
   const moveChatToWorkspace = async (chatId: string, targetWorkspaceId: string | null) => {
     const conv = conversations.find((x) => x.id === chatId);
@@ -183,12 +202,14 @@ export function App() {
 
   useEffect(() => {
     void refreshAll();
-    const es = new EventSource('/api/events?delta=1');
+    const es = new EventSource('/api/events?delta=1&delegationDelta=1');
     let decode = createMessageDecoder();
+    let decodeDelegation = createDelegationDecoder();
     const buffer = createChatEventBuffer();
 
     es.onopen = () => {
       decode = createMessageDecoder();
+      decodeDelegation = createDelegationDecoder();
       buffer.reset();
       if (hasConnectedOnceRef.current) {
         void refreshAll();
@@ -212,7 +233,10 @@ export function App() {
           const payload = decode(msg.payload as Parameters<typeof decode>[0]);
           if (payload) buffer.message(payload);
         }
-        if (msg.type === 'delegation.updated') buffer.delegation(msg.payload as DelegationRecord);
+        if (msg.type === 'delegation.updated') {
+          const payload = decodeDelegation(msg.payload as Parameters<typeof decodeDelegation>[0]);
+          if (payload) buffer.delegation(payload);
+        }
         if (msg.type === 'approval.updated') upsertApprovalLocal(msg.payload as ApprovalRecord);
       } catch {}
     };
@@ -677,6 +701,18 @@ export function App() {
                           )}
                         </button>
                         <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            aria-label={`${ws.name} 的工作区笔记`}
+                            title="工作区笔记"
+                            className="shrink-0 whitespace-nowrap rounded p-1 text-zinc-400 transition-colors hover:bg-white/[0.1] hover:text-zinc-100 cursor-pointer"
+                            onClick={() => {
+                              setNotesWorkspace(ws);
+                              closeMobileMenu();
+                            }}
+                          >
+                            <NotebookPen className="h-3.5 w-3.5" />
+                          </button>
                           {ws.nodeId !== LOCAL_STUDY_NODE && (
                             <button
                               type="button"
@@ -712,20 +748,14 @@ export function App() {
                           <button
                             type="button"
                             aria-label={confirmDeleteWsId === ws.id ? `确认移除 ${ws.name}` : `移除工作区 ${ws.name}`}
-                            onClick={async () => {
+                            onClick={() => {
                               if (confirmDeleteWsId !== ws.id) {
                                 setConfirmDeleteWsId(ws.id);
                                 setTimeout(() => setConfirmDeleteWsId((cur) => (cur === ws.id ? null : cur)), 3200);
                                 return;
                               }
                               setConfirmDeleteWsId(null);
-                              try {
-                                await api.deleteWorkspace(ws.id);
-                                removeWorkspaceLocal(ws.id);
-                                showToast(`已移除工作区 ${ws.name}`);
-                              } catch (err) {
-                                showToast(`移除失败: ${(err as Error).message}`);
-                              }
+                              void removeWorkspace(ws);
                             }}
                             title={confirmDeleteWsId === ws.id ? '再次点击确认移除' : '移除工作区'}
                             className={`rounded transition-all cursor-pointer ${
@@ -873,6 +903,22 @@ export function App() {
       </main>
 
       {tab === 'chat' && MeshDrawer && <MeshDrawer />}
+      {notesWorkspace && WorkspaceNotes && (
+        <WorkspaceNotes key={notesWorkspace.id} workspace={notesWorkspace} onClose={closeNotes} />
+      )}
+      {removeWithNotes && (
+        <Modal open title="移除工作区" onClose={() => setRemoveWithNotes(null)} maxWidth="max-w-sm">
+          <p className="break-words text-sm leading-6 text-zinc-300">
+            「{removeWithNotes.workspace.name}」中的 {removeWithNotes.count} 篇笔记将一并删除。对话会保留。
+          </p>
+          <div className="mt-5 flex justify-end gap-2">
+            <Button onClick={() => setRemoveWithNotes(null)}>取消</Button>
+            <Button variant="danger" onClick={() => void removeWorkspace(removeWithNotes.workspace, true)}>
+              移除并删除笔记
+            </Button>
+          </div>
+        </Modal>
+      )}
       <Suspense fallback={null}>
         {connectOpen && <QuickConnectModal open={connectOpen} onClose={() => setConnectOpen(false)} />}
         {workspaceModalOpen && <WorkspaceModal open={workspaceModalOpen} onClose={() => setWorkspaceModalOpen(false)} />}

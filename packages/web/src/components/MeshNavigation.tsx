@@ -1,3 +1,4 @@
+import { isComposing } from '../lib/keyboard';
 import { memo, useLayoutEffect, useMemo, useRef } from 'react';
 import { ArrowRight, CheckCircle2, Hourglass, Loader2, Monitor, Search, Square, User, X, XCircle } from 'lucide-react';
 import type { DelegationRecord, DelegationSummary, NodeRecord, QueuedRun } from '@agenthub/shared';
@@ -103,7 +104,7 @@ export const MeshIndex = memo(function MeshIndex({ rows, names, waiting, counts,
           <input aria-label="搜索协同记录" maxLength={512} value={filter.query} placeholder="搜索任务、回复或设备"
             onChange={e => onFilter({ ...filter, query: e.target.value })}
             onKeyDown={e => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (isComposing(e.nativeEvent)) return;
               if (e.key === 'Enter') {
                 if (history.loading) submit.current = filter;
                 else if (rows.length) onJump(rows[rows.length - 1].id);

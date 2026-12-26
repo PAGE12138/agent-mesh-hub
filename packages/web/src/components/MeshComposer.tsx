@@ -1,3 +1,4 @@
+import { isComposing } from '../lib/keyboard';
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { ArrowUp, CornerUpLeft, Loader2 } from 'lucide-react';
 import { api } from '../api';
@@ -22,7 +23,7 @@ export function MeshComposer({
   const { key, nodeName, nodeId, agent } = target;
   const notify = draft?.notify ?? true;
   const peer = draft?.peers[key];
-  const pending = peer?.pending;
+  const pending = peer?.sending ? undefined : peer?.pending;
   const targetIndex = targets.indexOf(target);
   const text = peer?.text ?? '';
   const sending = peer?.sending ?? false;
@@ -44,7 +45,7 @@ export function MeshComposer({
     if (!pending && !text.trim()) return;
     const attempt = pending ?? meshAttempt(text, notify, peer?.retry);
     inFlight.current.add(key);
-    edit({ kind: 'send', key });
+    edit({ kind: 'send', key, attempt });
     onSend();
     try {
       const { delegation } = await api.sendDelegationMessage(chatId, {
@@ -112,7 +113,7 @@ export function MeshComposer({
           <textarea ref={input} rows={1} value={text} aria-label={`给 ${nodeName} / ${agent} 追问`}
             onChange={e => edit({ kind: 'edit', key, text: e.target.value })}
             onKeyDown={e => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+              if (e.key === 'Enter' && !e.shiftKey && !isComposing(e.nativeEvent)) {
                 e.preventDefault();
                 void send();
               }

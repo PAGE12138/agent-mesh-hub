@@ -1,3 +1,4 @@
+import { isComposing } from '../lib/keyboard';
 import { lazy, memo, useMemo, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import {
@@ -461,6 +462,7 @@ export const UserMessageBlock = memo(function UserMessageBlock({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
+              if (isComposing(e.nativeEvent)) return;
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
                 void handleSave();

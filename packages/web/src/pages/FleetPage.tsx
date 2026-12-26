@@ -1,3 +1,4 @@
+import { isComposing } from '../lib/keyboard';
 import { lazy, memo, Suspense, useState } from 'react';
 import { motion } from 'motion/react';
 import { Check, Cpu, Lock, Minus, PanelLeftOpen, Pencil, PlugZap, Plus, Radar, RefreshCw, Rocket, Server, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
@@ -68,6 +69,7 @@ function ConcurrencyControl({ node }: { node: NodeRecord }) {
             onChange={e => { if (/^\d*$/.test(e.target.value)) setDraft(e.target.value); }}
             onBlur={() => { if (draft !== null) void save(Number(draft)); }}
             onKeyDown={e => {
+              if (isComposing(e.nativeEvent)) return;
               if (e.key === 'Enter') e.currentTarget.blur();
               if (e.key === 'Escape') setDraft(null);
               if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
@@ -346,6 +348,7 @@ export const FleetPage = memo(function FleetPage({
                               onChange={(e) => setRenameDraft(e.target.value)}
                               onBlur={() => void commitNodeRename(node)}
                               onKeyDown={(e) => {
+                                if (isComposing(e.nativeEvent)) return;
                                 if (e.key === 'Enter') void commitNodeRename(node);
                                 if (e.key === 'Escape') setRenamingNodeId(null);
                               }}

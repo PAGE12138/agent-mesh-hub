@@ -44,6 +44,17 @@ CREATE TABLE IF NOT EXISTS workspaces (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS workspace_notes (
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_notes_recent ON workspace_notes(workspace_id, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS study_sessions (
   root TEXT PRIMARY KEY,
   session_json TEXT NOT NULL

@@ -1,3 +1,5 @@
+import { usePopoverBounds } from '../lib/use-popover-bounds';
+import { isComposing } from '../lib/keyboard';
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowUp, BookmarkPlus, Check, ChevronDown, Folder, Loader2 } from 'lucide-react';
@@ -40,6 +42,7 @@ export function FolderPickerPopover({
   const [loading, setLoading] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
   const requestId = useRef(0);
+  const panel = usePopoverBounds(open && !projectPath, 'bottom');
   useEscapeKey(open, () => setOpen(false));
   useEffect(() => onOpenChange?.(open), [onOpenChange, open]);
 
@@ -104,7 +107,7 @@ export function FolderPickerPopover({
   };
 
   return (
-    <div ref={ref} className="relative min-w-0">
+    <div ref={ref} className="relative min-w-0 max-w-full">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -123,6 +126,7 @@ export function FolderPickerPopover({
       <AnimatePresence>
         {open && (
           <motion.div
+            ref={panel}
             initial={{ opacity: 0, y: -4, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -3, scale: 0.98 }}
@@ -155,7 +159,7 @@ export function FolderPickerPopover({
                             <Folder className="h-3 w-3 text-sky-400" />
                             <span className="truncate">{ws.name}</span>
                             {wsNode?.name && (
-                              <span className="text-[11px] text-zinc-500">{wsNode.name}</span>
+                              <span className="truncate text-[11px] text-zinc-500">{wsNode.name}</span>
                             )}
                           </div>
                           <div className="font-mono-code truncate text-[11px] text-zinc-500">{ws.path}</div>
@@ -171,13 +175,13 @@ export function FolderPickerPopover({
             {/* Live SSH Directory Browser on CURRENT Agent's Server */}
             <div className="space-y-2 border-t border-white/[0.07] pt-2.5">
               <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span>{currentNode?.name || nodeId}</span>
+                <span className="truncate">{currentNode?.name || nodeId}</span>
                 {loading && <Loader2 className="h-3 w-3 animate-spin" />}
               </div>
 
               <div className="flex items-center gap-1.5">
                 <Input
-                  className="font-mono-code h-8 text-xs"
+                  className="font-mono-code h-8 min-w-0 text-xs"
                   aria-label="工作目录路径"
                   value={browsePath}
                   onChange={(e) => {
@@ -186,6 +190,7 @@ export function FolderPickerPopover({
                     setBrowsePath(e.target.value);
                   }}
                   onKeyDown={(e) => {
+                    if (isComposing(e.nativeEvent)) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       void loadDir(browsePath);

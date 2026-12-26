@@ -1,3 +1,4 @@
+import { isComposing } from '../lib/keyboard';
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import { Check, CheckCircle2, Loader2, ShieldAlert, ShieldCheck, X, XCircle } from 'lucide-react';
@@ -113,6 +114,7 @@ export function ApprovalCard({
               placeholder="可选：说明拒绝原因或替代要求，将反馈给 Agent..."
               className="h-8 min-w-0 flex-1 text-xs"
               onKeyDown={(e) => {
+                if (isComposing(e.nativeEvent)) return;
                 if (e.key === 'Enter') void handleDecide('deny');
               }}
             />

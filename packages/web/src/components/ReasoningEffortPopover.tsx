@@ -1,3 +1,4 @@
+import { usePopoverBounds } from '../lib/use-popover-bounds';
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Brain, Check, ChevronDown } from 'lucide-react';
@@ -41,6 +42,7 @@ export function ReasoningEffortPopover({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  const panel = usePopoverBounds(open, placement);
   useEscapeKey(open, () => setOpen(false));
 
   useEffect(() => {
@@ -69,6 +71,7 @@ export function ReasoningEffortPopover({
     <div ref={ref} className="relative">
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         title="设置当前对话的思考推理强度"
         className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 text-xs transition-colors cursor-pointer ${
@@ -89,13 +92,14 @@ export function ReasoningEffortPopover({
       <AnimatePresence>
         {open && (
           <motion.div
+            ref={panel}
             initial={{ opacity: 0, y: opensUp ? 4 : -4, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: opensUp ? 3 : -3, scale: 0.98 }}
             transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
             style={{ transformOrigin: opensUp ? 'bottom right' : 'top left' }}
-            className={`ovis-pop-panel absolute z-50 w-44 overflow-hidden rounded-2xl p-1.5 ${
-              opensUp ? 'bottom-full right-0 mb-2' : 'left-0 top-full mt-2'
+            className={`ovis-pop-panel absolute z-50 w-44 overflow-y-auto overscroll-contain rounded-2xl p-1.5 ${
+              opensUp ? 'bottom-full mb-2' : 'left-0 top-full mt-2'
             }`}
           >
             <div className="px-2 py-1 text-[11px] font-medium text-zinc-500">推理强度</div>

@@ -101,7 +101,7 @@ export function meshRoutes(rows: DelegationSummary[], waiting: WaitingPeers) {
 
 // Drafts live above the modal so closing it or receiving a late POST response
 // cannot move text between conversations or between agents on the same node.
-interface MeshAttempt {
+export interface MeshAttempt {
   requestId: string;
   prompt: string;
   notifyPrimary: boolean;
@@ -133,7 +133,7 @@ export type MeshEdit =
   | { kind: 'edit'; key: string; text: string }
   | { kind: 'finish'; key: string; text: string; retry?: MeshAttempt }
   | { kind: 'dismiss'; key: string }
-  | { kind: 'send'; key: string };
+  | { kind: 'send'; key: string; attempt: MeshAttempt };
 
 export function editMeshDraft(state: Record<string, MeshDraft>, action: MeshEdit & { chatId: string }) {
   const chat: MeshDraft = state[action.chatId] ?? { peers: {} };
@@ -143,7 +143,7 @@ export function editMeshDraft(state: Record<string, MeshDraft>, action: MeshEdit
   const previous = chat.peers[key] ?? { text: '', sending: false };
   let peer: PeerDraft;
   if (action.kind === 'send') {
-    peer = { sending: true, text: previous.pending ? previous.text : '' };
+    peer = { sending: true, text: previous.pending ? previous.text : '', pending: action.attempt };
   } else if (action.kind === 'dismiss') {
     peer = { sending: false, text: previous.text };
   } else if (action.kind === 'edit') {

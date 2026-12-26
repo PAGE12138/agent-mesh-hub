@@ -1,3 +1,4 @@
+import { isComposing } from '../lib/keyboard';
 import { memo } from 'react';
 import { FolderInput, Hourglass, Loader2, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
 import type { AgentType } from '@agenthub/shared';
@@ -105,6 +106,7 @@ export const ConversationRow = memo(function ConversationRow({
               onChange={(e) => actions.rename(id, e.target.value)}
               onBlur={() => actions.commit(id, renameDraft)}
               onKeyDown={(e) => {
+                if (isComposing(e.nativeEvent)) return;
                 if (e.key === 'Enter') actions.commit(id, renameDraft);
                 if (e.key === 'Escape') actions.rename(null, '');
               }}

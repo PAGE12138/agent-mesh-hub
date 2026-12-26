@@ -65,6 +65,7 @@ export function AgentPythonPanel({ chatId, messages, busy, send, close }: Props)
           {question ? '第 ' + (current + 1) + ' / ' + questions.length + ' 题' : '自由练习'}
           <Button size="sm" variant="ghost" aria-label="下一题" disabled={current >= questions.length - 1}
             onClick={() => current < questions.length - 1 && select(questions[current + 1].id)}><ChevronRight className="h-4 w-4" /></Button>
+          {question && <Button size="sm" variant="ghost" className="ml-auto" onClick={() => select('free')}>自由练习</Button>}
         </div>
       )}
       {question && <details open key={question.id} className="shrink-0 text-sm text-zinc-200">
@@ -72,7 +73,7 @@ export function AgentPythonPanel({ chatId, messages, busy, send, close }: Props)
         <div className="mt-2 max-h-[22dvh] overflow-y-auto whitespace-pre-wrap break-words leading-relaxed">{question.content.replace('【Python 练习】', '').trim()}</div>
       </details>}
       {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
-      <Answer key={draftKey} draftKey={draftKey} chatId={chatId} question={question?.content} busy={busy} submit={submit} />
+      <Answer key={draftKey} draftKey={draftKey} chatId={chatId} question={question?.content} busy={busy || sending} submit={submit} />
     </aside>
   );
 }

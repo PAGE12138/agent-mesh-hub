@@ -1,3 +1,4 @@
+import { isComposing } from '../lib/keyboard';
 import { useMemo, useRef, type KeyboardEvent } from 'react';
 import hljs from 'highlight.js/lib/core';
 import python from 'highlight.js/lib/languages/python';
@@ -15,9 +16,10 @@ export function PythonEditor({ value, change, readOnly, run, className }: {
   const html = useMemo(() => syntax.highlight(value, { language: 'python' }).value, [value]);
   const lines = value.split('\n').length;
   function edit(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (isComposing(e.nativeEvent)) return;
     const leave = releaseTab.current && e.key === 'Tab';
     releaseTab.current = e.key === 'Escape';
-    if (leave || readOnly || e.nativeEvent.isComposing || e.altKey) return;
+    if (leave || readOnly || e.altKey) return;
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && run) {
       e.preventDefault();
       if (value.trim()) run();
