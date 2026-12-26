@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Lightbulb, Loader2, Play, X } from 'lucide-react';
 import type { StudyAction, StudyExercise, StudyOverview, StudyRun } from '@agenthub/shared';
 import { api } from '../api';
+import { PythonEditor } from './PythonEditor';
 import { Button } from './ui/primitives';
 
 type Send = (action: StudyAction) => void;
@@ -26,21 +27,6 @@ function useDraft(key: string, initial: string) {
     setValue(next);
     try { sessionStorage.setItem(key, next); } catch { /* keep the in-memory draft */ }
   }] as const;
-}
-
-function indent(event: KeyboardEvent<HTMLTextAreaElement>, change: (next: string) => void) {
-  if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  const el = event.currentTarget;
-  const line = el.value.slice(0, el.selectionStart).split('\n').at(-1) || '';
-  const spaces = line.match(/^ */)?.[0] || '';
-  if (event.key === 'Tab') {
-    event.preventDefault();
-    el.setRangeText('    ', el.selectionStart, el.selectionEnd, 'end');
-  } else if (event.key === 'Enter' && (spaces || line.trimEnd().endsWith(':'))) {
-    event.preventDefault();
-    el.setRangeText('\n' + spaces + (line.trimEnd().endsWith(':') ? '    ' : ''), el.selectionStart, el.selectionEnd, 'end');
-  } else return;
-  change(el.value);
 }
 
 function RunOutput({ run, task }: { run: StudyRun; task: StudyExercise }) {
@@ -104,13 +90,14 @@ function Editor({ task, workspaceId, busy, send }: Pick<PanelProps, 'workspaceId
         ))}
         {task.requirements.map((r, i) => <p key={i} className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-zinc-400">{r}</p>)}
       </div>
-      <label className={label}>
-        <span>{python ? 'Python 3' : '我的回答'}</span>
-        <textarea className={field + (python ? ' font-mono-code' : '')} aria-label={python ? '练习代码' : '我的回答'}
-          rows={python ? 9 : 6} maxLength={16000} readOnly={running} value={answer} spellCheck={false}
-          autoCapitalize="off" autoCorrect="off" onKeyDown={python ? e => indent(e, change) : undefined}
-          placeholder={python ? '在这里写 Python 代码' : '用自己的话回答…'} onChange={e => change(e.target.value)} />
-      </label>
+      {python ? <PythonEditor className="h-64" value={answer} readOnly={running} change={change}
+        run={disabled ? undefined : () => void run()} /> : (
+        <label className={label}>
+          <span>我的回答</span>
+          <textarea className={field} aria-label="我的回答" rows={6} maxLength={16000} value={answer}
+            placeholder="用自己的话回答…" onChange={e => change(e.target.value)} />
+        </label>
+      )}
       {python && !task.fn && (
         <label className={label}>
           <span>预测输出</span>

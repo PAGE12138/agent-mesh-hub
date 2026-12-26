@@ -711,3 +711,43 @@ agent-mesh-hub/
 ### 2026-12-26 | Codex (GPT-6) | 汇总全部工作区改动发布至 GitHub
 - 汇总上述仪表、双主题、协同面板、学习模式和多对话性能改动，涉及 packages/server/src、packages/web/src、packages/web/test、README.md、HANDOFF.md 与本日志，共 35 个文件。
 - 已核对 GitHub main 基线 71a1bb6。三包源码映射类型检查、暂存区空白检查通过，串行源码回归 122 项通过，0 失败，缺少 Python 跳过 2 项。真实设备及 Python 集成验证待办，未部署或重启。
+
+### 2026-12-26 | Codex (GPT-6) | 核对学习工作区的两种入口
+- 更新 `README.md`、`docs/learning.md`、`HANDOFF.md` 和本日志，分开说明设备 Agent 带课和 Hub 本地答题、交卷流程，补充入口、示例和答题区显示条件。未改运行代码。
+- Node 22.24.0 源码映射运行 `packages/server/test/learning.test.mjs`，17 通过、0 失败，缺 Python 3 跳过 2 项。Fastify 注入、内存库与模拟连接验证同路径两类工作区、原对话开关及 Agent 和目录保持。31 个文档链接、21 项界面文字和 `git diff --check` 通过。
+- 仅在隔离容器核对。未构建或部署，真实设备、模型及 Python 运行仍待 Hub 验收。
+
+### 2026-12-26 | Codex (GPT-6) | 协同脉络后续四项优化评估
+- 在 `HANDOFF.md` 第 4 节记录优先级、复现条件与验收目标，更新本日志。基于 `fc01222`，保留并行学习文档改动，未修改应用代码。
+- 隔离容器 Node 22.24.0，源码映射串行运行服务端 chat-lifecycle、upload-stream 和前端 mesh、chat-pages 共 45 项，全部通过。内存 SQLite、Fastify 注入与模拟执行器另复现同编号追问执行两次、自动和手动回传重叠时主控收到两份。实测全局快照及前端缓存均可遗漏活动任务。模拟单连接 256 帧协同输出累计 34,899,712 字节。临时复现脚本在 `.git/ovis-next/`，不入库。
+- 四项均待实现。未运行生产构建、访问真实设备或运行库、部署或推送。
+
+### 2026-12-26 | Codex (GPT-6) | 设备学习对话的独立 Python 答题区
+- 新增 web/src/components/{AgentPythonPanel,PythonEditor}.tsx，更新 StudyPanel、ChatPage、index.css、web/src/api.ts、server/src/{learning/{chat,runner},routes/api}.ts、server/test/learning.test.mjs、README、docs/learning.md、HANDOFF 和本日志。设备学习对话支持出题、切题、草稿、标准输入、Hub 试跑和当前 Agent 批改。两种模式共用编辑器。
+- 三包源码映射类型检查通过。学习及前端源码回归 59 项，57 通过、0 失败、2 项缺 Python 跳过。Chromium 1320 和 360 宽度双主题、内存库及模拟 Agent 通过出题、缩进、高亮、刷新、切题、缺依赖提示、模拟试跑输出、提交及聊天草稿保护。
+- 尚需 Linux Hub 真实 Python、模型和生产构建验证。题目导航限于已加载消息，草稿在当前标签页。未部署。保留并行协同改动。
+
+### 2026-12-26 | Codex (GPT-6) | 协同追问防重复执行
+- 更新 `packages/server/src/{db/schema.sql,db/store.ts,chat/delegation-runner.ts,routes/api.ts}`、`packages/web/src/{api.ts,components/MeshComposer.tsx,lib/mesh.ts}`、`packages/server/test/chat-lifecycle.test.mjs`、`packages/web/test/mesh.test.mjs` 和 HANDOFF。原样重试复用请求编号，同一对话的编号与委派一起落库。相同编号参数冲突返回 409。
+- 修前并发测试得到两个委派 ID，修后通过。隔离容器三包源码映射 no-emit 通过，串行源码回归 129 项中 127 通过、0 失败、2 项因缺 Python 3 跳过。模拟丢失 HTTP 响应后重试只执行一次并自动回传一次，临时旧库迁移、唯一约束和重开通过。
+- 编号按委派记录保留。前端重试凭据随草稿保存在当前聊天页内存。保留并行学习改动。未做 Hub 构建、真实设备验证、部署或推送。
+
+### 2026-12-26 | Codex (GPT-6) | 主控回传去重
+- 更新 `packages/server/src/{db/schema.sql,db/store.ts,routes/api.ts}`、`packages/server/test/chat-lifecycle.test.mjs`、`packages/web/src/{api.ts,components/MeshDrawer.tsx}`、README、HANDOFF 和本日志。自动与手动回传共用按委派 ID 去重的调度逻辑。回传提问与关联记录同事务写入，重复点击提示已回传，停止清除待发任务。
+- Node 22.24.0 三包源码映射类型检查与空白检查通过。仅叠加本批的 `fc01222` 快照串行回归 128/130 通过，含并行改动的工作区 135/137 通过，两次均 0 失败，缺 Python 3 各跳过 2 项。回传用例 8/8，50 ms 重叠由两轮降至一轮。模拟旧库升级、20 个并发请求只启动一次、关闭、重开和回滚通过。首次浏览器等待记录超时，改为定位回传按钮后，独立快照及工作区 Chromium 深浅主题 1440×900、360×800 均通过运行中与刷新后重试。
+- 已写入的回传随对应提问保留，未发队列仅驻内存。旧版历史无委派关联，不猜测补录。仅使用容器内模拟执行器及临时库。Hub 生产构建和真实设备验证待办，未部署或推送。
+
+### 2026-12-26 | Codex (GPT-6) | 复查追问丢失响应与继续输入
+- 更新 `packages/web/src/{lib/mesh.ts,components/MeshComposer.tsx}`、`packages/web/test/mesh.test.mjs`、HANDOFF 和本日志。复现第一条已执行但响应丢失后，第一条与新输入拼接成另一条请求。现将待确认追问与新稿分开，保留原编号和回传设置，重试或忽略均保留新稿。
+- 20 个同编号请求以及丢失响应后有无新输入的模拟场景，分别只执行一次并自动回传一次。三包源码类型检查通过，串行源码回归 143/145 通过，0 失败，缺 Python 跳过 2 项。补充渲染断言时误匹配 disabled 样式，改查属性后协同测试 9/9 通过，git diff --check 通过。
+- 使用容器临时库与模拟执行器，未做浏览器、Hub 构建或实机验证。刷新或离开聊天页仍会清除内存草稿，未部署或推送。
+
+### 2026-12-26 | Codex (GPT-6) | 协同历史分页与检索
+- 更新 `packages/shared/src/index.ts`、`packages/server/src/{db/store.ts,routes/api.ts}`、`packages/web/src/{api.ts,store.ts,pages/ChatPage.tsx,components/{ChatMessageBlocks,MeshDrawer,MeshNavigation}.tsx,lib/{mesh,use-mesh-history}.ts}`、服务端 chat-lifecycle 与前端 chat-pages、mesh 测试及 README、HANDOFF。分离活动快照、当前对话目录和正文页。支持跨页检索、旧卡片定位、翻页重试和回滚清理，优先保留活动任务和当前对话的完成结果。
+- Node 22.24.0 三包源码映射类型检查和空白检查通过，串行源码回归 143/145 通过，0 失败，缺 Python 3 跳过 2 项。Chromium 双主题桌面和手机、内存 SQLite 与模拟执行器通过 321 条同时间戳分页、补页位移 0px、重连续页、过期检索、500 重试及 301 条其他记录后刷新重连和定向取消。
+- 目录大小与关键词扫描开销仍随当前对话历史增长。保留并行学习、追问和回传改动。仅容器验证，Hub 生产构建和真实设备验收待办，未部署或推送。
+
+### 2026-12-26 | Codex (GPT-6) | 复查并优化设备学习 Python 答题区
+- **Changes**: 新增 `packages/web/src/lib/python-practice.ts`，集中题目识别、题目位置回退和草稿存储。更新 `packages/web/src/components/AgentPythonPanel.tsx`，修复历史题目被淘汰后空题、首题“上一题”误切自由练习和重复提交竞态，并在 `sessionStorage` 不可用时保留当前页草稿。更新 `packages/web/src/index.css`，为 Studio Paper Light 补齐 Python 关键字、字符串、内置函数、数字和注释的高对比度颜色。新增 `packages/web/test/python-practice.test.mjs` 覆盖这些逻辑。
+- **Verification**: `npm run build` 通过。全量 `node --test packages/server/test/*.test.mjs packages/web/test/*.test.mjs` 通过 143 项，2 项 Python 集成因隔离容器缺少 `python3` 跳过，0 失败。新增答题区回归 3 项通过，`git diff --check` 通过。全仓测试中出现已有的 Vite WebSocket `Port 24678 is already in use` 提示，但测试进程最终成功退出。
+- **Open items**: 仍需在 Linux Hub 运行真实 Python/seccomp、检查真实 Agent 出题和批改，并在 Hub 做最终生产构建与双主题浏览器验收。未访问设备、生产数据，未部署或重启。

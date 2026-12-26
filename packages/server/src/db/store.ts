@@ -15,7 +15,9 @@ import type {
   ChatMessageRecord,
   ChatStep,
   ConversationRecord,
+  DelegationPage,
   DelegationRecord,
+  DelegationSummary,
   MentionRef,
   MessageUsage,
   ModelOption,
@@ -239,6 +241,8 @@ export class HubStore {
       'ALTER TABLE nodes ADD COLUMN max_concurrency INTEGER NOT NULL DEFAULT 1',
       'ALTER TABLE nodes ADD COLUMN mem_total_mb INTEGER',
       'ALTER TABLE nodes ADD COLUMN cpu_cores INTEGER',
+      'ALTER TABLE delegations ADD COLUMN request_id TEXT',
+      'ALTER TABLE delegations ADD COLUMN request_hash TEXT',
       'ALTER TABLE nodes ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE workspaces ADD COLUMN learning INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE message_requests ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0',
@@ -302,6 +306,7 @@ export class HubStore {
       'CREATE INDEX IF NOT EXISTS idx_conversations_workspace ON conversations(workspace_id) WHERE workspace_id IS NOT NULL',
       "CREATE INDEX IF NOT EXISTS idx_messages_has_attachments ON chat_messages(conversation_id) WHERE attachments_json <> '[]' AND attachments_json <> ''",
       'CREATE INDEX IF NOT EXISTS idx_message_requests_created ON message_requests(created_at)',
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_delegations_request ON delegations(conversation_id, request_id) WHERE request_id IS NOT NULL',
       'DROP INDEX IF EXISTS idx_messages_status',
       'DROP INDEX IF EXISTS idx_delegations_conv_status',
       'DROP INDEX IF EXISTS idx_conversations_updated',
@@ -1167,10 +1172,15 @@ export class HubStore {
     ).run(chatId, requestId, userId, assistantId, Date.now());
   }
 
+  hasPrimaryHandoff(delegationId: string): boolean {
+    return !!this.stmt('SELECT 1 FROM delegation_handoffs WHERE delegation_id = ?').get(delegationId);
+  }
+
   createMessage(input: {
     conversationId: string;
     role: 'user' | 'assistant';
     content: string;
+    handoffDelegationIds?: string[];
     attachments?: ChatAttachment[];
     mentions?: MentionRef[];
     steps?: ChatStep[];
@@ -1206,6 +1216,11 @@ export class HubStore {
         model,
         now,
       );
+      // Commit the entire batch with its prompt before broadcasting or starting the primary.
+      if (input.handoffDelegationIds?.length) {
+        const record = this.stmt('INSERT INTO delegation_handoffs (delegation_id, user_message_id) VALUES (?, ?)');
+        for (const delegationId of input.handoffDelegationIds) record.run(delegationId, id);
+      }
       this.stmt('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, input.conversationId);
     });
     return {
@@ -1358,11 +1373,86 @@ export class HubStore {
   }
 
   // ---------- Delegations ----------
-  listDelegations(limit = 60): DelegationRecord[] {
+  listDelegations(limit = 60, activeOnly = false): DelegationRecord[] {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 60)));
-    const rows = this.stmt('SELECT * FROM delegations ORDER BY started_at DESC LIMIT ?')
-      .all(safeLimit) as Record<string, unknown>[];
+    // Keep the legacy recent feed, plus any older tasks that can still be stopped.
+    const rows = this.stmt(`SELECT * FROM delegations WHERE rowid IN (
+      SELECT rowid FROM delegations WHERE status = 'running'
+      UNION SELECT rowid FROM (SELECT rowid FROM delegations ORDER BY started_at DESC, rowid DESC LIMIT ?)
+    ) ORDER BY started_at DESC, rowid DESC`).all(activeOnly ? 0 : safeLimit) as Record<string, unknown>[];
     return rows.map((r) => this.hydrateDelegationRow(r));
+  }
+
+  listDelegationIndex(conversationId: string): DelegationSummary[] {
+    // Only the command prefix and manual-stop markers are needed by the cards.
+    return this.stmt(`SELECT id, conversation_id AS conversationId, parent_message_id AS parentMessageId,
+      from_node_id AS fromNodeId, from_agent AS fromAgent, to_node_id AS toNodeId, to_agent AS toAgent,
+      substr(prompt, 1, 6) AS prompt, status, substr(error, 1, 32) AS error,
+      started_at AS startedAt, finished_at AS finishedAt, duration_ms AS durationMs
+      FROM delegations WHERE conversation_id = ? ORDER BY started_at, rowid`)
+      .all(conversationId) as unknown as DelegationSummary[];
+  }
+
+  listDelegationsPage(conversationId: string, options: {
+    limit: number; before?: string; q?: string; kind?: 'chat' | 'ssh'; nodeId?: string;
+    status?: 'done' | 'error' | 'stopped' | 'running'; index?: boolean;
+  }): DelegationPage {
+    const { before, kind, nodeId, status } = options;
+    const limit = Math.max(1, Math.min(200, Math.floor(options.limit) || 50));
+    const query = options.q?.trim().toLowerCase();
+    const where = ['d.conversation_id = ?'];
+    const args: (string | number)[] = [conversationId];
+    if (before) {
+      const cursor = this.stmt('SELECT started_at, rowid FROM delegations WHERE conversation_id = ? AND id = ?')
+        .get(conversationId, before);
+      if (!cursor) return { delegations: [], hasMore: false, nextBefore: null };
+      where.push('(d.started_at, d.rowid) < (?, ?)');
+      args.push(Number(cursor.started_at), Number(cursor.rowid));
+    }
+    const command = "substr(d.prompt, 1, 6) = '[SSH] '";
+    if (kind) where.push(kind === 'ssh' ? command : `NOT (${command})`);
+    if (nodeId) {
+      where.push('(d.from_node_id = ? OR d.to_node_id = ?)');
+      args.push(nodeId, nodeId);
+    }
+
+    // Search the whole conversation before applying the page cut. Never read
+    // steps_json for non-hits. Live replies may be ahead of the SQLite flush.
+    const matchIds = query && options.index && !before ? [] as string[] : undefined;
+    const stopped = "COALESCE(d.error, '') IN ('已手动停止该跨机任务', '已手动停止运行')";
+    const statusExpr = `CASE WHEN d.status = 'error' AND ${stopped} THEN 'stopped' ELSE d.status END`;
+    if (status && !matchIds) {
+      where.push(statusExpr + ' = ?');
+      args.push(status);
+    }
+    const source = `FROM delegations d WHERE ${where.join(' AND ')} ORDER BY d.started_at DESC, d.rowid DESC`;
+    if (!query) {
+      const rows = this.stmt(`SELECT d.* ${source} LIMIT ?`).all(...args, limit + 1);
+      const hasMore = rows.length > limit;
+      const delegations = rows.slice(0, limit).reverse().map(row => this.hydrateDelegationRow(row));
+      return { delegations, hasMore, nextBefore: hasMore ? delegations[0].id : null };
+    }
+    const sql = `SELECT d.id, d.prompt, d.result_text, d.cwd, d.error, d.from_node_id, d.to_node_id,
+      d.from_agent, d.to_agent, ${statusExpr} AS state ${source}`;
+    const names = new Map<string, string>();
+    for (const n of this.stmt('SELECT id, name FROM nodes').all()) names.set(String(n.id), String(n.name));
+    names.set('__user__', '你');
+    const ids: string[] = [];
+    for (const row of this.stmt(sql).iterate(...args)) {
+      const id = String(row.id);
+      const live = this.liveRunningDelegations.get(id)?.record;
+      const values = [names.get(String(row.from_node_id)), names.get(String(row.to_node_id)),
+        row.prompt, row.cwd, live?.error ?? row.error, live?.resultText ?? row.result_text];
+      if (!String(row.prompt).startsWith('[SSH] ')) values.push(row.from_agent, row.to_agent);
+      if (!values.some(v => typeof v === 'string' && v.toLowerCase().includes(query))) continue;
+      matchIds?.push(id);
+      if (status && row.state !== status) continue;
+      if (ids.length <= limit) ids.push(id);
+      if (!matchIds && ids.length > limit) break;
+    }
+    const hasMore = ids.length > limit;
+    const delegations = ids.slice(0, limit).reverse().map(id => this.getDelegation(id)!);
+    return { delegations, hasMore, nextBefore: hasMore ? delegations[0].id : null, matchIds };
   }
 
   listDelegationsByConversation(conversationId: string): DelegationRecord[] {
@@ -1411,7 +1501,14 @@ export class HubStore {
     return row ? rowToDelegation(row) : null;
   }
 
+  findDelegationRequest(conversationId: string, requestId: string) {
+    const row = this.stmt('SELECT * FROM delegations WHERE conversation_id = ? AND request_id = ?')
+      .get(conversationId, requestId);
+    return row ? { delegation: this.hydrateDelegationRow(row), hash: row.request_hash } : null;
+  }
+
   createDelegation(input: {
+    request?: { id: string; hash: string };
     conversationId: string;
     parentMessageId: string;
     fromNodeId: string;
@@ -1427,8 +1524,8 @@ export class HubStore {
     this.stmt(
       `INSERT INTO delegations (
         id, conversation_id, parent_message_id, from_node_id, from_agent,
-        to_node_id, to_agent, prompt, cwd, status, steps_json, result_text, started_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', '[]', '', ?)`,
+        to_node_id, to_agent, prompt, cwd, status, steps_json, result_text, started_at, request_id, request_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', '[]', '', ?, ?, ?)`,
     ).run(
       id,
       input.conversationId,
@@ -1440,6 +1537,8 @@ export class HubStore {
       input.prompt,
       cwd,
       now,
+      input.request?.id ?? null,
+      input.request?.hash ?? null,
     );
     return {
       id,

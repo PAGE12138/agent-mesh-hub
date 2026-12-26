@@ -232,6 +232,16 @@ export interface DelegationRecord {
   durationMs: number | null;
 }
 
+// The active chat keeps its card and route metadata without retaining replies or traces.
+export type DelegationSummary = Omit<DelegationRecord, 'steps' | 'resultText' | 'cwd'>;
+
+export interface DelegationPage {
+  delegations: DelegationRecord[];
+  hasMore: boolean;
+  nextBefore: string | null;
+  matchIds?: string[];
+}
+
 export interface RemoteSessionSummary {
   sessionId: string;
   nodeId: string;

@@ -14,6 +14,7 @@ function missingSession(error: string) {
 }
 
 export interface PeerDelegationStartInput {
+  request?: { id: string; hash: string };
   store: HubStore;
   pools: SshPoolManager;
   conversationId: string;
@@ -65,6 +66,7 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
   const resolvedModel = (input.model || '').trim();
 
   const delegation = store.createDelegation({
+    request: input.request,
     conversationId,
     parentMessageId,
     fromNodeId,

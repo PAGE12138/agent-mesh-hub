@@ -567,3 +567,51 @@ test('saved Ovis profiles use their configured wire format and do not fall throu
     assert.equal(configuredTutor(db, profile.id), undefined);
   }
 });
+
+test('device Python practice uses a bounded Hub runner independently of the chat and course', async t => {
+  const { db, root } = setup(t);
+  const app = Fastify();
+  t.after(() => app.close());
+  db.upsertNode({ id: 'practice', name: 'test', username: 'test', host: 'fixture.invalid', agents: ['codex'], isolated: true });
+  db.updateNodeProbe('practice', { status: 'online' });
+  const ws = db.createWorkspace({ nodeId: 'practice', name: 'project', path: '/device-only' });
+  const chat = db.createConversation({ workspaceId: ws.id, cwd: ws.path, title: 'Python', agent: 'codex', nodeId: ws.nodeId });
+  const prompts = [];
+  registerApiRoutes(app, db, { get: () => ({
+    async exec(cmd, opts) {
+      if (opts.stdin) prompts.push(opts.stdin);
+      return { code: 0, stdout: '', stderr: '' };
+    },
+    async execStream(cmd, opts) {
+      opts.onStdoutLine('review');
+      return { code: 0, stderr: '' };
+    },
+  }) });
+  const post = (url, payload) => app.inject({ method: 'POST', url, payload });
+  const url = '/api/chats/' + chat.id;
+  const run = payload => post(url + '/learning/python', payload);
+  const example = { source: 'print(int(input()) + int(input()))', stdin: '20\n22' };
+  assert.equal((await run(example)).statusCode, 400);
+  db.setLearning(ws.id, true);
+  for (const payload of [{ ...example, path: root }, { ...example, stdin: 'x'.repeat(4001) },
+    { ...example, source: ' ' }, { ...example, source: 'x'.repeat(16001) }]) {
+    assert.equal((await run(payload)).statusCode, 400);
+  }
+  assert.match((await run({ ...example, source: 'import subprocess' })).json().error, /拦截/);
+  const response = await run(example);
+  if (python) {
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().result.stdout, '42\n');
+  } else assert.match(response.json().error, /缺少 python3/);
+  assert.equal(prompts.length, 0);
+  assert.equal(db.listMessages(chat.id).length, 0);
+  const review = await post(url + '/messages', {
+    content: '请批改\n```python\n# @practice/codex\nprint(42)\n```', pythonAnswer: true, learning: true,
+  });
+  assert.equal(review.statusCode, 200);
+  const { userMessage, assistantMessage } = review.json();
+  assert.deepEqual(userMessage.mentions, []);
+  for (let i = 0; i < 30 && db.hasStreamingMessage(chat.id); i++) await tick();
+  assert.equal(db.getMessage(assistantMessage.id).status, 'done');
+  assert.ok(prompts.some(p => p.includes('print(42)') && p.includes('[Ovis 学习模式]')));
+});

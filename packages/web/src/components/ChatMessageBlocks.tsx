@@ -22,7 +22,7 @@ import type {
   ApprovalRecord,
   ChatAttachment,
   ChatMessageRecord,
-  DelegationRecord,
+  DelegationSummary,
   NodeRecord,
 } from '@agenthub/shared';
 import type { PreviewArtifact } from '../lib/preview-doc';
@@ -135,7 +135,7 @@ export const DelegationSummaryCard = memo(function DelegationSummaryCard({
   nodes,
   onOpen,
 }: {
-  delegations: DelegationRecord[];
+  delegations: DelegationSummary[];
   nodes: NodeRecord[];
   onOpen: (focusId: string) => void;
 }) {
@@ -269,7 +269,7 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
 }: {
   msg: ChatMessageRecord;
   nodes: NodeRecord[];
-  relatedDelegations: DelegationRecord[];
+  relatedDelegations: DelegationSummary[];
   relatedApprovals: ApprovalRecord[];
   onOpenDelegation: (id: string) => void;
   onCopy: (content: string) => void;

@@ -17,6 +17,8 @@ resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 payload = json.load(sys.stdin)
 source, filename = payload["source"], payload["path"]
 sys.argv = [filename]
+if "stdin" in payload:
+    sys.stdin = io.StringIO(payload["stdin"])
 linecache.cache[filename] = (len(source), None, source.splitlines(True), filename)
 def read_data(file, mode="r", *args, **kwargs):
     key = str(file)
@@ -47,8 +49,10 @@ if payload.get("fn"):
     print("OVIS_CASES=" + json.dumps([fn(x) for x in payload["inputs"]], separators=(",", ":")))
 `;
 
-function python(root: string) {
+function python(root?: string) {
   const trusted = ['/usr/bin/python3', '/usr/local/bin/python3'].filter(existsSync);
+  if (!trusted.length) throw new Error('Hub 缺少 python3，未运行');
+  if (!root) return trusted[0];
   const virtual = path.join(root, 'week1', '.venv', 'bin', 'python');
   // A workspace can supply an arbitrary binary or pyvenv.cfg. Resolve the
   // symlink to the trusted binary and run without site startup hooks.
@@ -64,7 +68,6 @@ function python(root: string) {
     if (!trusted.some(p => realpathSync(p) === actual)) throw new Error('虚拟环境解释器未经信任');
     return actual;
   }
-  if (!trusted.length) throw new Error('Hub 缺少 python3，未运行');
   return trusted[0];
 }
 
@@ -117,14 +120,19 @@ export function runInlineCode(root: string, source: string, week: number, tree: 
   return executeSnapshot(root, '练习.py', source, 'week' + week, root, tree, signal, task);
 }
 
-async function executeSnapshot(root: string, name: string, source: string, week: string, cwd: string,
-  tree: string[], signal: AbortSignal, task?: TaskItem, timeoutMs = 10_000) {
+// Agent exercises use the Hub sandbox without resolving any device path.
+export function runPythonAnswer(source: string, stdin: string, signal: AbortSignal) {
+  return executeSnapshot(undefined, 'main.py', source, '', '/', [], signal, undefined, 10_000, stdin);
+}
+
+async function executeSnapshot(root: string | undefined, name: string, source: string, week: string, cwd: string,
+  tree: string[], signal: AbortSignal, task?: TaskItem, timeoutMs = 10_000, stdin?: string) {
   if (/\b(?:unlink|rmdir|rmtree|os\.remove|system|popen|subprocess|ctypes|exec|eval|mkfs|formatdisk|truncate|fork|kill|socket)\b/i.test(source)) {
     throw new Error('拦截危险操作，请使用只读练习脚本');
   }
   const data: Record<string, string> = {};
   let bytes = 0;
-  for (const file of tree.filter(f => f.startsWith(week + '/') && /\.(csv|txt|json)$/.test(f)).slice(0, 12)) {
+  if (root) for (const file of tree.filter(f => f.startsWith(week + '/') && /\.(csv|txt|json)$/.test(f)).slice(0, 12)) {
     try {
       const text = readWorkspaceFile(root, file);
       bytes += Buffer.byteLength(text);
@@ -132,7 +140,7 @@ async function executeSnapshot(root: string, name: string, source: string, week:
       data[file.slice(week.length + 1)] = text;
     } catch { /* inaccessible or oversized exercise data stays unavailable */ }
   }
-  const input = JSON.stringify({ source, path: name, data, fn: task?.fn, inputs: task?.cases?.map(c => c.input) });
+  const input = JSON.stringify({ source, path: name, data, stdin, fn: task?.fn, inputs: task?.cases?.map(c => c.input) });
   const result = await runProcess(python(root), ['-I', '-S', '-B', '-u', '-X', 'utf8', '-c', bootstrap],
     cwd, input, name, signal, timeoutMs);
   return { source, result };

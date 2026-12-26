@@ -7,6 +7,7 @@ import { runRegistry } from '../chat/run-registry.js';
 import type { HubStore } from '../db/store.js';
 import { hubEvents } from '../events.js';
 import { overview, setTutor, tryExercise, tutorTurn } from './engine.js';
+import { runPythonAnswer } from './runner.js';
 import { runInput } from './activities.js';
 import { configuredTutor } from './model.js';
 import { studyRoot } from './workspace.js';
@@ -34,6 +35,31 @@ export function workspaceRunning(db: HubStore, id: string) {
 const message = (e: unknown) => e instanceof Error ? e.message : '学习工作区不可用';
 
 export function registerStudyRoutes(app: FastifyInstance, db: HubStore) {
+  const running = new Set<string>();
+  app.post('/api/chats/:id/learning/python', async (request, reply) => {
+    const id = (request.params as { id: string }).id;
+    const conv = db.getConversation(id);
+    const ws = conv?.workspaceId && db.getWorkspace(conv.workspaceId);
+    if (!ws || !ws.learning || canUseLocalStudy(db, ws)) {
+      return reply.code(400).send({ error: '请在设备学习工作区试跑' });
+    }
+    const input = z.object({
+      source: z.string().max(16000).refine(s => !!s.trim() && !s.includes('\0')),
+      stdin: z.string().max(4000),
+    }).strict().safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: '代码或输入数据无效' });
+    if (running.has(id) || running.size >= 2) return reply.code(429).send({ error: '试跑忙碌，请稍后再试' });
+    const ctrl = new AbortController();
+    const abort = () => ctrl.abort();
+    running.add(id);
+    reply.raw.once('close', abort);
+    try {
+      const { source, stdin } = input.data;
+      const { result } = await runPythonAnswer(source, stdin, ctrl.signal);
+      return { result };
+    } catch (e) { return reply.code(400).send({ error: message(e) }); }
+    finally { running.delete(id); reply.raw.off('close', abort); }
+  });
   app.post('/api/workspaces/learning', async (request, reply) => {
     const input = z.object({ path: z.string().trim().min(1).max(4096) }).strict().safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: '请输入 Hub 本地学习目录' });

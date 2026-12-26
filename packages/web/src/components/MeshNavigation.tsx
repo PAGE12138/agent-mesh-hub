@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef } from 'react';
 import { ArrowRight, CheckCircle2, Hourglass, Loader2, Monitor, Search, Square, User, X, XCircle } from 'lucide-react';
-import type { DelegationRecord, NodeRecord, QueuedRun } from '@agenthub/shared';
+import type { DelegationRecord, DelegationSummary, NodeRecord, QueuedRun } from '@agenthub/shared';
 import {
   isSshCommandDelegation, meshRoutes, meshStatus, type MeshFilters, type MeshStatus,
 } from '../lib/mesh';
@@ -23,8 +23,8 @@ export function MeshStatusLabel({ status }: { status: MeshStatus }) {
   );
 }
 
-interface MeshListProps {
-  rows: DelegationRecord[];
+interface MeshListProps<T = DelegationRecord> {
+  rows: T[];
   names: Map<string, string>;
   waiting: Record<string, QueuedRun>;
 }
@@ -55,15 +55,39 @@ const IndexRow = memo(function IndexRow({ d, route, active, status, onJump }: {
 
 const filters: (MeshStatus | 'all')[] = ['all', 'running', 'queued', 'error', 'stopped', 'done'];
 
-export const MeshIndex = memo(function MeshIndex({ rows, names, waiting, counts, filter, onFilter, activeId, onJump, mobileOpen }: MeshListProps & {
+interface PageControl {
+  loading: boolean;
+  failed: boolean;
+  more: boolean;
+  load: () => void;
+}
+
+export function MeshPageButton({ history }: { history: PageControl }) {
+  return (
+    <button type="button" disabled={history.loading} onClick={history.load}
+      className="ovis-ghost-pill flex h-9 w-full shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg text-xs text-sky-400">
+      {history.loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+      {history.failed ? '加载失败，重试' : history.loading ? '正在加载' : '加载更早记录'}
+    </button>
+  );
+}
+
+export const MeshIndex = memo(function MeshIndex({ rows, names, waiting, counts, filter, onFilter, activeId, onJump, mobileOpen, history }: MeshListProps & {
   counts: Record<MeshStatus | 'all', number>;
   filter: MeshFilters;
   onFilter: (filter: MeshFilters) => void;
   activeId?: string;
   onJump: (id: string) => void;
   mobileOpen: boolean;
+  history: PageControl;
 }) {
   const list = useRef<HTMLDivElement>(null);
+  const submit = useRef<MeshFilters | null>(null);
+  useLayoutEffect(() => {
+    if (history.loading || !submit.current) return;
+    if (submit.current === filter && rows.length) onJump(rows[rows.length - 1].id);
+    submit.current = null;
+  }, [filter, history.loading, onJump, rows]);
   useLayoutEffect(() => {
     const el = list.current;
     const active = el?.querySelector<HTMLElement>('[aria-current]');
@@ -76,11 +100,14 @@ export const MeshIndex = memo(function MeshIndex({ rows, names, waiting, counts,
       <div className="shrink-0 space-y-2.5 border-b border-white/[0.07] p-3">
         <div className="ovis-tonal-card flex items-center gap-2 rounded-xl px-2.5">
           <Search className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-          <input aria-label="搜索协同记录" value={filter.query} placeholder="搜索任务、回复或设备"
+          <input aria-label="搜索协同记录" maxLength={512} value={filter.query} placeholder="搜索任务、回复或设备"
             onChange={e => onFilter({ ...filter, query: e.target.value })}
             onKeyDown={e => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229 || !rows.length) return;
-              if (e.key === 'Enter') onJump(rows[rows.length - 1].id);
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Enter') {
+                if (history.loading) submit.current = filter;
+                else if (rows.length) onJump(rows[rows.length - 1].id);
+              }
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 list.current?.querySelector('button')?.focus();
@@ -128,7 +155,10 @@ export const MeshIndex = memo(function MeshIndex({ rows, names, waiting, counts,
           return <IndexRow key={d.id} d={d} active={activeId === d.id} onJump={onJump}
             route={isSshCommandDelegation(d) ? route : route + ' / ' + d.toAgent} status={meshStatus(d, waiting)} />;
         })}
-        {!rows.length && <div className="p-4 text-center text-xs text-zinc-500">暂无记录</div>}
+        {(history.more || history.failed) && <MeshPageButton history={history} />}
+        {!rows.length && !history.failed && <div role="status" className="p-4 text-center text-xs text-zinc-500">
+          {history.loading ? '正在加载' : '暂无记录'}
+        </div>}
       </div>
     </nav>
   );
@@ -136,7 +166,7 @@ export const MeshIndex = memo(function MeshIndex({ rows, names, waiting, counts,
 
 // One branch per actual direction. A shared origin spans its destinations, so
 // long names and additional nodes never collide with another branch.
-export function MeshTopology({ rows, names, nodes, waiting, nodeId, onPick }: MeshListProps & {
+export function MeshTopology({ rows, names, nodes, waiting, nodeId, onPick }: MeshListProps<DelegationSummary> & {
   nodes: NodeRecord[];
   nodeId: string | null;
   onPick: (id: string | null) => void;

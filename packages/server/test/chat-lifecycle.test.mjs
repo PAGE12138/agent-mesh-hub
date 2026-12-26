@@ -231,6 +231,152 @@ for (const stop of [true, false]) {
   });
 }
 
+function handoffFixture(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let runs = 0;
+  const env = fixture(t, async (_, opts) => {
+    runs++;
+    opts.onStdoutLine(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'peer output', id: 'fixture' } }));
+    opts.onStdoutLine(JSON.stringify({ type: 'turn.completed' }));
+    return { code: 0, stderr: '' };
+  });
+  const { db, chat, post } = env;
+  const peer = async (prompt, notifyPrimary = true) => {
+    const sent = await post('delegations/message', { prompt, notifyPrimary, targetNodeId: 'test', targetAgent: 'codex' });
+    assert.equal(sent.statusCode, 200);
+    const { delegation } = sent.json();
+    await tick();
+    assert.equal(db.getDelegation(delegation.id).status, 'done');
+    return delegation.id;
+  };
+  const manual = async id => {
+    const res = await post('delegations/' + id + '/handoff');
+    assert.equal(res.statusCode, 200);
+    return res.json();
+  };
+  const advance = async ms => { t.mock.timers.tick(ms); await tick(); };
+  const handoffs = () => db.listMessages(chat.id).filter(m => m.role === 'user');
+  return { ...env, peer, manual, advance, handoffs, runs: () => runs };
+}
+
+test('manual handoff during the 350 ms auto delay starts the primary immediately and only once', async t => {
+  const { peer, manual, advance, handoffs, runs } = handoffFixture(t);
+  const id = await peer('first');
+  await advance(50);
+  assert.equal(handoffs().length, 0);
+  const sent = await manual(id);
+  assert.equal(sent.queued, false);
+  assert.equal(handoffs()[0].id, sent.userMessage.id);
+  await advance(350);
+  assert.equal(handoffs().length, 1);
+  assert.equal(runs(), 2);
+});
+
+test('expediting one handoff leaves the other auto results and their deadline intact', async t => {
+  const { peer, manual, advance, handoffs, runs } = handoffFixture(t);
+  await peer('first');
+  const selected = await peer('second');
+  await peer('third');
+  await advance(50);
+  await manual(selected);
+  await advance(299);
+  assert.equal(handoffs().length, 1);
+  assert.deepEqual(handoffs()[0].content.match(/first|second|third/g), ['second']);
+  await advance(1);
+  assert.equal(handoffs().length, 2);
+  assert.deepEqual(handoffs()[1].content.match(/first|second|third/g), ['first', 'third']);
+  assert.equal(runs(), 5);
+});
+
+test('handoff retries while the primary is running and after it finishes never requeue a result', async t => {
+  const { peer, manual, advance, handoffs, runs, conn, db, chat } = handoffFixture(t);
+  const id = await peer('auto');
+  const gate = Promise.withResolvers();
+  const stream = conn.execStream;
+  conn.execStream = async (...args) => { await gate.promise; return stream(...args); };
+  await advance(349);
+  assert.equal(handoffs().length, 0);
+  await advance(1);
+  assert.equal(db.hasStreamingMessage(chat.id), true);
+  const retry = await manual(id);
+  gate.resolve();
+  await tick();
+  assert.equal(db.hasStreamingMessage(chat.id), false);
+  await advance(1600);
+  assert.equal(retry.queued, false);
+  assert.equal(retry.alreadyHandedOff, true);
+  assert.equal((await manual(id)).alreadyHandedOff, true);
+  assert.equal(handoffs().length, 1);
+  assert.equal(runs(), 2);
+});
+
+test('busy primary batches distinct handoffs by delegation ID, even with identical output', async t => {
+  const { db, message, peer, manual, advance, handoffs, runs } = handoffFixture(t);
+  const busy = message('assistant', 'working', { status: 'streaming' });
+  const a = await peer('first');
+  const b = await peer('second', false);
+  for (const id of [a, b, a, b]) assert.equal((await manual(id)).queued, true);
+  await advance(350);
+  assert.equal(handoffs().length, 0);
+  db.updateMessage(busy.id, { status: 'done' });
+  await advance(1200);
+  assert.equal(handoffs().length, 1);
+  const [sent] = handoffs();
+  assert.deepEqual(sent.content.match(/first|second/g), ['first', 'second']);
+  assert.equal(sent.content.match(/peer output/g).length, 2);
+  await Promise.all([manual(a), manual(b)]);
+  await advance(1600);
+  assert.equal(handoffs().length, 1);
+  assert.equal(runs(), 3);
+});
+
+test('stop cancels the busy handoff retry without consuming an unsent result', async t => {
+  const { message, post, peer, manual, advance, handoffs, runs } = handoffFixture(t);
+  message('assistant', 'working', { status: 'streaming' });
+  const id = await peer('cancel');
+  assert.equal((await manual(id)).queued, true);
+  await advance(350);
+  await post('abort');
+  await advance(2400);
+  assert.equal(handoffs().length, 0);
+  assert.equal(runs(), 1);
+  const [first, second] = await Promise.all([manual(id), manual(id)]);
+  await advance(1600);
+  assert.equal(handoffs().length, 1);
+  assert.equal([first, second].filter(r => r.alreadyHandedOff).length, 1);
+  assert.equal(runs(), 2);
+});
+
+test('handoff markers commit with the prompt, survive reopening and follow rollback', async t => {
+  const { db, chat, message, post, peer, manual, handoffs, advance } = handoffFixture(t);
+  const parent = message('assistant', 'original');
+  const first = await peer('first', false);
+  const other = await peer('other', false);
+  const sent = await manual(first);
+  await tick();
+  const path = join(data, 'handoff.sqlite');
+  db.exportSnapshotTo(path);
+  const reopened = new HubStore(path);
+  try {
+    assert.equal(reopened.hasPrimaryHandoff(first), true);
+    assert.throws(() => reopened.createMessage({
+      conversationId: chat.id, role: 'user', content: 'duplicate batch', nodeId: 'test', agent: 'codex',
+      handoffDelegationIds: [other, first],
+    }), /UNIQUE/);
+    assert.equal(reopened.hasPrimaryHandoff(other), false);
+    assert.deepEqual(reopened.listMessages(chat.id), db.listMessages(chat.id));
+  } finally { reopened.close(); }
+
+  await post('rollback', { messageId: sent.userMessage.id });
+  assert.equal((await manual(first)).alreadyHandedOff, true);
+  await post('rollback', { messageId: parent.id });
+  await advance(1600);
+  assert.equal(handoffs().length, 0);
+  assert.notEqual((await manual(first)).userMessage.id, sent.userMessage.id);
+  await tick();
+  assert.equal(handoffs().length, 1);
+});
+
 test('opt-in navigation indexes only older turns and points directly to bounded pages', async t => {
   const { db, chat, message, app } = fixture(t);
   const all = Array.from({ length: 400 }, (_, i) =>
@@ -306,4 +452,180 @@ test('navigation cache evicts least recently read chats and skips oversized hist
   const oversize = make(12_002);
   assert.equal(oversize().length, 12_001);
   assert.equal(large(), full);
+});
+
+test('peer follow-up retries share a single run, including after completion', async t => {
+  const gate = Promise.withResolvers();
+  let runs = 0;
+  const { db, chat, post, app, props } = fixture(t, async () => {
+    runs++;
+    await gate.promise;
+    return { code: 0, stderr: '' };
+  });
+  const body = { targetNodeId: 'test', targetAgent: 'codex', prompt: 'review', requestId: 'peer-1', notifyPrimary: false };
+  const send = (extra = {}) => post('delegations/message', { ...body, ...extra });
+  const [first, retry] = await Promise.all([send(), send()]);
+  gate.resolve();
+  await withNodeCapacity(db, 'test', undefined, false, async () => {});
+  await tick();
+  assert.equal(first.statusCode, 200);
+  const id = first.json().delegation.id;
+  assert.equal(retry.json().delegation.id, id);
+  assert.equal((await send()).json().delegation.status, 'done');
+  assert.equal((await send({ prompt: 'other' })).statusCode, 409);
+  assert.equal((await send({ notifyPrimary: true })).statusCode, 409);
+  for (const requestId of ['', ' '.repeat(2), 123, 'x'.repeat(121)]) {
+    assert.equal((await send({ requestId })).statusCode, 400);
+  }
+  assert.equal(db.listDelegationsByConversation(chat.id).length, 1);
+  assert.equal(runs, 1);
+  const other = db.createConversation(props);
+  const cross = await app.inject({ method: 'POST', url: '/api/chats/' + other.id + '/delegations/message', payload: body });
+  assert.notEqual(cross.json().delegation.id, id);
+  assert.notEqual((await send({ requestId: 'peer-2' })).json().delegation.id, id);
+  await tick();
+  assert.equal(runs, 3);
+});
+
+test('retrying a queued or cancelled peer request never starts another run', async t => {
+  let runs = 0;
+  const { db, app, post, node } = fixture(t, async () => { runs++; return { code: 0, stderr: '' }; });
+  db.patchNode(node.id, { maxConcurrency: 1 });
+  const send = () => post('delegations/message', {
+    requestId: 'queue-repeat', targetNodeId: node.id, targetAgent: 'codex', prompt: 'review',
+  });
+  await withNodeCapacity(db, node.id, undefined, false, async () => {
+    const { delegation } = (await send()).json();
+    assert.equal((await send()).json().delegation.id, delegation.id);
+    await app.inject({ method: 'POST', url: '/api/delegations/' + delegation.id + '/stop' });
+    const retry = (await send()).json().delegation;
+    assert.equal(retry.id, delegation.id);
+    assert.equal(retry.status, 'error');
+  });
+  await tick();
+  assert.equal(runs, 0);
+});
+
+test('peer request identity survives database reopen and follows delegation deletion', () => {
+  const path = join(data, 'peer.sqlite');
+  let db = new HubStore(path);
+  const chat = db.createConversation({ nodeId: 'a', agent: 'codex' });
+  const request = { id: 'retry', hash: 'sample' };
+  const row = db.createDelegation({ conversationId: chat.id, parentMessageId: '', fromNodeId: '__user__',
+    fromAgent: 'codex', toNodeId: 'b', toAgent: 'claude', prompt: 'test', request });
+  db.close();
+  db = new HubStore(path);
+  try {
+    const existing = db.findDelegationRequest(chat.id, request.id);
+    assert.equal(existing.hash, request.hash);
+    assert.equal(existing.delegation.id, row.id);
+    assert.equal(existing.delegation.status, 'error');
+    db.deleteConversation(chat.id);
+    assert.equal(db.findDelegationRequest(chat.id, request.id), null);
+  } finally { db.close(); }
+});
+
+test('delegation snapshots retain active work outside the recent window and allow targeted cancellation', async t => {
+  const { db, chat, app, props } = fixture(t);
+  const other = db.createConversation(props);
+  const create = conversationId => db.createDelegation({
+    conversationId, parentMessageId: '', fromNodeId: 'test', fromAgent: 'codex',
+    toNodeId: 'peer', toAgent: 'agy', prompt: 'task',
+  });
+  const live = create(chat.id);
+  db.updateDelegationLive(live, { resultText: 'partial' });
+  for (let i = 0; i < 301; i++) db.updateDelegation(create(other.id).id, { status: 'done' });
+  const snapshot = async query => (await app.inject('/api/delegations?' + query)).json().delegations;
+  assert.equal((await snapshot('limit=200')).filter(d => d.id === live.id).length, 1);
+  const active = await snapshot('active=1');
+  assert.deepEqual(active.map(d => d.id), [live.id]);
+  assert.equal(active[0].resultText, 'partial');
+  const stop = await app.inject({ method: 'POST', url: '/api/delegations/' + live.id + '/stop' });
+  assert.equal(stop.json().delegation.status, 'error');
+  assert.deepEqual(await snapshot('active=1'), []);
+});
+
+test('delegation history pages and searches only the selected conversation with stable timestamp ties', async t => {
+  const { db, app, chat, props, message } = fixture(t);
+  const other = db.createConversation(props);
+  const parent = message('assistant', 'answer');
+  const create = (conversationId, i) => {
+    const row = db.createDelegation({ conversationId, parentMessageId: parent.id,
+      fromNodeId: 'test', fromAgent: 'codex', toNodeId: 'peer', toAgent: 'claude',
+      prompt: i === 3 ? '[SSH] hostname' : 'task ' + i, cwd: '/example' });
+    db.db.prepare('UPDATE delegations SET started_at = 100 WHERE id = ?').run(row.id);
+    return db.updateDelegation(row.id, { status: i === 2 ? 'error' : 'done',
+      error: i === 2 ? '已手动停止运行' : null, resultText: i < 7 ? 'Old HIT %_ 测试' : 'new' });
+  };
+  const rows = Array.from({ length: 321 }, (_, i) => create(chat.id, i));
+  const foreign = create(other.id, 1);
+  const url = '/api/chats/' + chat.id + '/delegations';
+  const get = async opts => {
+    const r = await app.inject({ url, query: opts });
+    assert.equal(r.statusCode, 200, r.body.slice(0, 120));
+    return r.json();
+  };
+  const first = await get({ limit: 50 });
+  assert.equal(first.delegations.length, 50);
+  const extra = create(chat.id, 321);
+  let page = first;
+  const ids = first.delegations.map(d => d.id);
+  while (page.hasMore) {
+    assert.ok(page.nextBefore && ids.length <= rows.length);
+    page = await get({ limit: 50, before: page.nextBefore });
+    ids.unshift(...page.delegations.map(d => d.id));
+  }
+  assert.equal(page.nextBefore, null);
+  assert.deepEqual(ids, rows.map(d => d.id));
+  const hits = await get({ limit: 3, q: ' hit %_ ' });
+  assert.deepEqual(hits.delegations.map(d => d.id), rows.slice(4, 7).map(d => d.id));
+  assert.equal(hits.hasMore, true);
+  const earlier = await get({ limit: 4, q: 'HIT', before: hits.nextBefore });
+  assert.deepEqual(earlier.delegations.map(d => d.id), rows.slice(0, 4).map(d => d.id));
+  assert.equal(earlier.hasMore, false);
+  assert.deepEqual((await get({ q: '%_missing' })).delegations, []);
+  assert.deepEqual((await get({ before: foreign.id })).delegations, []);
+  for (const limit of [0, 201, 1.5, 'invalid']) {
+    assert.equal((await app.inject({ url, query: { limit } })).statusCode, 400);
+  }
+  assert.equal((await app.inject('/api/chats/no-such-chat/delegations')).statusCode, 404);
+  const initial = (await app.inject('/api/chats/' + chat.id + '/messages?index=1&limit=10')).json();
+  assert.equal(initial.delegationIndex.length, 322);
+  assert.equal(initial.delegationIndex.at(-1).id, extra.id);
+  assert.equal(initial.delegationIndex[0].parentMessageId, parent.id);
+  assert.ok(initial.delegationIndex.every(d => !('resultText' in d || 'steps' in d)));
+});
+
+test('mesh search includes live unflushed output, node names and both stop paths while isolating commands', async t => {
+  const { db, app, chat, props } = fixture(t);
+  db.upsertNode({ id: 'peer', name: 'Résumé', username: 'fixture', host: 'fixture.invalid', agents: ['agy'] });
+  const add = (prompt, conversationId = chat.id) => db.createDelegation({
+    conversationId, parentMessageId: '', fromNodeId: '__user__', fromAgent: 'codex',
+    toNodeId: 'peer', toAgent: 'agy', prompt, cwd: '/Archive',
+  });
+  const first = add('test');
+  const stop = error => db.updateDelegation(add('cancel').id, { status: 'error', error });
+  const stopped = [stop('已手动停止该跨机任务'), stop('已手动停止运行')];
+  const failure = db.updateDelegation(add('failed').id, { status: 'error', error: 'Timeout' });
+  const command = db.updateDelegation(add('[SSH] whoami').id, { status: 'done', resultText: 'example' });
+  const live = db.updateDelegationLive(first, { resultText: 'initial' });
+  db.updateDelegationLive(live, { resultText: '未落盘 NEEDLE' }, { persistThrottleMs: 60000 });
+  const url = '/api/chats/' + chat.id + '/delegations';
+  const get = async query => (await app.inject({ url, query })).json();
+  const ids = async query => (await get(query)).delegations.map(d => d.id);
+  assert.equal((await get({ q: 'needle' })).delegations[0].resultText, '未落盘 NEEDLE');
+  assert.deepEqual(await ids({ q: 'initial' }), []);
+  assert.deepEqual(await ids({ q: 'Résumé', status: 'error' }), [failure.id]);
+  assert.deepEqual(await ids({ q: 'timeout' }), [failure.id]);
+  assert.deepEqual(await ids({ q: '你', kind: 'ssh' }), [command.id]);
+  assert.deepEqual(await ids({ q: 'AGY', kind: 'ssh' }), []);
+  assert.deepEqual(await ids({ q: 'archive', kind: 'chat', status: 'stopped' }), stopped.map(d => d.id));
+  const matches = await get({ kind: 'chat', nodeId: 'peer', status: 'running', q: 'RÉSUMÉ', index: 1 });
+  assert.deepEqual(matches.delegations.map(d => d.id), [first.id]);
+  assert.deepEqual(new Set(matches.matchIds), new Set([first.id, ...stopped.map(d => d.id), failure.id]));
+  assert.deepEqual(await ids({ nodeId: 'other' }), []);
+  assert.equal((await get({ focus: first.id, limit: 1 })).focus.id, first.id);
+  const foreign = add('secret', db.createConversation(props).id);
+  assert.equal((await get({ focus: foreign.id, limit: 1 })).focus, undefined);
+  assert.equal((await app.inject({ url, query: { status: 'unknown' } })).statusCode, 400);
 });

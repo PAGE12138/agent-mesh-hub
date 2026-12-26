@@ -124,3 +124,83 @@ test('opening the mesh mounts only nearby replies and honors an explicit command
   state().openDelegationDrawer('agent2');
   assert.match(render(), /data-row="agent2"/);
 });
+
+test('peer retry retains the original request only for an unchanged failed send to that peer', async () => {
+  const { meshAttempt } = await vite.ssrLoadModule('/src/lib/mesh.ts');
+  const key = 'b:codex';
+  let state = {};
+  const act = action => { state = editMeshDraft(state, { chatId: 'one', key, ...action }); };
+  const attempt = (chat = 'one', target = key, text = 'check', notify = true) =>
+    meshAttempt(text, notify, state[chat]?.peers[target]?.retry);
+  act({ kind: 'edit', text: 'check' });
+  const first = attempt();
+  act({ kind: 'send' });
+  act({ kind: 'select', key: 'b:claude' });
+  act({ kind: 'finish', text: 'check', retry: first });
+  assert.notEqual(attempt('two').requestId, first.requestId);
+  assert.notEqual(attempt('one', 'b:claude').requestId, first.requestId);
+  act({ kind: 'select' });
+  assert.deepEqual(attempt(), first);
+  assert.notEqual(attempt('one', key, 'changed').requestId, first.requestId);
+  assert.notEqual(attempt('one', key, 'check', false).requestId, first.requestId);
+  act({ kind: 'send' });
+  act({ kind: 'edit', text: 'check' });
+  act({ kind: 'finish', text: '' });
+  assert.notEqual(attempt().requestId, first.requestId);
+});
+
+test('mesh pages preserve directory ties, count unloaded hits and prefer live state over stale HTTP', async () => {
+  const { meshPageView } = await vite.ssrLoadModule('/src/lib/use-mesh-history.ts');
+  const rows = [record('old', { status: 'error' }), record('active', { status: 'running' }),
+    record('miss'), record('ended'), record('recent', { resultText: 'KEY' })];
+  const directory = rows.map(({ resultText, steps, cwd, ...summary }) => summary);
+  const records = new Map([['recent', rows[4]], ['active', rows[1]], ['ended', { ...rows[3], status: 'running' }]]);
+  const live = [{ ...rows[3], resultText: 'key completed' }, { ...rows[1], resultText: 'new KEY' }];
+  const view = meshPageView(directory, records, live, names, { active: {} },
+    { ...emptyFilters, query: 'key' }, new Set(['old', 'recent']));
+  assert.deepEqual(view.counts, { all: 4, queued: 1, running: 0, stopped: 0, error: 1, done: 2 });
+  assert.deepEqual(view.results, [live[1], live[0], rows[4]]);
+  assert.deepEqual(meshPageView(directory, records, [], names, {}, emptyFilters).results, [rows[1], rows[4]]);
+});
+
+test('an uncertain peer send stays separate from newer typing through retries and dismissal', async () => {
+  const { meshAttempt } = await vite.ssrLoadModule('/src/lib/mesh.ts');
+  const key = 'b:codex';
+  let state = {};
+  const act = action => { state = editMeshDraft(state, { chatId: 'one', key, ...action }); };
+  const peer = () => state.one.peers[key];
+  const first = meshAttempt('first', true);
+  const fail = () => act({ kind: 'finish', text: first.prompt, retry: first });
+  act({ kind: 'edit', text: 'first' });
+  act({ kind: 'send' });
+  act({ kind: 'edit', text: 'second' });
+  fail();
+  assert.equal(peer().text, 'second');
+  assert.equal(peer().pending, first);
+  const { MeshComposer } = await vite.ssrLoadModule('/src/components/MeshComposer.tsx');
+  const target = { key, nodeId: 'b', nodeName: 'Edge', agent: 'codex' };
+  const render = () => renderToStaticMarkup(createElement(MeshComposer, {
+    chatId: 'one', targets: [target], target, busy: false, draft: state.one,
+    edit: act, input: { current: null }, onSend() {},
+  }));
+  assert.match(render(), /重试原追问/);
+  assert.match(render(), /<textarea[^>]*>second<\/textarea>/);
+  assert.match(render(), /aria-label="发送给远端 Agent"[^>]* disabled=/);
+  act({ kind: 'edit', text: '' });
+  assert.equal(peer().pending, first);
+  act({ kind: 'edit', text: 'second' });
+  act({ kind: 'notify', enabled: false });
+  act({ kind: 'send' });
+  assert.equal(peer().text, 'second');
+  fail();
+  assert.equal(peer().pending, first);
+  const failed = state;
+  act({ kind: 'send' });
+  act({ kind: 'edit', text: 'second revised' });
+  act({ kind: 'finish', text: '' });
+  assert.deepEqual(peer(), { sending: false, text: 'second revised' });
+  state = failed;
+  act({ kind: 'dismiss' });
+  assert.deepEqual(peer(), { sending: false, text: 'second' });
+  assert.doesNotMatch(render(), /重试原追问|aria-label="发送给远端 Agent"[^>]* disabled=/);
+});

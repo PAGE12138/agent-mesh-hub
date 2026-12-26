@@ -1,13 +1,13 @@
-import type { AgentType, DelegationRecord, NodeRecord, QueuedRun } from '@agenthub/shared';
+import type { AgentType, DelegationRecord, DelegationSummary, NodeRecord, QueuedRun } from '@agenthub/shared';
 
 export type MeshStatus = 'running' | 'queued' | 'done' | 'error' | 'stopped';
 type WaitingPeers = Record<string, QueuedRun>;
 
-export function isSshCommandDelegation(d: DelegationRecord) {
+export function isSshCommandDelegation(d: DelegationSummary) {
   return d.prompt.startsWith('[SSH] ');
 }
 
-export function meshStatus(d: DelegationRecord, waiting?: WaitingPeers): MeshStatus {
+export function meshStatus(d: DelegationSummary, waiting?: WaitingPeers): MeshStatus {
   if (d.status === 'running' && waiting?.[d.id]) return 'queued';
   // The API records both manual stop paths as errors.
   if (d.status === 'error' && (d.error === '已手动停止该跨机任务' || d.error === '已手动停止运行')) return 'stopped';
@@ -15,7 +15,7 @@ export function meshStatus(d: DelegationRecord, waiting?: WaitingPeers): MeshSta
 }
 
 // A live command or a failed task takes precedence over an unrelated successful reply.
-export function meshFocus(rows: DelegationRecord[]) {
+export function meshFocus(rows: DelegationSummary[]) {
   return rows.find(d => d.status === 'running' && !isSshCommandDelegation(d))
     ?? rows.find(d => d.status === 'running')
     ?? rows.find(d => meshStatus(d) === 'error')
@@ -30,7 +30,7 @@ export interface MeshTarget {
   agent: AgentType;
 }
 
-export function meshTargets(rows: DelegationRecord[], nodes: NodeRecord[], primary: string) {
+export function meshTargets(rows: DelegationSummary[], nodes: NodeRecord[], primary: string) {
   const names = new Map(nodes.map(n => [n.id, n.name]));
   const targets = new Map<string, MeshTarget>();
   function add(nodeId: string, agent: AgentType) {
@@ -59,17 +59,24 @@ export interface MeshFilters {
 
 export const emptyFilters: MeshFilters = { query: '', nodeId: null, status: 'all' };
 
-export function filterMesh(rows: DelegationRecord[], names: Map<string, string>, waiting: WaitingPeers, filters: MeshFilters) {
+export function hasMeshBody(d: DelegationSummary): d is DelegationRecord {
+  return 'resultText' in d;
+}
+
+export function filterMesh(
+  rows: DelegationSummary[], names: Map<string, string>, waiting: WaitingPeers,
+  filters: MeshFilters, matchIds?: ReadonlySet<string>,
+) {
   const query = filters.query.trim().toLowerCase();
   const matches = (v?: string | null) => v?.toLowerCase().includes(query);
   const counts = { all: 0, running: 0, queued: 0, done: 0, error: 0, stopped: 0 };
   const results = rows.filter(d => {
     if (filters.nodeId && d.toNodeId !== filters.nodeId && d.fromNodeId !== filters.nodeId) return false;
-    if (query) {
+    if (query && hasMeshBody(d)) {
       const fields = [names.get(d.fromNodeId), names.get(d.toNodeId), d.prompt, d.error, d.cwd, d.resultText];
       if (!isSshCommandDelegation(d)) fields.push(d.toAgent, d.fromAgent);
       if (!fields.some(matches)) return false;
-    }
+    } else if (query && !matchIds?.has(d.id)) return false;
     const status = meshStatus(d, waiting);
     counts.all++;
     counts[status]++;
@@ -78,7 +85,7 @@ export function filterMesh(rows: DelegationRecord[], names: Map<string, string>,
   return { results, counts };
 }
 
-export function meshRoutes(rows: DelegationRecord[], waiting: WaitingPeers) {
+export function meshRoutes(rows: DelegationSummary[], waiting: WaitingPeers) {
   const routes = new Map<string, Map<string, { total: number; running: number; queued: number }>>();
   for (const d of rows) {
     if (!routes.has(d.fromNodeId)) routes.set(d.fromNodeId, new Map());
@@ -94,15 +101,38 @@ export function meshRoutes(rows: DelegationRecord[], waiting: WaitingPeers) {
 
 // Drafts live above the modal so closing it or receiving a late POST response
 // cannot move text between conversations or between agents on the same node.
+interface MeshAttempt {
+  requestId: string;
+  prompt: string;
+  notifyPrimary: boolean;
+}
+
+export function meshAttempt(text: string, notifyPrimary: boolean, retry?: MeshAttempt): MeshAttempt {
+  const prompt = text.trim();
+  if (retry?.prompt === prompt && retry.notifyPrimary === notifyPrimary) return retry;
+  // getRandomValues is also available on LAN HTTP.
+  const requestId = 'peer-' + Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+  return { requestId, prompt, notifyPrimary };
+}
+
+interface PeerDraft {
+  text: string;
+  sending: boolean;
+  retry?: MeshAttempt;
+  pending?: MeshAttempt;
+}
+
 export interface MeshDraft {
   target?: string;
   notify?: boolean;
-  peers: Record<string, { text: string; sending: boolean }>;
+  peers: Record<string, PeerDraft>;
 }
 export type MeshEdit =
   | { kind: 'notify'; enabled: boolean }
   | { kind: 'select'; key: string }
-  | { kind: 'edit' | 'finish'; key: string; text: string }
+  | { kind: 'edit'; key: string; text: string }
+  | { kind: 'finish'; key: string; text: string; retry?: MeshAttempt }
+  | { kind: 'dismiss'; key: string }
   | { kind: 'send'; key: string };
 
 export function editMeshDraft(state: Record<string, MeshDraft>, action: MeshEdit & { chatId: string }) {
@@ -111,10 +141,22 @@ export function editMeshDraft(state: Record<string, MeshDraft>, action: MeshEdit
   const { key } = action;
   if (action.kind === 'select') return { ...state, [action.chatId]: { ...chat, target: key } };
   const previous = chat.peers[key] ?? { text: '', sending: false };
-  const peer = action.kind === 'send' ? { sending: true, text: '' }
-    : action.kind === 'edit' ? { ...previous, text: action.text }
-    : { sending: false, text: [action.text, previous.text].filter(Boolean).join('\n') };
+  let peer: PeerDraft;
+  if (action.kind === 'send') {
+    peer = { sending: true, text: previous.pending ? previous.text : '' };
+  } else if (action.kind === 'dismiss') {
+    peer = { sending: false, text: previous.text };
+  } else if (action.kind === 'edit') {
+    peer = { ...previous, text: action.text };
+  } else if (action.retry && previous.text) {
+    // The server may already have accepted the first prompt. Never prepend
+    // it to new typing and submit the combination with a fresh request ID.
+    peer = { sending: false, text: previous.text, pending: action.retry };
+  } else {
+    peer = { sending: false, text: [action.text, previous.text].filter(Boolean).join('\n'),
+      ...(action.retry ? { retry: action.retry } : {}) };
+  }
   const peers = { ...chat.peers, [key]: peer };
-  if (!peer.sending && !peer.text) delete peers[key];
+  if (!peer.sending && !peer.text && !peer.pending) delete peers[key];
   return { ...state, [action.chatId]: { ...chat, peers } };
 }

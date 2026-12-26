@@ -10,7 +10,9 @@ import type {
   ChatHistoryPage,
   ChatMessageRecord,
   ConversationRecord,
+  DelegationPage,
   DelegationRecord,
+  DelegationSummary,
   GitDiffSummary,
   GitWorktreeInfo,
   GitWorktreeListResponse,
@@ -229,6 +231,9 @@ export const api = {
   setTutor: (id: string, profileId: string | null) =>
     req<{ progress: StudyOverview }>(`/api/workspaces/${encodeURIComponent(id)}/learning/tutor`,
       { method: 'PATCH', body: JSON.stringify({ profileId }) }),
+  runPythonAnswer: (id: string, source: string, stdin: string, signal: AbortSignal) =>
+    req<{ result: StudyRun }>('/api/chats/' + encodeURIComponent(id) + '/learning/python',
+      { method: 'POST', signal, body: JSON.stringify({ source, stdin }) }),
   runExercise: (id: string, key: string, source: string, signal: AbortSignal) =>
     req<{ result: StudyRun }>(`/api/workspaces/${encodeURIComponent(id)}/learning/run`,
       { method: 'POST', signal, body: JSON.stringify({ key, source }) }),
@@ -281,6 +286,7 @@ export const api = {
       hasMore?: boolean;
       nextBefore?: string | null;
       earlierPages?: ChatHistoryPage[];
+      delegationIndex?: DelegationSummary[];
     }>(`/api/chats/${encodeURIComponent(id)}/messages${suffix}`);
   },
   sendMessage: (
@@ -289,6 +295,7 @@ export const api = {
       requestId?: string;
       learning?: boolean;
       studyAction?: StudyAction;
+      pythonAnswer?: boolean;
       content: string;
       attachments?: ChatAttachment[];
       mentions?: MentionRef[];
@@ -420,7 +427,24 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  listDelegations: () => req<{ delegations: DelegationRecord[] }>('/api/delegations?limit=200'),
+  listDelegations: () => req<{ delegations: DelegationRecord[] }>('/api/delegations?active=1&limit=200'),
+  getChatDelegations: (chatId: string, options: {
+    kind: 'chat' | 'ssh'; q: string; nodeId: string | null; before?: string; focus?: string;
+    status: 'all' | 'running' | 'queued' | 'done' | 'error' | 'stopped';
+  }, signal?: AbortSignal) => {
+    const { kind, before, focus, q, nodeId, status } = options;
+    const query = new URLSearchParams({ limit: '50', kind });
+    if (before) query.set('before', before);
+    if (focus) query.set('focus', focus);
+    if (nodeId) query.set('nodeId', nodeId);
+    if (status !== 'all') query.set('status', status === 'queued' ? 'running' : status);
+    if (q) {
+      query.set('q', q);
+      if (!before) query.set('index', '1');
+    }
+    return req<DelegationPage & { focus?: DelegationRecord }>(
+      `/api/chats/${encodeURIComponent(chatId)}/delegations?${query}`, { signal });
+  },
   stopDelegation: (id: string) =>
     req<{ ok: boolean; delegation: DelegationRecord }>(`/api/delegations/${encodeURIComponent(id)}/stop`, {
       method: 'POST',
@@ -442,6 +466,7 @@ export const api = {
       model?: string;
       newSession?: boolean;
       notifyPrimary?: boolean;
+      requestId: string;
     },
   ) =>
     req<{ ok: boolean; delegation: DelegationRecord }>(
@@ -450,7 +475,7 @@ export const api = {
     ),
 
   handoffDelegationToPrimary: (chatId: string, delegationId: string) =>
-    req<{ ok: boolean; queued?: boolean }>(
+    req<{ ok: boolean; queued?: boolean; alreadyHandedOff?: boolean }>(
       `/api/chats/${encodeURIComponent(chatId)}/delegations/${encodeURIComponent(delegationId)}/handoff`,
       { method: 'POST', body: JSON.stringify({}) },
     ),

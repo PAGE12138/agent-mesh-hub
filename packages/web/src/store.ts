@@ -12,6 +12,7 @@ import type {
   ChatMessageRecord,
   ConversationRecord,
   DelegationRecord,
+  DelegationSummary,
   MentionRef,
   ModelOption,
   NodeRecord,
@@ -74,6 +75,7 @@ export const MAX_ATTACHMENTS = 10;
 
 const ERROR_COOLDOWN_MS = 30_000;
 const CHAT_PAGE_SIZE = 120;
+const RECENT_DELEGATIONS = 300;
 const FIRST_PAGE = { limit: CHAT_PAGE_SIZE, index: true };
 
 export interface MessagePage {
@@ -431,6 +433,8 @@ interface AppState {
   unreadChatIds: Record<string, boolean>;
   sseConnected: boolean;
   delegations: DelegationRecord[];
+  delegationIndex: DelegationSummary[] | null;
+  delegationRevision: number;
   approvals: ApprovalRecord[];
   selectedDelegationId: string | null;
   meshDrawerOpen: boolean;
@@ -520,7 +524,7 @@ function capacityPatch(s: AppState, frames: Iterable<NodeCapacity>, reset = fals
   };
 }
 
-function mergeDelegations(previous: DelegationRecord[], changes: ReadonlyMap<string, DelegationRecord>) {
+function mergeDelegations(previous: DelegationRecord[], changes: ReadonlyMap<string, DelegationRecord>, activeId: string | null) {
   const added = new Map(changes);
   let next = previous;
   for (let i = 0; i < previous.length; i++) {
@@ -533,7 +537,54 @@ function mergeDelegations(previous: DelegationRecord[], changes: ReadonlyMap<str
     next[i] = update;
   }
   if (added.size) next = [...Array.from(added.values()).reverse(), ...next];
-  return next.length > 300 ? next.slice(0, 300) : next;
+  if (next === previous || next.length <= RECENT_DELEGATIONS) return next;
+  // Live work never competes for history slots. Give the visible conversation
+  // first claim on those slots, including tasks that just finished or stopped.
+  // Promote completions even if their start was hundreds of events ago.
+  if (Array.from(changes.values()).some(d => d.status !== 'running')) {
+    const fresh = (d: DelegationRecord) => d.status !== 'running' && changes.has(d.id);
+    next = [...next.filter(fresh), ...next.filter(d => !fresh(d))];
+  }
+  let background = RECENT_DELEGATIONS;
+  for (const d of next) {
+    if (d.status !== 'running' && d.conversationId === activeId) background--;
+  }
+  let foreground = RECENT_DELEGATIONS;
+  return next.filter(d => d.status === 'running' ||
+    (d.conversationId === activeId ? foreground-- > 0 : background-- > 0));
+}
+
+// Only the selected chat needs card metadata. Keep its stable SQLite order
+// (including timestamp ties), and don't rebuild cards for streamed text.
+function updateDelegationIndex(index: DelegationSummary[], chatId: string, changes: Iterable<DelegationRecord>) {
+  let next = index;
+  for (const d of changes) {
+    if (d.conversationId !== chatId) continue;
+    const i = next.findIndex(row => row.id === d.id);
+    if (i >= 0 && (next[i].status === d.status || d.status === 'running')) continue;
+    if (next === index) next = index.slice();
+    const { steps, resultText, cwd, ...summary } = d;
+    const row = { ...summary, prompt: d.prompt.slice(0, 6), error: d.error?.slice(0, 32) ?? null };
+    if (i >= 0) next[i] = row;
+    else next.push(row);
+  }
+  return next;
+}
+
+function delegationPatch(s: AppState, changes: ReadonlyMap<string, DelegationRecord>) {
+  const delegations = mergeDelegations(s.delegations, changes, s.activeChatId);
+  if (delegations === s.delegations) return {};
+  const delegationIndex = s.activeChatId && s.delegationIndex
+    ? updateDelegationIndex(s.delegationIndex, s.activeChatId, changes.values()) : s.delegationIndex;
+  return { delegations, delegationIndex };
+}
+
+function snapshotIndex(chatId: string | null, index: DelegationSummary[] | undefined,
+  previous: DelegationRecord[], current: DelegationRecord[]) {
+  if (!chatId || !index) return null;
+  if (previous === current) return index;
+  const prior = new Set(previous);
+  return updateDelegationIndex(index, chatId, current.filter(d => !prior.has(d)).reverse());
 }
 
 function messagePatch(s: AppState, msgs: Iterable<ChatMessageRecord>) {
@@ -617,10 +668,7 @@ export function applyChatBatch(batch: ChatEventBatch) {
   useAppStore.setState(s => {
     const patch: Partial<AppState> = {};
     if (batch.capacities.size) Object.assign(patch, capacityPatch(s, batch.capacities.values()));
-    if (batch.delegations.size) {
-      const delegations = mergeDelegations(s.delegations, batch.delegations);
-      if (delegations !== s.delegations) patch.delegations = delegations;
-    }
+    if (batch.delegations.size) Object.assign(patch, delegationPatch(s, batch.delegations));
     if (batch.conversations.size) {
       const current = new Map(s.conversations.map(c => [c.id, c]));
       const changes = new Map<string, ConversationRecord>();
@@ -680,6 +728,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   unreadChatIds: readInitialUnreadChats(),
   sseConnected: false,
   delegations: [],
+  delegationIndex: null,
+  delegationRevision: 0,
   approvals: [],
   selectedDelegationId: null,
   meshDrawerOpen: false,
@@ -864,17 +914,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   setActiveChatId: async (id) => {
     const seq = ++activeChatReqSeq;
     const before = id ? get().messagesByChat[id] : undefined;
+    const previousDelegations = get().delegations;
     set({ loadingChat: !!id, loadFailed: false });
     saveActiveChatId(id);
     set((s) => {
       const cache = limitHistoryCache(id, s.messagesByChat, s.messagePagesByChat);
+      const delegationIndex = s.activeChatId === id ? s.delegationIndex : null;
       if (id && s.unreadChatIds[id]) {
         const nextUnread = { ...s.unreadChatIds };
         delete nextUnread[id];
         saveUnreadChats(nextUnread);
-        return { ...cache, activeChatId: id, unreadChatIds: nextUnread };
+        return { ...cache, activeChatId: id, delegationIndex, unreadChatIds: nextUnread };
       }
-      return { ...cache, activeChatId: id };
+      return { ...cache, activeChatId: id, delegationIndex };
     });
     if (!id) return;
     try {
@@ -884,6 +936,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       const merged = mergeRecent(messages, before, get().messagesByChat[id]);
       set((s) => ({
         loadingChat: false,
+        delegationIndex: snapshotIndex(id, result.delegationIndex, previousDelegations, s.delegations),
+        delegationRevision: s.delegationRevision + 1,
         conversations: s.conversations.map(c => c.id === id && c.updatedAt < conversation.updatedAt ? conversation : c),
         messagesByChat: { ...s.messagesByChat, [id]: merged },
         messagePagesByChat: {
@@ -997,7 +1051,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (s.delegations !== previousDelegations) {
           const prior = new Set(previousDelegations);
           const updates = s.delegations.filter(d => !prior.has(d)).reverse();
-          peers = mergeDelegations(delegations, new Map(updates.map(d => [d.id, d])));
+          peers = mergeDelegations(delegations, new Map(updates.map(d => [d.id, d])), id);
         }
         let chats = conversations;
         if (s.conversations !== previousChats) {
@@ -1017,6 +1071,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           bootstrapped: true, isPreviewInstance: Boolean(health?.isPreviewInstance), loadingChat: false, loadFailed: !!id && !result,
           nodes: nodes.map(node => liveNodes.get(node.id) ?? node),
           workspaces, delegations: peers, approvals, activeChatId: id, unreadChatIds: unread,
+          delegationIndex: snapshotIndex(id, result?.delegationIndex, previousDelegations, s.delegations),
+          delegationRevision: s.delegationRevision + 1,
           conversations: chats,
           messagesByChat: id && merged ? { ...s.messagesByChat, [id]: merged } : s.messagesByChat,
           messagePagesByChat: id && result
@@ -1068,6 +1124,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return {
         conversations: next,
         activeChatId: conversation.id,
+        delegationIndex: [],
         loadingChat: false, loadFailed: false,
         ...limitHistoryCache(conversation.id, { ...s.messagesByChat, [conversation.id]: [] }, s.messagePagesByChat),
         tab: 'chat',
@@ -1148,6 +1205,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       return {
         conversations: next,
         activeChatId: nextActive,
+        delegationIndex: prevActive === id ? null : s.delegationIndex,
+        delegations: s.delegations.filter(d => d.conversationId !== id),
         messagesByChat: restMsgs,
         messagePagesByChat: restPages,
         queuedByChat: restQueued,
@@ -1164,8 +1223,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setMessagesLocal: (chatId, messages, preservePage = false) => {
     if (get().activeChatId === chatId) ++activeChatReqSeq;
+    // Full replacement after rollback, edit or regeneration also removes
+    // delegations attached to discarded turns. A partial optimistic edit cannot.
+    const parents = preservePage ? null : new Set(messages.map(m => m.id));
+    const keep = (d: DelegationSummary) =>
+      d.conversationId !== chatId || !d.parentMessageId || parents?.has(d.parentMessageId);
     set((s) => ({
       ...(s.activeChatId === chatId ? { loadingChat: false, loadFailed: false } : {}),
+      ...(parents && {
+        delegations: s.delegations.filter(keep),
+        delegationIndex: s.activeChatId === chatId && s.delegationIndex ? s.delegationIndex.filter(keep) : s.delegationIndex,
+      }),
       ...limitHistoryCache(s.activeChatId, { ...s.messagesByChat, [chatId]: messages }, {
         ...s.messagePagesByChat,
         [chatId]: preservePage && s.messagePagesByChat[chatId]
@@ -1237,10 +1305,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { draftsByChat: next };
     }),
 
-  upsertDelegationLocal: d => set(s => {
-    const delegations = mergeDelegations(s.delegations, new Map([[d.id, d]]));
-    return delegations === s.delegations ? s : { delegations };
-  }),
+  upsertDelegationLocal: d => set(s => delegationPatch(s, new Map([[d.id, d]]))),
 
   setAgentConfigCache: (nodeId, agent, config) =>
     set((s) => {

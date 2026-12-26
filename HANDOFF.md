@@ -2,6 +2,8 @@
 
 ## 1. 当前总目标与验收标准
 
+**2026-12-26 协同历史分页与检索。** 本批聚焦第 4 节第 3 项。在当前对话按页浏览并跨页搜索历史，时间戳相同的记录不重不漏，刷新、断线重连以及大量其他对话更新后仍能找到、取消活动任务。
+
 **2026-12-26 协同脉络体验升级。** 在桌面和手机的深浅主题中能定位运行、排队和失败记录，检索结果、查看实际派发方向、追问指定智能体并回传。切换对话或收件人不会混用草稿，阅读旧记录不受新输出干扰。以下各项为其他批次进度。
 
 **2026-12-26 多对话并发性能续接，隔离容器验收完成。** 10 个后台对话同时更新时，当前聊天页不随无关进度重绘，批量提交的主线程长任务缩短，未读、排队、切换、重连和取消保持正确。本批沿用原设备并发额度。
@@ -17,6 +19,8 @@
 逐项处理 `7141eb4` 前后端检查报告的 12 组问题，以历史和草稿无损、运行与回传可控、设备并发受限、连接及时回收、长对话切换无位移且有性能复测、构建与回归通过并推送 GitHub 为验收标准。
 
 ## 2. 已完成改动清单
+
+**协同历史分页与检索，基线 `fc01222`。** `packages/shared/src/index.ts` 增加 DelegationSummary、DelegationPage。服务端 `packages/server/src/db/store.ts` 的 listDelegations、listDelegationIndex、listDelegationsPage 与 `packages/server/src/routes/api.ts` 分开提供活动快照、当前对话目录和按开始时间及 rowid 排序的分页检索。前端 `packages/web/src/{api.ts,store.ts,pages/ChatPage.tsx,components/ChatMessageBlocks.tsx}` 管理活动任务、轻量目录与卡片定位。新增 `packages/web/src/lib/use-mesh-history.ts`，配合 `lib/mesh.ts` 和 `components/{MeshDrawer,MeshNavigation}.tsx` 合并实时帧和正文页，提供搜索、翻页、失败重试和跨页定位。补充 `packages/server/test/chat-lifecycle.test.mjs`、`packages/web/test/{chat-pages,mesh}.test.mjs`、README 及交接文档。保留工作区其他改动。
 
 **协同脉络，起点 `71a1bb6`。** `packages/web/src/components/{MeshDrawer,MeshNavigation,MeshComposer}.tsx` 接入任务目录、有向拓扑、键盘定位、步骤详情、单项追问及回传。新增 `packages/web/src/lib/mesh.ts` 的 filterMesh、meshRoutes、meshTargets 和 editMeshDraft。`packages/web/src/components/ChatTimeline.tsx` 和协同记录共用新 `packages/web/src/lib/use-timeline-window.ts` 的动态测高和滚动定位。`packages/web/src/components/ChatMessageBlocks.tsx` 优先定位活动或失败任务。`packages/web/src/store.ts` 清除旧定位。新增 `packages/web/test/mesh.test.mjs`，同步 `README.md`、`PROJECT_STATUS.md` 和本文件。保留并行的浅色、用量、学习、聊天和事件合并改动。
 
@@ -126,6 +130,8 @@
 
 ## 3. 已运行验证与真实结果
 
+**协同历史分页与检索。** Node 22.24.0，`bash .git/ovis-history/check.sh` 三包源码映射 no-emit 通过，`bash .git/ovis-pages/run.sh --test --test-reporter=spec --test-concurrency=1 packages/{server,web}/test/*.test.mjs` 全仓 145 项中 143 通过、0 失败、2 项因缺少 Python 3 跳过，空白检查通过。中途并行草稿改动曾报 TS2339，待 send 与 dismiss 的类型拆开后复跑通过。Chromium 回环、临时内存库和模拟执行器在深浅主题 1440×900、360×800 和 320×568 检查了布局。321 条同时间戳记录分 7 页，直达旧卡片、补页位移 0px、第 2 页断流后继续取第 3 页、搜索过期响应、500 后重试以及另一个对话增加 301 条后刷新、重连、取消排队和停止运行均通过。首次脚本缺同设备第二个智能体样例，补全后通过。模拟 500 和断流会出现预期的网络报错。临时脚本在 `.git/ovis-pages/`。2,000 条记录各约 1 KiB 回复、5 个各含 800 字符的步骤，目录 496,001 字节，50 条正文 285,558 字节，单条命中检索的 7 次中位耗时 17.84 ms。未构建生产包、操作运行库、访问外部设备、部署或推送。
+
 **协同脉络。** Node 22.24.0，三包源码映射 `tsc --noEmit` 通过。六项协同测试通过。全仓串行源码回归 124 项中 122 通过，0 失败，2 项因缺少 Python 3 跳过。首次与浏览器并行有 Vite 端口占用提示，错开后复跑无该提示。Chromium、内存 SQLite、回环 SSE 与模拟 SSH 在双主题验证 1440×900 和 360×800，另检查 320×568。125 条记录首次从顶栏打开挂载 4 条正文，目录跳转后新任务到达时位移 0px。验证了搜索、状态、拓扑、步骤、键盘、复制、跨对话与同机不同 Agent 草稿、延迟 409、排队取消及手动回传。主聊天 400 条连续遍历、编辑、分支和回滚通过，切换、变高和 SSE 阅读位移 0px，补页偏差约 0.17px。初次禁用 Vite 开发 WebSocket 曾报 `WebSocket closed without opened.`，恢复后重跑双主题通过。临时脚本在 `.git/ovis-mesh/`。
 
 **多对话并发前端续接。** Node 22.24.0，`bash .git/ovis-history/check.sh` 三包源码映射 no-emit、独立前端快照 no-emit 和 `git diff --check` 通过。临时数据目录，`GOMAXPROCS=2 RAYON_NUM_THREADS=2 taskset -c 0-3 bash .git/ovis-parallel/test.sh packages/{server,web}/test/*.test.mjs` 串行源码回归 124 项，122 通过，0 失败，2 项因缺 python3 跳过。复现并修复重连旧快照覆盖刚完成的协同结果。
@@ -185,6 +191,17 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
+### 2026-12-26 协同脉络后续四项优化建议
+
+基线 `fc01222`，第 1–3 项已在隔离容器实现并验证。第 3 项验收完成。若继续第 4 项，先核对工作区与最新开发日志，再复测协同 SSE 基线。
+
+1. **追问重试只执行一次，已完成。** 前端随失败草稿保存请求编号，服务端在委派记录写入编号和参数摘要，按对话及编号唯一约束。模拟响应丢失后原样重试只执行一次，自动回传一次。并发重试、取消、主动重发与数据库重开通过。刷新或离开聊天页后草稿及重试编号会丢失。旧客户端未传编号的请求不去重。 若响应丢失且用户已输入下一条，原追问单独显示为待确认，重试或忽略均保留新草稿。
+2. **合并自动与手动回传，已完成。** `schedulePrimaryHandoff` 按委派 ID 去重。手动提前回传时只取出选中的结果，其他结果保留原定时器。停止对话取消待发批次和迟到回调。SQLite 的 `delegation_handoffs` 与回传提问同事务写入，重开数据库后仍生效。回滚删除该提问后，保留的协同结果可再次手动回传。升级前没有关联记录的历史消息不做推断。50 ms 重叠从两轮降为一轮，350 ms 边界、忙碌、批量、并发重试、停止和双主题桌面及手机复测通过。
+3. **按对话分页查协同记录，保留活动任务，已完成。** 活动快照独立获取，当前对话目录支撑卡片、计数和拓扑。协同面板按页签、节点、状态及关键词取正文页，支持旧任务直达、继续补页及失败重试。同时间戳顺序、跨对话隔离、刷新重连和单项取消已验证。
+4. **协同流式回复按增量传输。** `/api/events?delta=1` 当前仅压缩主聊天事件。模拟单连接 256 帧，每帧正文增加 1 KiB，五个步骤各含 800 个 ASCII 字符，`delegation.updated` 未压缩 SSE 累计 34,899,712 字节。参考 `packages/shared/src/message-stream.ts`，为协同增量单独协商兼容开关。建议验收目标为同一组数据减量至少 90%，正文改写、步骤变化、断线重连及终态还原一致，旧客户端继续接收完整事件。
+
+### 既有批次的 Hub 验收
+
 协同脉络隔离验证完成。仅在授权的 Hub 独立目录中运行下方标准构建和回归，检查生产包的按需加载和真实设备的追问、取消与回传。当前隔离容器无需连接任何设备。
 
 多对话前端续接已完成容器内验证。下一步仅在获准的 Hub 环境中执行下列步骤。复测时增加 60 个空闲对话，分别记录 10 个对话同时提交、后台协同连续输出、切回正在执行的对话时的生产包长任务。确认新文件 `packages/web/src/components/ConversationRow.tsx` 和 `packages/web/src/lib/chat-events.ts` 均在验证目录内。
@@ -209,7 +226,8 @@
 
 ## 5. 关键约束与已排雷结论
 
-- 协同检索限于当前对话已加载的记录，沿用全局 200 条初始请求和 300 条客户端上限。草稿在聊天页内按对话、设备及 Agent 分开，关闭面板后保留，刷新或离开聊天页会清空。等待状态来自额度快照，手动停止沿用服务端的两种错误文本。仅在用户点击追问或选择对象时切换已选收件人，筛选不改变发送目标。
+- 学习工作区自 `fc01222` 起有两个入口，详见 [使用指南](docs/learning.md)。在线设备的「学习模式」由所选 Agent 在当前目录带课，卡片填入提示词后需发送。设备学习对话现有独立 Python 答题区，Hub 受限试跑，当前 Agent 负责提示和批改。结构化测评和交卷保留在本地课程。模拟设备和浏览器双主题验证通过，真实设备、导师和 Python 仍待 Hub 验收。
+- 当前对话在首屏随消息获取协同目录，含路由、状态及指令和错误短前缀，正文按 50 条一页读取。全局活动任务不计入前端 300 条已结束记录上限。检索只查当前对话和对应页签，使用字面子串匹配，目录大小与冷检索耗时仍随该对话历史增长。草稿在聊天页内按对话、设备及 Agent 分开，关闭面板后保留，刷新或离开聊天页会清空。等待状态来自额度快照，手动停止沿用服务端的两种错误文本。仅在用户点击追问或选择对象时切换已选收件人，筛选不改变发送目标。
 - 本批仅改动多对话前端。工作区还有并行主题、协同面板、用量仪表和学习模式改动，共用 App、ChatPage、store 等文件，请按差异保留。首次并发跑浏览器与回归出现 `runtime: failed to create new OS thread` 和 `WebSocket server error: Port 24678 is already in use`，限核、串行执行并分配独立 Vite 端口后通过。断流测试预期出现 `ERR_INCOMPLETE_CHUNKED_ENCODING`。本批未执行 Hub 构建、实机压测、部署、重启或推送。
 - 同一设备按 nodeId 共享额度。分子为占用执行槽的任务，含准备、停止清理阶段。等待者不占槽。长连接每条最多 5 个流通道，按需顺序建连。控制命令最多并行 4 条，可能影响冷启动。服务器策略、外部服务配额和资源余量会影响实际吞吐。传输中断后无法确认远端进程是否存活，禁止盲目重放。
 - 旧库没有记录模式。一次性迁移只将有内存记录且恰好匹配旧自动档的值视为自动，旧手动值若恰好同档也会归入自动。此后显式设置即锁定。手动可超出推荐值，低内存设备建议保持自动。只持久化配置，运行队列仍在进程内。
@@ -223,3 +241,8 @@
 - 只在 Hub 构建，低内存节点不安装守护进程。测试用内存 SQLite 和模拟连接，保护 `data/agenthub.db`。不擅自部署、重启或中断活动任务。GitHub 推送使用官方远端。
 - SSH 探测保持单行 POSIX，避免 GPU 队列包装器阻塞。模型读取走缓存。不得用截断的远端预览替换本地历史。保留双主题、独立草稿和同步滚动定位。新缓存按页控制，并非固定字节上限；旧服务未提供索引时不淘汰仍需顺序翻页的正文。整段 Markdown 需要网络和临时内存。
 - 不要把程序补偿后的滚动事件当成用户滚动。动态行按 border-box 测量，避免漏掉间距变化。未提供轮次索引的旧版服务仍可顺序翻页。
+
+### 2026-12-26 设备学习 Python 答题区复查
+- 复查后已优化 `packages/web/src/components/AgentPythonPanel.tsx`、`packages/web/src/lib/python-practice.ts`、`packages/web/src/index.css`，并新增 `packages/web/test/python-practice.test.mjs`。题目识别只接收已完成的助手题目，历史题目被分页淘汰后自动回到最新题，首题不再误切到自由练习，出题和批改按钮有本地重复提交保护。草稿在 `sessionStorage` 失败时仍保留在当前页面内存中。浅色主题代码高亮改为可读颜色。
+- `npm run build` 通过。全量回归 145 项中 143 通过、2 项因隔离容器缺少 Python 3 跳过，0 失败。新增答题区逻辑测试 3/3，`git diff --check` 通过。全量并发运行有一次已有的 `WebSocket server error: Port 24678 is already in use` 提示，进程最终成功。
+- 下一步第一条指令是在 Linux Hub 独立目录确认 `command -v python3` 和 `ldconfig -p | grep libseccomp`，然后运行 `npm run build && node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs`，再按 `docs/learning.md` 用真实模型验证出题、试跑、提示和批改。当前隔离容器不具备真实 Python、设备或模型联调条件。

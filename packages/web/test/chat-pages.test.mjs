@@ -367,3 +367,61 @@ test('reconnect retains fresh peer results and new chats received during the sna
   assert.deepEqual(state().delegations.map(d => [d.id, d.status]), [['next', 'running'], ['peer', 'done']]);
   assert.deepEqual(state().conversations.map(c => c.id), ['new', 'a']);
 });
+
+test('global churn cannot evict active peers, their cancellations or the current chat directory', t => {
+  const events = createChatEventBuffer();
+  t.after(events.reset);
+  const peer = { id: 'old', prompt: 'task', conversationId: 'a', status: 'running', startedAt: 1 };
+  const remote = { ...peer, id: 'remote', conversationId: 'b' };
+  store.setState({ delegations: [remote, peer], delegationIndex: [peer] });
+  const churn = prefix => {
+    for (let i = 0; i < 301; i++) events.delegation({ ...remote, id: prefix + i, status: 'done' });
+    events.flush();
+  };
+  const index = state().delegationIndex;
+  churn('first');
+  assert.equal(state().delegations.length, 302);
+  assert.ok(state().delegations.includes(remote));
+  assert.ok(state().delegations.includes(peer));
+  assert.equal(state().delegationIndex, index);
+  const ended = { ...peer, status: 'error', error: '已手动停止该跨机任务' };
+  state().upsertDelegationLocal(ended);
+  churn('second');
+  events.delegation(peer);
+  events.flush();
+  assert.equal(state().delegations.find(d => d.id === peer.id), ended);
+  assert.equal(state().delegationIndex[0].status, 'error');
+  assert.equal(state().delegations.length, 301);
+  // A run that started before 300 results in its own conversation must
+  // also retain the final result when it releases its active slot.
+  const same = { ...peer, id: 'slow' };
+  state().upsertDelegationLocal(same);
+  for (let i = 0; i < 305; i++) events.delegation({ ...peer, id: 'same' + i, status: 'done' });
+  events.flush();
+  state().upsertDelegationLocal({ ...same, status: 'done', resultText: 'final' });
+  assert.equal(state().delegations.find(d => d.id === same.id)?.resultText, 'final');
+  assert.equal(state().delegations.length, 301);
+});
+
+test('indexed chat selection replays live changes, drops stale switches and prunes rolled-back cards', async () => {
+  const old = { id: 'old', prompt: 'task', conversationId: 'a', status: 'running', parentMessageId: 'd' };
+  const active = { ...old, id: 'active', parentMessageId: '' };
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  api.getChatMessages = id => (id === 'b' ? first : second).promise;
+  const abandoned = state().setActiveChatId('b');
+  const selected = state().setActiveChatId('a');
+  state().upsertDelegationLocal(active);
+  state().upsertDelegationLocal({ ...old, status: 'done', resultText: 'latest', steps: [] });
+  second.resolve({ ...snapshot(['c', 'd']), delegationIndex: [old] });
+  await selected;
+  first.resolve({ ...snapshot(['other']), conversation: { id: 'b' }, delegationIndex: [] });
+  await abandoned;
+  assert.deepEqual(state().delegationIndex.map(d => [d.id, d.status]), [['old', 'done'], ['active', 'running']]);
+  assert.ok(state().delegationIndex.every(d => !('resultText' in d || 'steps' in d)));
+  state().setMessagesLocal('a', [message('c')], true);
+  assert.equal(state().delegationIndex.length, 2);
+  state().setMessagesLocal('a', [message('c')]);
+  assert.deepEqual(state().delegationIndex.map(d => d.id), ['active']);
+  assert.deepEqual(state().delegations.map(d => d.id), ['active']);
+});

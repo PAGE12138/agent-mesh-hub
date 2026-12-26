@@ -24,7 +24,7 @@ import {
   TerminalSquare,
   X,
 } from 'lucide-react';
-import { LOCAL_STUDY_NODE, type AgentType, type ApprovalRecord, type ChatAttachment, type ChatMessageRecord, type DelegationRecord, type MentionRef, type PastedTextBlock, type PermissionMode, type SlashCommandOption } from '@agenthub/shared';
+import { LOCAL_STUDY_NODE, type AgentType, type ApprovalRecord, type ChatAttachment, type ChatMessageRecord, type DelegationSummary, type MentionRef, type PastedTextBlock, type PermissionMode, type SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
 import type { StudyAction, StudyOverview } from '@agenthub/shared';
 import { conversationMarkdown } from '../lib/conversation-markdown';
@@ -44,6 +44,7 @@ import {
 import type { PreviewArtifact } from '../lib/preview-doc';
 
 const loadTerminalPanel = () => import('../components/TerminalPanel').then(m => m.TerminalPanel);
+const AgentPythonPanel = lazy(() => import('../components/AgentPythonPanel').then(m => ({ default: m.AgentPythonPanel })));
 const StudyPanel = lazy(() => import('../components/StudyPanel').then(m => ({ default: m.StudyPanel })));
 const TutorPicker = lazy(() => import('../components/TutorPicker').then(m => ({ default: m.TutorPicker })));
 const ArtifactPreviewModal = lazy(() =>
@@ -68,7 +69,7 @@ import { deriveTokenUsageSummary } from '../lib/token-usage';
 const PASTE_CHIP_MIN_CHARS = 600;
 const PASTE_CHIP_MIN_LINES = 12;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
-const EMPTY_DELEGATIONS: DelegationRecord[] = [];
+const EMPTY_DELEGATIONS: DelegationSummary[] = [];
 const EMPTY_APPROVALS: ApprovalRecord[] = [];
 
 function composeOutgoingContent(typedText: string, blocks?: PastedTextBlock[]): string {
@@ -168,7 +169,7 @@ export const ChatPage = memo(function ChatPage({
     activeDraft: s.draftsByChat[s.activeChatId || '__new__'] ?? EMPTY_DRAFT,
     commandsCache: s.commandsCache, meshDrawerOpen: s.meshDrawerOpen,
   })));
-  const chatDelegations = useAppStore(useShallow(s => s.delegations.filter(d => d.conversationId === s.activeChatId)));
+  const chatDelegations = useAppStore(useShallow(s => s.delegationIndex ?? s.delegations.filter(d => d.conversationId === s.activeChatId)));
   const chatApprovals = useAppStore(useShallow(s => s.approvals.filter(a => a.conversationId === s.activeChatId)));
   const {
     refreshAll, setChatDraft, clearChatDraft, loadNodeCommands, setMeshDrawerOpen, openDelegationDrawer,
@@ -284,6 +285,8 @@ export const ChatPage = memo(function ChatPage({
   const [studySending, setStudySending] = useState(false);
   const quizKey = overview?.quiz?.key;
   const exerciseKey = overview?.exercises[0]?.key;
+  const [pythonChat, setPythonChat] = useState<string | null>(null);
+  const pythonVisible = !!study && !localStudy && !!activeConv && pythonChat === activeConv.id;
   const panelVisible = !!(panelOpen && localStudy && study && overview && (quizKey || exerciseKey));
   useEffect(() => {
     setProgressOpen(false);
@@ -343,7 +346,7 @@ export const ChatPage = memo(function ChatPage({
   }, [slashQuery, selectedNodeId, selectedAgent]);
 
   const delegationsByMsgId = useMemo(() => {
-    const map = new Map<string, DelegationRecord[]>();
+    const map = new Map<string, DelegationSummary[]>();
     for (const d of chatDelegations) {
       if (!d.parentMessageId) continue;
       const arr = map.get(d.parentMessageId);
@@ -1382,7 +1385,7 @@ export const ChatPage = memo(function ChatPage({
 
       {/* Centered Editorial Chat Stream + Right-Edge Turn Navigator */}
       <div className="relative flex min-h-0 flex-1">
-      <div className={`flex min-w-0 flex-1 flex-col ${panelVisible ? 'max-lg:hidden' : ''}`}>
+      <div className={`flex min-w-0 flex-1 flex-col ${panelVisible || pythonVisible ? 'max-lg:hidden' : ''}`}>
       <div className="relative flex min-h-0 flex-1 flex-col">
         {loadFailed && (
           <button type="button" className="ovis-pill-surface mx-auto my-4 block shrink-0 whitespace-nowrap rounded-xl px-3 py-2 text-xs"
@@ -1814,6 +1817,11 @@ export const ChatPage = memo(function ChatPage({
                     {action}
                   </button>
                 )) : <>
+                {study && activeConv && (
+                  <Button size="sm" aria-expanded={pythonVisible} onClick={() => setPythonChat(pythonVisible ? null : activeConv.id)}>
+                    <FileCode2 className="h-4 w-4 text-sky-400" />Python 答题区
+                  </Button>
+                )}
                 <button
                   ref={slashToggleBtnRef}
                   type="button"
@@ -1946,6 +1954,22 @@ export const ChatPage = memo(function ChatPage({
       </div>
 
       </div>
+      {pythonVisible && activeConv && <Suspense fallback={null}>
+        <AgentPythonPanel key={activeConv.id} chatId={activeConv.id} messages={messages}
+          busy={!canDispatch || isStreaming || studySending || !!queueHeadId}
+          close={() => setPythonChat(null)}
+          send={async content => {
+            setStudySending(true);
+            try {
+              const res = await api.sendMessage(activeConv.id, {
+                requestId: 'python-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2),
+                content, learning: true, pythonAnswer: true,
+              });
+              acceptSentTurn(res);
+              if (useAppStore.getState().activeChatId === activeConv.id) timelineRef.current?.scrollToBottom();
+            } finally { setStudySending(false); }
+          }} />
+      </Suspense>}
       {panelVisible && localStudy && study && overview && <Suspense fallback={null}>
         <StudyPanel key={study.id + ':' + (quizKey || exerciseKey)} workspaceId={study.id} overview={overview}
           busy={studySending || isStreaming || !canDispatch} send={action => void sendStudy(action)}

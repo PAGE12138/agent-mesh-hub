@@ -4,7 +4,7 @@ import type { ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { capacitySnapshot } from '../chat/node-scheduler.js';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -105,19 +105,33 @@ export function registerApiRoutes(
     },
   );
 
-  const pendingPrimaryHandoffs = new Map<string, DelegationRecord[]>();
-  const primaryHandoffTimers = new Map<string, NodeJS.Timeout>();
+  const pendingPrimaryHandoffs = new Map<string, {
+    results: Map<string, DelegationRecord>;
+    timer?: NodeJS.Timeout;
+  }>();
   const handoffGuards = new Map<string, Set<AbortController>>();
   const primaryRuns = new Map<string, AbortController>();
   const sessionWriters = new Map<string, AbortController>();
 
-  const stopConversationRuns = (id: string, reason = '已手动停止运行') => {
-    sessionWriters.delete(id);
-    clearTimeout(primaryHandoffTimers.get(id));
-    primaryHandoffTimers.delete(id);
+  const clearPendingHandoffs = (id: string) => {
+    clearTimeout(pendingPrimaryHandoffs.get(id)?.timer);
     pendingPrimaryHandoffs.delete(id);
+  };
+
+  const cancelPrimaryHandoffs = (id: string) => {
+    clearPendingHandoffs(id);
     handoffGuards.get(id)?.forEach((ctrl) => ctrl.abort());
     handoffGuards.delete(id);
+  };
+
+  app.addHook('onClose', async () => {
+    for (const id of pendingPrimaryHandoffs.keys()) clearPendingHandoffs(id);
+    for (const id of handoffGuards.keys()) cancelPrimaryHandoffs(id);
+  });
+
+  const stopConversationRuns = (id: string, reason = '已手动停止运行') => {
+    sessionWriters.delete(id);
+    cancelPrimaryHandoffs(id);
     approvalRegistry.denyAllForConversation(id, reason);
     runRegistry.abortAll(id);
     const { messages, delegations } = store.abortConversationRunningState(id);
@@ -1236,8 +1250,9 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
         return reply.code(400).send({ error: 'limit must be an integer between 1 and 300' });
       }
       const page = store.listMessagesPage(id, limit, String(q.before || '').trim() || undefined);
-      if (q.index === '1' && !q.before && page.nextBefore) {
-        return { conversation: conv, ...page, earlierPages: store.listEarlierPages(id, limit, page.nextBefore) };
+      if (q.index === '1' && !q.before) {
+        return { conversation: conv, ...page, delegationIndex: store.listDelegationIndex(id),
+          earlierPages: page.nextBefore ? store.listEarlierPages(id, limit, page.nextBefore) : undefined };
       }
       return { conversation: conv, ...page };
     }
@@ -1324,6 +1339,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
           '[Ovis 学习模式]',
           '你是当前学习者选择的 Agent 老师。先理解学习目标和当前问题，再用清晰的小步讲解，必要时通过提问检查理解。',
           '当前工作目录就是学习项目目录。可以按用户要求阅读、创建和修改其中的文件，也可以运行代码验证结果。涉及修改时先说明将改什么并直接完成，最后总结文件和验证结果。',
+          '给学习者布置 Python 编程题时，在回复首行单独写【Python 练习】，然后给出题意和样例。讲解、提示和批改时不要加该标记。',
           '用户可以要求写代码、调试代码、解释概念、做题或批改答案。需要练习时先给题目和思路提示，用户明确要求完整实现时再提供完整代码。',
         ].join('\n') + '\n\n'
       : '';
@@ -1641,6 +1657,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       requestId?: string;
       learning?: boolean;
       studyAction?: unknown;
+      pythonAnswer?: boolean;
       content?: string;
       attachments?: ChatAttachment[];
       mentions?: MentionRef[];
@@ -1661,6 +1678,9 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const study = studyWorkspace(store, conv);
     if (b.learning !== undefined && b.learning !== learningWorkspace) {
       return reply.code(409).send({ error: '工作区模式已变化，请重新确认消息' });
+    }
+    if (b.pythonAnswer === true && (!learningWorkspace || study)) {
+      return reply.code(409).send({ error: '请在设备学习工作区提交 Python 答案' });
     }
     const attachments = b.attachments ?? [];
     const error = attachmentError(attachments);
@@ -1709,7 +1729,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       hubEvents.broadcast('conversation.updated', renamed);
     }
 
-    const mentions = study ? [] : parseMentions(promptText, b.mentions);
+    // Python decorators, comments and sample input may contain @node/agent literals.
+    const mentions = study || (learningWorkspace && b.pythonAnswer === true) ? [] : parseMentions(promptText, b.mentions);
     const userMsg = store.createMessage({
       conversationId: id,
       role: 'user',
@@ -1759,9 +1780,6 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     return { ok: true, cleared };
   });
 
-  // Buffered auto-handoff queue: hands completed peer Agent results back to the Primary Agent once idle
-
-
   const dispatchPrimaryHandoffNow = (conversationId: string, batch: DelegationRecord[]) => {
     const freshConv = store.getConversation(conversationId);
     if (!freshConv || batch.length === 0 || studyWorkspace(store, freshConv)) return null;
@@ -1794,6 +1812,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       conversationId,
       role: 'user',
       content: handoffPrompt,
+      handoffDelegationIds: batch.map(d => d.id),
       attachments: [],
       mentions: [],
       status: 'done',
@@ -1806,53 +1825,43 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     return { userMessage: userMsg, assistantMessage: assistantMsg };
   };
 
-  const schedulePrimaryHandoff = (conversationId: string, completed: DelegationRecord) => {
-    const queue = pendingPrimaryHandoffs.get(conversationId) || [];
-    if (!queue.some((x) => x.id === completed.id)) {
-      queue.push(completed);
-      pendingPrimaryHandoffs.set(conversationId, queue);
+  const schedulePrimaryHandoff = (completed: DelegationRecord, mode: 'auto' | 'manual') => {
+    const { conversationId, id } = completed;
+    // Check before the busy flag: the primary may already be processing this very result.
+    if (store.hasPrimaryHandoff(id)) return { ok: true, queued: false, alreadyHandedOff: true };
+
+    const pending = pendingPrimaryHandoffs.get(conversationId);
+    if (mode === 'manual' && !store.hasStreamingMessage(conversationId)) {
+      // Expedite only the selected result. Other peers keep their batching deadline.
+      const dispatched = dispatchPrimaryHandoffNow(conversationId, [completed]);
+      if (!dispatched) return null;
+      if (pending?.results.delete(id) && !pending.results.size) clearPendingHandoffs(conversationId);
+      return { ok: true, queued: false, ...dispatched };
     }
 
+    // Repeated clicks must not postpone the existing timer.
+    if (pending?.results.has(id)) return { ok: true, queued: true };
+    const queue = pending ?? { results: new Map<string, DelegationRecord>(), timer: undefined };
+    queue.results.set(id, completed);
+    pendingPrimaryHandoffs.set(conversationId, queue);
+
     const tryFlush = () => {
-      const curQueue = pendingPrimaryHandoffs.get(conversationId);
-      if (!curQueue || curQueue.length === 0) return;
-
-      const hasStreamingPrimary = store.hasStreamingMessage(conversationId);
-      const hasRunningPeer = store.hasRunningPeer(conversationId);
-
-      if (hasStreamingPrimary || hasRunningPeer) {
-        if (!primaryHandoffTimers.has(conversationId)) {
-          const t = setTimeout(() => {
-            primaryHandoffTimers.delete(conversationId);
-            tryFlush();
-          }, 1200);
-          primaryHandoffTimers.set(conversationId, t);
-        }
+      if (pendingPrimaryHandoffs.get(conversationId) !== queue) return;
+      if (store.hasStreamingMessage(conversationId) || store.hasRunningPeer(conversationId)) {
+        queue.timer = setTimeout(tryFlush, 1200);
         return;
       }
-
-      const toSend = curQueue.slice();
-      pendingPrimaryHandoffs.delete(conversationId);
-      const existingTimer = primaryHandoffTimers.get(conversationId);
-      if (existingTimer) {
-        clearTimeout(existingTimer);
-        primaryHandoffTimers.delete(conversationId);
-      }
+      clearPendingHandoffs(conversationId);
       try {
-        dispatchPrimaryHandoffNow(conversationId, toSend);
-      } catch {
-        // Non-fatal if conversation or node was deleted meanwhile
+        dispatchPrimaryHandoffNow(conversationId, [...queue.results.values()]);
+      } catch (error) {
+        app.log.warn({ error, conversationId }, 'Primary handoff failed');
       }
     };
 
-    // Short debounce lets a rapid 2nd queued follow-up start before deciding whether to wait or flush immediately
-    const prevT = primaryHandoffTimers.get(conversationId);
-    if (prevT) clearTimeout(prevT);
-    const t = setTimeout(() => {
-      primaryHandoffTimers.delete(conversationId);
-      tryFlush();
-    }, 350);
-    primaryHandoffTimers.set(conversationId, t);
+    clearTimeout(queue.timer);
+    queue.timer = setTimeout(tryFlush, 350);
+    return { ok: true, queued: true };
   };
 
   // Direct user follow-up to a remote peer Agent from the Collaboration Modal (reuses peer session + optional auto-handoff to Primary)
@@ -1870,11 +1879,31 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       model?: string;
       newSession?: boolean;
       notifyPrimary?: boolean;
+      requestId?: string;
     };
     const prompt = String(b.prompt || '').trim();
     if (!prompt) return reply.code(400).send({ error: '消息内容不能为空' });
 
     const targetNodeId = String(b.targetNodeId || '').trim();
+    const notifyPrimary = b.notifyPrimary !== false;
+    const cwd = (b.cwd || '').trim();
+    const model = (b.model || '').trim();
+    let peerRequest: { id: string; hash: string } | undefined;
+    if (b.requestId !== undefined) {
+      const requestId = typeof b.requestId === 'string' ? b.requestId.trim() : '';
+      if (!requestId || requestId.length > 120) return reply.code(400).send({ error: '无效请求编号' });
+      // Compare explicit options before resolving mutable node defaults and inherited cwd.
+      const hash = createHash('sha256').update(JSON.stringify([
+        targetNodeId, b.targetAgent, prompt, cwd, model, Boolean(b.newSession), notifyPrimary,
+      ])).digest('hex');
+      const previous = store.findDelegationRequest(id, requestId);
+      if (previous) {
+        if (previous.hash !== hash) return reply.code(409).send({ error: '该请求编号已用于其他追问' });
+        return { ok: true, delegation: previous.delegation };
+      }
+      // No await between lookup and the uniquely indexed insert in startPeerDelegation.
+      peerRequest = { id: requestId, hash };
+    }
     const targetNode = store.getNode(targetNodeId);
     if (!targetNode) return reply.code(404).send({ error: `目标设备 ${targetNodeId} 不存在` });
 
@@ -1883,18 +1912,18 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       b.targetAgent && allowedAgents.includes(b.targetAgent)
         ? b.targetAgent
         : ((targetNode.agents[0] as AgentType) || 'agy');
-    const notifyPrimary = b.notifyPrimary !== false;
 
     // Anchor to the latest assistant message (or latest message) in this conversation so main chat card stays synced
     const parentMsgId = store.getLatestMessageId(id, 'assistant') || '';
 
     // Inherit last known cwd for this peer in the same conversation if not explicitly specified
-    let inheritedCwd = (b.cwd || '').trim();
+    let inheritedCwd = cwd;
     if (!inheritedCwd) {
       inheritedCwd = store.getLastPeerCwd(id, targetNode.id, targetAgent) || '~';
     }
 
     const { delegation, completion } = startPeerDelegation({
+      request: peerRequest,
       store,
       pools,
       conversationId: id,
@@ -1905,7 +1934,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       targetAgent,
       prompt,
       cwd: inheritedCwd,
-      model: (b.model || '').trim() || undefined,
+      model: model || undefined,
       newSession: Boolean(b.newSession),
       depth: 1,
     });
@@ -1919,7 +1948,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
         guards.delete(guard);
         if (!guards.size && handoffGuards.get(id) === guards) handoffGuards.delete(id);
         if (!guard.signal.aborted && !finished.error && finished.resultText.trim()) {
-          schedulePrimaryHandoff(id, finished.delegation);
+          schedulePrimaryHandoff(finished.delegation, 'auto');
         }
       });
     } else {
@@ -1946,19 +1975,35 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       return reply.code(400).send({ error: '该协同记录没有可回传的文本结果' });
     }
 
-    const hasStreamingPrimary = store.hasStreamingMessage(id);
-    if (hasStreamingPrimary) {
-      schedulePrimaryHandoff(id, del);
-      return { ok: true, queued: true };
+    const result = schedulePrimaryHandoff(del, 'manual');
+    if (!result) return reply.code(400).send({ error: '无法启动主控 Agent 回传' });
+    return result;
+  });
+
+  app.get('/api/chats/:id/delegations', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!store.getConversation(id)) return reply.code(404).send({ error: 'Conversation not found' });
+    const parsed = z.object({
+      limit: z.coerce.number().int().min(1).max(200).default(50),
+      before: z.string().min(1).optional(), q: z.string().max(512).optional(),
+      kind: z.enum(['chat', 'ssh']).optional(), nodeId: z.string().optional(),
+      status: z.enum(['done', 'error', 'stopped', 'running']).optional(),
+      index: z.enum(['0', '1']).optional(), focus: z.string().optional(),
+    }).safeParse(request.query);
+    if (!parsed.success) return reply.code(400).send({ error: 'Invalid delegation page parameters' });
+    const { index, focus, ...options } = parsed.data;
+    const page = store.listDelegationsPage(id, { ...options, index: index === '1' });
+    // A jump from a message card may be well outside the latest page.
+    if (focus && !options.before && !page.delegations.some(d => d.id === focus)) {
+      const target = store.getDelegation(focus);
+      if (target?.conversationId === id) return { ...page, focus: target };
     }
-    const dispatched = dispatchPrimaryHandoffNow(id, [del]);
-    if (!dispatched) return reply.code(400).send({ error: '无法启动主控 Agent 回传' });
-    return { ok: true, queued: false, ...dispatched };
+    return page;
   });
 
   app.get('/api/delegations', async (request) => {
-    const q = request.query as { limit?: string };
-    return { delegations: store.listDelegations(Number(q.limit) || 60) };
+    const q = request.query as { limit?: string; active?: string };
+    return { delegations: store.listDelegations(Number(q.limit) || 60, q.active === '1') };
   });
 
   app.post('/api/delegations/:id/stop', async (request, reply) => {

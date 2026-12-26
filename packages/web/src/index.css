@@ -1061,3 +1061,27 @@ html[data-theme="light"] .ovis-terminal-bar {
   background-color: #f3f4f6 !important;
   border-color: #e4e4e7 !important;
 }
+
+.python-editor, .python-editor textarea {
+  font: 14px / 24px var(--ovis-font-mono);
+  font-variant-ligatures: none;
+  white-space: pre;
+  tab-size: 4;
+}
+.python-editor textarea {
+  color: transparent !important;
+  caret-color: var(--ovis-active-bar);
+  outline: none !important;
+}
+.python-editor textarea::selection { background: #38bdf840; color: transparent; }
+.python-editor span { font: inherit !important; }
+.python-editor .hljs-keyword { color: #c4b5fd; }
+.python-editor .hljs-string { color: #86efac; }
+.python-editor :is(.hljs-built_in, .hljs-title) { color: #7dd3fc; }
+.python-editor :is(.hljs-number, .hljs-literal) { color: #fdba74; }
+.python-editor .hljs-comment { color: #9393a0; }
+html[data-theme="light"] .python-editor .hljs-keyword { color: #6d28d9; }
+html[data-theme="light"] .python-editor .hljs-string { color: #166534; }
+html[data-theme="light"] .python-editor :is(.hljs-built_in, .hljs-title) { color: #075985; }
+html[data-theme="light"] .python-editor :is(.hljs-number, .hljs-literal) { color: #9a3412; }
+html[data-theme="light"] .python-editor .hljs-comment { color: #64748b; }

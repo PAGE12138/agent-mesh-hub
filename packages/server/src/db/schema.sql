@@ -96,6 +96,8 @@ CREATE TABLE IF NOT EXISTS delegations (
   id TEXT PRIMARY KEY,
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
   parent_message_id TEXT NOT NULL,
+  request_id TEXT,
+  request_hash TEXT,
   from_node_id TEXT NOT NULL,
   from_agent TEXT NOT NULL,
   to_node_id TEXT NOT NULL,
@@ -110,6 +112,14 @@ CREATE TABLE IF NOT EXISTS delegations (
   finished_at INTEGER,
   duration_ms INTEGER
 );
+
+-- A batch shares one user message. Removing that message on rollback
+-- makes the surviving peer results eligible for a new manual handoff.
+CREATE TABLE IF NOT EXISTS delegation_handoffs (
+  delegation_id TEXT PRIMARY KEY REFERENCES delegations(id) ON DELETE CASCADE,
+  user_message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_delegation_handoffs_message ON delegation_handoffs(user_message_id);
 
 CREATE TABLE IF NOT EXISTS delegation_sessions (
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,

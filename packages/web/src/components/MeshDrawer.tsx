@@ -33,11 +33,12 @@ import { MarkdownView } from './MarkdownView';
 import { ArtifactPreviewModal, type PreviewArtifact } from './ArtifactPreviewModal';
 import { useBackdropClose, useEscapeKey } from './ui/primitives';
 import {
-  editMeshDraft, emptyFilters, filterMesh, isSshCommandDelegation, meshStatus, meshTargets,
+  editMeshDraft, emptyFilters, isSshCommandDelegation, meshStatus, meshTargets,
   type MeshDraft, type MeshEdit, type MeshFilters,
 } from '../lib/mesh';
 import { useTimelineWindow } from '../lib/use-timeline-window';
-import { MeshIndex, MeshStatusLabel, MeshTopology } from './MeshNavigation';
+import { useMeshHistory } from '../lib/use-mesh-history';
+import { MeshIndex, MeshPageButton, MeshStatusLabel, MeshTopology } from './MeshNavigation';
 import { MeshComposer } from './MeshComposer';
 
 function RunningElapsed({
@@ -480,11 +481,12 @@ function MeshDialog({ chatId, selected, draft, edit }: {
     return conv ? conv.nodeId + ':' + conv.agent : '';
   });
   const delegations = useAppStore(useShallow(s => s.delegations.filter(d => d.conversationId === chatId)));
+  const directory = useAppStore(s => s.activeChatId === chatId ? s.delegationIndex : null);
   const waiting = useAppStore(useShallow(s => Object.fromEntries(
     Object.entries(s.waitingPeers).filter(([, task]) => task.conversationId === chatId),
   )));
   const { setMeshDrawerOpen, upsertDelegationLocal, showToast } = useAppStore.getState();
-  const rows = useMemo(() => delegations.slice().sort((a, b) => a.startedAt - b.startedAt), [delegations]);
+  const rows = useMemo(() => directory ?? delegations.slice().sort((a, b) => a.startedAt - b.startedAt), [directory, delegations]);
   const agents = useMemo(() => rows.filter(d => !isSshCommandDelegation(d)), [rows]);
   const commands = useMemo(() => rows.filter(isSshCommandDelegation), [rows]);
   const names = useMemo(() => new Map(nodes.map(n => [n.id, n.name])).set('__user__', '你'), [nodes]);
@@ -507,9 +509,19 @@ function MeshDialog({ chatId, selected, draft, edit }: {
   const close = useCallback(() => setMeshDrawerOpen(false), [setMeshDrawerOpen]);
   const backdrop = useBackdropClose(close);
   const active = tab === 'chat' ? agents : commands;
-  const { results, counts } = useMemo(() => filterMesh(active, names, waiting, filter), [active, names, waiting, filter]);
+  const focus = opening && isSshCommandDelegation(opening) === (tab === 'ssh') ? opening.id : undefined;
+  const history = useMeshHistory(chatId, tab, filter, focus, active, delegations, names, waiting);
+  const { results, counts, loading, failed } = history;
   const { container, list, items, trailing, activeIndex, anchor, onScroll, scrollTo } =
     useTimelineWindow(results, estimateHeight, { initialId: opening?.id });
+  const initialJump = useRef(opening?.id);
+  useLayoutEffect(() => {
+    const id = initialJump.current;
+    if (!id || !results.some(d => d.id === id)) return;
+    initialJump.current = undefined;
+    scrollTo(id);
+    setHighlight(id);
+  }, [results, scrollTo]);
   const running = rows.filter(d => d.status === 'running');
   const queued = running.filter(d => waiting[d.id]).length;
   const filtered = Boolean(filter.query || filter.nodeId || filter.status !== 'all');
@@ -545,11 +557,13 @@ function MeshDialog({ chatId, selected, draft, edit }: {
   });
 
   const applyFilter = useCallback((next: MeshFilters) => {
+    initialJump.current = undefined;
     setFilter(next);
     setHighlight(undefined);
     scrollTo(null);
   }, [scrollTo]);
   const jump = useCallback((id: string) => {
+    initialJump.current = undefined;
     if (tab === 'ssh') setExpanded(prev => new Set(prev).add(id));
     setMobileIndex(false);
     scrollTo(id);
@@ -584,6 +598,10 @@ function MeshDialog({ chatId, selected, draft, edit }: {
     setHandingOff(s => ({ ...s, [id]: true }));
     try {
       const result = await api.handoffDelegationToPrimary(chatId, id);
+      if (result.alreadyHandedOff) {
+        showToast('该结果此前已回传主控');
+        return;
+      }
       showToast(result.queued ? '主控忙碌，完成后自动回传' : '已回传主控');
       if (!result.queued && dialog.current && useAppStore.getState().activeChatId === chatId) close();
     } catch (e) {
@@ -700,7 +718,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
               <span className="min-w-0 flex-1 truncate">
                 {filter.nodeId && (names.get(filter.nodeId) || filter.nodeId) + ' · '}
                 {filter.query && '“' + filter.query + '” · '}
-                {results.length} 条记录
+                {loading && !results.length ? '检索中' : counts[filter.status] + ' 条记录'}
               </span>
               <button type="button" onClick={() => applyFilter(emptyFilters)}
                 className="ovis-ghost-pill flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 text-sky-400">
@@ -710,12 +728,13 @@ function MeshDialog({ chatId, selected, draft, edit }: {
           )}
 
           <div className="flex min-h-0 flex-1">
-            <MeshIndex rows={results} counts={counts} names={names} waiting={waiting} filter={filter} onFilter={applyFilter}
+            <MeshIndex rows={results} counts={counts} names={names} waiting={waiting} filter={filter} onFilter={applyFilter} history={history}
               activeId={highlight || results[activeIndex]?.id} onJump={jump} mobileOpen={mobileIndex} />
             <div className={`min-w-0 flex-1 flex-col md:flex ${mobileIndex ? 'hidden' : 'flex'}`}>
               <div className="relative flex min-h-0 flex-1 flex-col">
                 <div ref={container} onScroll={onScroll} role="region" aria-label="协同记录" style={{ overflowAnchor: 'none' }}
                   className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 caret-auto select-text sm:px-5 sm:py-5">
+                  {(history.more || failed) && <MeshPageButton history={history} />}
                   <div ref={list} className="mx-auto flow-root max-w-3xl">
                     {items.map(({ row: d, gap }) => {
                       const fromName = names.get(d.fromNodeId) || d.fromNodeId;
@@ -742,10 +761,10 @@ function MeshDialog({ chatId, selected, draft, edit }: {
                     })}
                     <div aria-hidden style={{ height: trailing }} />
                   </div>
-                  {!results.length && (
+                  {!results.length && !failed && (
                     <div className="flex h-full flex-col items-center justify-center gap-3 text-xs text-zinc-500">
-                      {filtered ? <ListFilter className="h-6 w-6" /> : tab === 'chat' ? <MessageSquare className="h-6 w-6" /> : <Terminal className="h-6 w-6" />}
-                      {filtered ? '没有匹配的记录' : tab === 'chat' ? '暂无 Agent 对话' : '暂无跨机命令'}
+                      {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : filtered ? <ListFilter className="h-6 w-6" /> : tab === 'chat' ? <MessageSquare className="h-6 w-6" /> : <Terminal className="h-6 w-6" />}
+                      {loading ? '正在加载' : filtered ? '没有匹配的记录' : tab === 'chat' ? '暂无 Agent 对话' : '暂无跨机命令'}
                     </div>
                   )}
                 </div>
