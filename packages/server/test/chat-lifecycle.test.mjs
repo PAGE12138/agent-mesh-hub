@@ -257,3 +257,53 @@ test('opt-in navigation indexes only older turns and points directly to bounded 
     assert.deepEqual(result.messages.map(m => m.id), all.slice(all.findIndex(m => m.id === p.firstId), all.findIndex(m => m.id === p.before)).map(m => m.id));
   }
 });
+
+test('navigation directory reuses stable pages and invalidates changes to user turns and boundaries', t => {
+  const { db, chat, message } = fixture(t);
+  const first = message('user', '\n\t', { attachments: [{ kind: 'file', name: 'file.txt' }] });
+  const reply = message('assistant', 'working');
+  const tail = message('user', 'tail');
+  message('assistant', 'end');
+  const directory = (size = 2) => db.listEarlierPages(chat.id, size, db.listMessagesPage(chat.id, size).nextBefore);
+  const original = directory();
+  assert.equal(original[0].turns[0].label, '[附件] file.txt');
+  db.updateMessage(reply.id, { content: 'finished' });
+  assert.equal(directory(), original);
+  db.updateMessage(first.id, { content: '文'.repeat(71) + '𠮷extra' });
+  assert.equal(directory()[0].turns[0].label, '文'.repeat(71) + '𠮷');
+  assert.equal(directory(1).length, 3);
+  assert.equal(directory().length, 1);
+  // An out-of-order insert can leave the newest page cursor unchanged.
+  const inserted = message('user', 'earliest');
+  db.db.prepare('UPDATE chat_messages SET created_at = 1 WHERE id = ?').run(inserted.id);
+  assert.equal(directory()[0].firstId, inserted.id);
+  db.rollbackToMessage(chat.id, tail.id);
+  assert.equal(directory()[0].before, reply.id);
+  db.deleteConversation(chat.id);
+  assert.equal(db.historyDirectories.size, 0);
+});
+
+test('navigation cache evicts least recently read chats and skips oversized histories', t => {
+  const { db, props } = fixture(t);
+  const make = count => {
+    const chat = db.createConversation(props);
+    db.db.prepare(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i < ?)
+      INSERT INTO chat_messages (id, conversation_id, role, content, status, node_id, agent, created_at)
+      SELECT ? || i, ?, 'user', 'turn', 'done', ?, 'codex', i FROM seq`)
+      .run(count, chat.id, chat.id, props.nodeId);
+    return () => db.listEarlierPages(chat.id, 1, chat.id + count);
+  };
+  const reads = Array.from({ length: 7 }, () => make(2));
+  const first = reads.slice(0, 6).map(read => read());
+  assert.throws(() => { first[0][0].turns[0].label = 'changed'; }, TypeError);
+  assert.equal(reads[0](), first[0]);
+  reads[6]();
+  assert.equal(reads[0](), first[0]);
+  assert.notEqual(reads[1](), first[1]);
+  const large = make(12_001);
+  const full = large();
+  assert.equal(db.historyDirectories.size, 1);
+  const oversize = make(12_002);
+  assert.equal(oversize().length, 12_001);
+  assert.equal(large(), full);
+});

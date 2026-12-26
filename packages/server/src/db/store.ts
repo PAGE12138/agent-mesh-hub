@@ -190,6 +190,10 @@ export class HubStore {
   private readonly dbPath: string;
   private readonly isMemoryDb: boolean;
   private readonly stmts = new Map<string, PreparedStmt>();
+  // One page layout per chat, bounded across all chats by both rows and count.
+  private readonly historyDirectories = new Map<string, {
+    size: number; cursor: string; rows: number; pages: ChatHistoryPage[];
+  }>();
   private readonly runTokens = new Map<string, RunTokenContext>();
   private readonly liveNodeTelemetry = new Map<string, LiveNodeTelemetry>();
   private readonly liveStreamingMessages = new Map<
@@ -478,6 +482,7 @@ export class HubStore {
   }
 
   close() {
+    this.historyDirectories.clear();
     try {
       this.flushLiveNodeTelemetry();
       this.flushLiveStreamingState();
@@ -880,6 +885,7 @@ export class HubStore {
   }
 
   deleteConversation(id: string) {
+    this.historyDirectories.delete(id);
     this.clearLiveStreamingForConversation(id);
     this.stmt('DELETE FROM conversations WHERE id = ?').run(id);
   }
@@ -927,10 +933,17 @@ export class HubStore {
 
   // Only the initial, newest page needs this directory. Count assistant rows
   // for cursor boundaries without reading their content, tools or usage.
-  listEarlierPages(conversationId: string, size: number, before: string): ChatHistoryPage[] {
+  listEarlierPages(conversationId: string, size: number, cursor: string): ChatHistoryPage[] {
+    let before = cursor;
+    const cached = this.historyDirectories.get(conversationId);
+    this.historyDirectories.delete(conversationId);
+    if (cached && cached.size === size && cached.cursor === cursor) {
+      this.historyDirectories.set(conversationId, cached);
+      return cached.pages;
+    }
     const rows = this.stmt(
       `SELECT id, CASE WHEN role = 'user' THEN substr(content, 1, 256) END AS preview,
-              CASE WHEN role = 'user' AND trim(substr(content, 1, 256)) = '' THEN attachments_json END AS attachments
+              CASE WHEN role = 'user' AND attachments_json <> '[]' THEN attachments_json END AS attachments
        FROM chat_messages WHERE conversation_id = ?
        ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?`,
     ).iterate(conversationId, size);
@@ -943,11 +956,32 @@ export class HubStore {
       page.firstId = id;
       before = id;
       if (row.preview == null) continue;
-      const file = parseJson<ChatAttachment[]>(row.attachments, [])?.[0];
-      page.turns.push({ id, label: chatTurnLabel(String(row.preview), file) });
+      const preview = String(row.preview);
+      const file = row.attachments != null && !preview.slice(0, 256).trim()
+        ? parseJson<ChatAttachment[]>(row.attachments, [])?.[0] : undefined;
+      page.turns.push({ id, label: chatTurnLabel(preview, file) });
     }
     for (const page of pages) page.turns.reverse();
-    return pages.reverse();
+    pages.reverse();
+    const maxRows = 12_000;
+    if (count && count <= maxRows) {
+      // Shared by subsequent responses. A caller must not mutate another request's index.
+      for (const page of pages) {
+        for (const turn of page.turns) Object.freeze(turn);
+        Object.freeze(page.turns);
+        Object.freeze(page);
+      }
+      Object.freeze(pages);
+      let total = count;
+      for (const entry of this.historyDirectories.values()) total += entry.rows;
+      for (const [id, entry] of this.historyDirectories) {
+        if (total <= maxRows && this.historyDirectories.size < 6) break;
+        this.historyDirectories.delete(id);
+        total -= entry.rows;
+      }
+      this.historyDirectories.set(conversationId, { size, cursor, rows: count, pages });
+    }
+    return pages;
   }
 
   // Lightweight projection for context replay (skips large steps_json/attachments_json/usage_json columns)
@@ -1052,6 +1086,7 @@ export class HubStore {
     model?: string;
   }): ChatMessageRecord {
     const id = `m-${randomBytes(5).toString('hex')}`;
+    this.historyDirectories.delete(input.conversationId);
     const now = Date.now();
     const attachments = input.attachments || [];
     const mentions = input.mentions || [];
@@ -1153,7 +1188,11 @@ export class HubStore {
       this.execMessagePatch(id, patch);
     }
     this.liveStreamingMessages.delete(id);
-    return this.getMessage(id);
+    const message = this.getMessage(id);
+    if (message?.role === 'user' && patch.content !== undefined) {
+      this.historyDirectories.delete(message.conversationId);
+    }
+    return message;
   }
 
   // Hot-path streaming updater: coalesces high-frequency 120ms streaming writes into
@@ -1171,6 +1210,7 @@ export class HubStore {
     }>,
     opts?: { persistThrottleMs?: number },
   ): ChatMessageRecord | null {
+    if (current.role === 'user') return this.updateMessage(current.id, patch);
     const next: ChatMessageRecord = {
       ...current,
       ...(patch.content !== undefined ? { content: patch.content } : {}),
@@ -1507,6 +1547,7 @@ export class HubStore {
   }
 
   rollbackToMessage(conversationId: string, messageId: string, keepTarget = true): ChatMessageRecord[] {
+    this.historyDirectories.delete(conversationId);
     return this.runInTx(() => {
       this.flushLiveStreamingState(conversationId);
       this.clearLiveStreamingForConversation(conversationId);
@@ -1680,6 +1721,7 @@ export class HubStore {
       }
 
       const baseTime = now - Math.max(incoming.length, 1) * 10;
+      this.historyDirectories.delete(convId);
       const insertMsg = this.stmt(
         `INSERT INTO chat_messages (
           id, conversation_id, role, content, attachments_json, mentions_json, steps_json, status, node_id, agent, model, error, duration_ms, created_at

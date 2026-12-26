@@ -1,10 +1,15 @@
-# Ovis 开发交接（2026-12-25）
+# Ovis 开发交接（2026-12-26）
 
 ## 1. 当前总目标与验收标准
 
 逐项处理 `7141eb4` 前后端检查报告的 12 组问题，以历史和草稿无损、运行与回传可控、设备并发受限、连接及时回收、长对话切换无位移且有性能复测、构建与回归通过并推送 GitHub 为验收标准。
 
 ## 2. 已完成改动清单
+
+**第二轮第 4 项，旧轮次索引（基于 ccea965，本地提交）**
+
+- `packages/server/src/db/store.ts` 的 `listEarlierPages` 按对话、页长和游标复用冻结的目录。最多保留最近 6 个对话和总计 12,000 条旧消息对应的索引。新增、用户正文更新、回滚、导入和删除清理对应缓存。助手流式输出不清理索引。消息 GET 路由及数据格式保持原样。
+- `packages/shared/src/index.ts` 的 `chatTurnLabel` 按 Unicode 码点取前 72 个字符，修正纯空白提问的附件标题。新增 `packages/server/test/chat-lifecycle.test.mjs` 两项回归。另更新本文件与 `PROJECT_STATUS.md`。
 
 **工作区折叠状态修复（基于已推送的 `95e028c`）**
 
@@ -71,6 +76,9 @@
 
 ## 3. 已运行验证与真实结果
 
+- 第 4 项在隔离容器通过三包源码映射 tsc --noEmit、串行源码回归 58/58、内存 SQLite 导入失效检查和 git diff --check。首次与浏览器脚本并发时 Vite 报 WebSocket server error: Port 24678 is already in use，分开复跑后没有端口错误。Chromium 双标签页分别启用和禁用 Web Locks，各 6/6 通过。无锁可重复请求，实际一条用户消息且只执行一次。
+- 本地临时脚本 `.git/ovis-history/turn-check/bench.mjs`，内存库、每条 800 字符、助手 5 步、17 次中位数。2,000 / 10,000 条消息下，首次索引 9.84 / 55.88 ms 降至 7.82 / 40.76 ms，命中约 0.001 ms，重复 GET（Fastify inject，limit=120&index=1）17.20 / 67.51 ms 降至 7.41 / 12.27 ms。响应仍为 447,301 / 871,388 字节。超过上限时跳过缓存，首次扫描和响应仍随历史增长。
+
 - 工作区折叠：`node_modules/.bin/tsc --noEmit -p .git/ovis-history/web.json` 通过。Chromium、内存 SQLite、两个工作区，首次定位器同时匹配侧栏和工具栏（strict mode violation），改用精确按钮名后连续刷新三次，单独折叠、全部折叠、再展开一个均通过，检查了按钮状态和实际对话可见性。未构建或部署该修复。
 
 - 第 3 项：双 store 交错写入，修前追加、撤回、暂停冲突 3 项失败，修后队列 7/7。前端源码映射类型检查通过，`TMPDIR="$PWD/.git/ovis-history" node --experimental-transform-types --import ./.git/ovis-history/source.mjs --test --test-concurrency=1 --test-reporter=spec packages/{server,web}/test/*.test.mjs` 含并行数据库用例 56/56 通过。未做本批真实浏览器双页复测或生产构建。独立键防止不相干写入互相覆盖，并非多键事务；同一暂停开关最后写入生效，存储失败只保留在本页内存。
@@ -104,7 +112,7 @@
 
 先执行 `git status -sb`，工作区折叠修复已随本次文档一起提交，无需重复处理。此前前后端至 `95e028c` 均已推送并核对。折叠偏好仅适用于当前浏览器和站点，禁用存储时只在本页有效。
 
-1. **在隔离容器执行 `git status -sb && git log -3 --oneline`，前端第 1–3 项为 `1ee167d`，并行后端 SQLite 优化与回归已一起纳入本批提交。** 接下来检查 `packages/server/src/db/store.ts` 的 listEarlierPages 及消息 GET 路由，量化旧轮次索引开销后优化。先读最新 SQLite Engine 日志，避免重复实现并行的流式写入优化。后续检查附件生命周期和前端分块。发布前复测双标签页新队列，确认新改动已纳入待验收版本。
+1. **在隔离容器执行 `git status -sb && git log -3 --oneline`**，第 4 项已在本地提交。下一项检查附件生命周期，先读 `packages/server/src/upload-cleanup.ts`、`routes/api.ts` 中的续期与删除路径及 `packages/server/test/upload-stream.test.mjs`，使用临时目录、内存库验证续期、过期和删除期间并发引用。之后检查前端分块。双标签队列已复测。
 2. 在 Hub 独立工作目录使用 Node >=22.13 执行 `npm run build && node --test packages/{server,web}/test/*.test.mjs && git diff 88a70c2..HEAD --check`。标准构建必须先更新 shared，再构建 server、web。确认生产产物通过全部回归。不要部署、重启或操作运行库。
 3. 将 Hub 构建及回归结果追加到 `PROJECT_STATUS.md`，更新交接状态。
 

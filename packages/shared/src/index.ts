@@ -128,7 +128,8 @@ export function chatTurnLabel(content: string, file?: ChatAttachment): string {
   const image = file?.kind === 'image' || (!file?.kind &&
     (file?.mimeType?.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(file?.name || file?.url || '')));
   const label = text || (image ? '[图片]' : file?.name ? `[附件] ${file.name}` : '未命名提问');
-  return Array.from(label).slice(0, 72).join('');
+  // Match at most 72 Unicode code points without allocating an array per turn.
+  return label.match(/^.{0,72}/su)![0];
 }
 
 export interface ChatMessageRecord {

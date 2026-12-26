@@ -600,3 +600,11 @@ agent-mesh-hub/
 
 ### 2026-12-25 | Codex | Remember collapsed workspaces on refresh
 - Updated `packages/web/src/App.tsx` and handoff notes. Restore collapsed workspace IDs from local storage, persist changes and expose aria-expanded. Web no-emit passed. Chromium verified two workspaces over three reloads, including collapsing the active workspace and reopening only one. Included the fix and both handoff documents for GitHub main. Git whitespace check passed. No deployment.
+
+### 2026-12-25 | Codex (GPT-6) | Bound and reuse earlier turn indexes
+- Updated `packages/server/src/db/store.ts`, `packages/shared/src/index.ts`, `packages/server/test/chat-lifecycle.test.mjs` and `HANDOFF.md`. Cache immutable page directories for six chats and 12,000 older rows in total, invalidate history changes and preserve Unicode labels and whitespace-only attachment titles.
+- In-memory Fastify GET medians over 17 calls fell from 17.20 to 7.41 ms at 2,000 messages and 67.51 to 12.27 ms at 10,000. Payload size unchanged. Cold scans and payload growth remain linear.
+- All three no-emit checks, 58/58 serial source tests, import invalidation and whitespace checks passed. Chromium dual-tab queues passed 6/6 with Web Locks and 6/6 without. Duplicate unlocked requests produced one run. Separate rerun cleared a concurrent Vite port warning. No Hub build, deployment or push. Next review attachment lifetime.
+
+### 2026-12-26 | Codex | Local commit for earlier turn indexes
+- Grouped the store, shared label helper, chat lifecycle tests and both handoff documents. Rechecked the chat lifecycle suite and staged whitespace. Hub build and publication remain pending.
