@@ -29,6 +29,7 @@ import type {
   SlashCommandOption,
   TerminalSessionSummary,
   WorkspaceRecord,
+  StudyOverview,
 } from '@agenthub/shared';
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -215,6 +216,13 @@ export const api = {
   deleteNode: (id: string) => req<{ ok: boolean }>(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listWorkspaces: () => req<{ workspaces: WorkspaceRecord[] }>('/api/workspaces'),
+  openLocalStudy: () =>
+    req<{ workspace: WorkspaceRecord; progress: StudyOverview }>('/api/workspaces/learning', { method: 'POST' }),
+  setLearning: (id: string, enabled: boolean) =>
+    req<{ workspace: WorkspaceRecord; progress: StudyOverview | null }>(`/api/workspaces/${encodeURIComponent(id)}/learning`,
+      { method: 'PATCH', body: JSON.stringify({ enabled }) }),
+  studyOverview: (id: string) =>
+    req<{ progress: StudyOverview }>(`/api/workspaces/${encodeURIComponent(id)}/learning`),
   createWorkspace: (body: { name?: string; nodeId: string; path: string; defaultAgent?: AgentType }) =>
     req<{ workspace: WorkspaceRecord }>('/api/workspaces', { method: 'POST', body: JSON.stringify(body) }),
   deleteWorkspace: (id: string) =>
@@ -270,6 +278,7 @@ export const api = {
     id: string,
     body: {
       requestId?: string;
+      learning?: boolean;
       content: string;
       attachments?: ChatAttachment[];
       mentions?: MentionRef[];

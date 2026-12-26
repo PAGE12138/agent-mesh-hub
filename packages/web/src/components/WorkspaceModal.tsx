@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowUp, Folder, FolderPlus, Loader2, Server } from 'lucide-react';
+import { ArrowUp, Folder, FolderPlus, GraduationCap, Loader2, Server } from 'lucide-react';
 import type { AgentType, RemoteDirEntry } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
@@ -84,6 +84,20 @@ export function WorkspaceModal({ open, onClose }: { open: boolean; onClose: () =
       maxWidth="max-w-xl"
     >
       <form onSubmit={handleCreate} className="space-y-4">
+        <Button type="button" variant="secondary" className="shrink-0 whitespace-nowrap" disabled={saving}
+          onClick={async () => {
+            setSaving(true);
+            try {
+              const { workspace } = await api.openLocalStudy();
+              upsertWorkspaceLocal(workspace);
+              await createNewChat({ workspaceId: workspace.id });
+              onClose();
+            } catch (error) { setErr((error as Error).message); }
+            finally { setSaving(false); }
+          }}>
+          <GraduationCap className="h-4 w-4" /> 打开本地学习工作区
+        </Button>
+        {selectedNode && <>
         {/* Step 1: Pick any server */}
         <div className="space-y-1.5">
           <label className="text-xs font-medium text-zinc-300">选择所在服务器</label>
@@ -196,6 +210,7 @@ export function WorkspaceModal({ open, onClose }: { open: boolean; onClose: () =
           />
         </div>
 
+        </>}
         {err && (
           <div className="rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-300">
             {err}
@@ -206,9 +221,9 @@ export function WorkspaceModal({ open, onClose }: { open: boolean; onClose: () =
           <Button type="button" variant="ghost" onClick={onClose}>
             取消
           </Button>
-          <Button type="submit" variant="primary" disabled={saving || !selectedNode}>
+          {selectedNode && <Button type="submit" variant="primary" disabled={saving}>
             <FolderPlus className="h-3.5 w-3.5" /> 添加并进入工作区
-          </Button>
+          </Button>}
         </div>
       </form>
     </Modal>

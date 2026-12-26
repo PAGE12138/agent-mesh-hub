@@ -2,9 +2,13 @@
 
 ## 1. 当前总目标与验收标准
 
+2026-12-26 用户优先安排本地学习陪练。已在隔离容器完成代码和可运行的回归，Hub 验收仍需真 Python、模型和标准构建。此前附件生命周期任务保留在后面。
+
 逐项处理 `7141eb4` 前后端检查报告的 12 组问题，以历史和草稿无损、运行与回传可控、设备并发受限、连接及时回收、长对话切换无位移且有性能复测、构建与回归通过并推送 GitHub 为验收标准。
 
 ## 2. 已完成改动清单
+
+**本地学习陪练，基于 5a07381，已纳入本轮提交。** 详见 [功能文档和完整文件清单](docs/learning.md)。新增 `packages/server/src/learning/{types,workspace,runner,progress,assessment,model,tools,engine,chat}.ts` 与 `packages/server/test/learning.test.mjs`。通过 `studyRoot`、`tutorTurn`、`startStudyTurn`、`recordDailyAssessment` 将目录边界、会话、真实运行、评分和档案回写接入既有聊天。同步修改共享契约、存储、事件、路由、侧栏、添加工作区弹窗、聊天页、消息组件和使用文档。
 
 **第二轮第 4 项，旧轮次索引（基于 ccea965，本地提交）**
 
@@ -76,6 +80,8 @@
 
 ## 3. 已运行验证与真实结果
 
+- 学习陪练在 Node 22.24.0 上通过三包源码映射 tsc --noEmit。全量串行源码回归 71 项中 70 通过，0 失败，1 跳过。容器没有 python3，Python 与 seccomp 联合用例未运行。子进程超时用真实 Node 进程验证，批改证据及模型用受控测试替身。Chromium 通过无设备本地入口、进度面板、拒绝代写、刷新后续答、报告、已有工作区切换和深浅主题桌面及移动端检查。没有实际课程目录或模型联调。
+
 - 第 4 项在隔离容器通过三包源码映射 tsc --noEmit、串行源码回归 58/58、内存 SQLite 导入失效检查和 git diff --check。首次与浏览器脚本并发时 Vite 报 WebSocket server error: Port 24678 is already in use，分开复跑后没有端口错误。Chromium 双标签页分别启用和禁用 Web Locks，各 6/6 通过。无锁可重复请求，实际一条用户消息且只执行一次。
 - 本地临时脚本 `.git/ovis-history/turn-check/bench.mjs`，内存库、每条 800 字符、助手 5 步、17 次中位数。2,000 / 10,000 条消息下，首次索引 9.84 / 55.88 ms 降至 7.82 / 40.76 ms，命中约 0.001 ms，重复 GET（Fastify inject，limit=120&index=1）17.20 / 67.51 ms 降至 7.41 / 12.27 ms。响应仍为 447,301 / 871,388 字节。超过上限时跳过缓存，首次扫描和响应仍随历史增长。
 
@@ -110,6 +116,8 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
+学习陪练的下一步在 Linux Hub 独立工作目录完成。先确认 Python 3、libseccomp2、Node 22.13+，运行 `npm run build && node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs`，确认 Python 用例没有跳过。按 [使用文档](docs/learning.md) 使用临时学习目录和独立 HUB_DATA_DIR 演练真实脚本与可信模型。以下是原任务的后续事项。
+
 先执行 `git status -sb`，工作区折叠修复已随本次文档一起提交，无需重复处理。此前前后端至 `95e028c` 均已推送并核对。折叠偏好仅适用于当前浏览器和站点，禁用存储时只在本页有效。
 
 1. **在隔离容器执行 `git status -sb && git log -3 --oneline`**，第 4 项已在本地提交。下一项检查附件生命周期，先读 `packages/server/src/upload-cleanup.ts`、`routes/api.ts` 中的续期与删除路径及 `packages/server/test/upload-stream.test.mjs`，使用临时目录、内存库验证续期、过期和删除期间并发引用。之后检查前端分块。双标签队列已复测。
@@ -117,6 +125,8 @@
 3. 将 Hub 构建及回归结果追加到 `PROJECT_STATUS.md`，更新交接状态。
 
 ## 5. 关键约束与已排雷结论
+
+- 陪练仅使用 Hub 本地显式配置的 LEARN_WORKSPACE_ROOT 及其安全子目录，不把学习工具挂到跨设备 MCP。使用单文件 Python 练习及有限只读数据，不加载任意虚拟环境启动代码。严禁使用生产课程或运行库作为测试夹具。
 
 - 本地 `AGENTS.md` 和部署、Git 工作树相关文件已按用户要求合入 main。每次会话主动跟踪轮次和输入量，达到 78–80 轮或估计接近 180K–200K 输入 tokens，任一先到就更新本文件并停止。开发日志不能替代五节交接。
 - 只在 Hub 构建，低内存节点不安装守护进程。测试用内存 SQLite 和模拟连接，保护 `data/agenthub.db`。不擅自部署、重启或中断活动任务。GitHub 推送使用官方远端。

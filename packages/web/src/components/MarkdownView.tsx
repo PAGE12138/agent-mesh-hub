@@ -444,12 +444,14 @@ function normalizeRichMarkdown(md: string): string {
 
 export const MarkdownView = memo(function MarkdownView({
   content,
+  localStudy,
   nodeId,
   streaming,
   onOpenArtifact,
   onPreviewImage,
 }: {
   content: string;
+  localStudy?: boolean;
   nodeId?: string;
   streaming?: boolean;
   onOpenArtifact?: (artifact: PreviewArtifact) => void;
@@ -478,6 +480,7 @@ export const MarkdownView = memo(function MarkdownView({
             return <>{children}</>;
           },
           img({ src, alt }) {
+            if (localStudy) return <span>{alt}</span>;
             return (
               <RemoteMarkdownImage
                 src={src}
@@ -488,7 +491,7 @@ export const MarkdownView = memo(function MarkdownView({
             );
           },
           a({ href, children }) {
-            if (!href) return <span>{children}</span>;
+            if (!href || localStudy) return <span>{children}</span>;
             const resolved = resolveRemoteUrl(href, nodeId, true);
             if (resolved.isRemoteFile) {
               return (

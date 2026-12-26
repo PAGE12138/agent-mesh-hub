@@ -8,6 +8,7 @@ import {
   Download,
   FileText,
   GitFork,
+  GraduationCap,
   Loader2,
   Pencil,
   RefreshCw,
@@ -263,6 +264,7 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
 }) {
   const [copied, setCopied] = useState(false);
   const node = nodes.find((n) => n.id === msg.nodeId);
+  const study = msg.steps.some(step => step.id === 'study');
 
   const handleCopy = () => {
     onCopy(msg.content);
@@ -279,11 +281,11 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
     >
       <div className="flex items-center gap-2 text-[13px]">
         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-white/[0.05]">
-          <AgentIcon agent={msg.agent} className="h-4 w-4" />
+          {study ? <GraduationCap className="h-4 w-4 text-sky-400" /> : <AgentIcon agent={msg.agent} className="h-4 w-4" />}
         </div>
-        <span className="font-medium text-zinc-100">{node?.name || msg.agent}</span>
+        <span className="font-medium text-zinc-100">{study ? '学习陪练' : node?.name || msg.agent}</span>
         <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-zinc-400">
-          {msg.agent}
+          {study ? msg.model : msg.agent}
         </span>
         {msg.status === 'streaming' && (
           <span className="inline-flex items-center gap-1 text-[11.5px] text-sky-400">
@@ -323,15 +325,16 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
         {msg.content ? (
           <MarkdownView
             content={msg.content}
-            nodeId={msg.nodeId}
+            localStudy={study}
+            nodeId={study ? undefined : msg.nodeId}
             streaming={msg.status === 'streaming'}
-            onOpenArtifact={onOpenArtifact}
+            onOpenArtifact={study ? undefined : onOpenArtifact}
             onPreviewImage={onPreviewImage}
           />
         ) : msg.status === 'streaming' ? (
           <div className="flex items-center gap-2.5 py-1 text-xs text-zinc-400">
             <span className="ovis-think-dots" aria-hidden="true"><i /><i /><i /></span>
-            <span>正在等待远端 Agent 返回内容...</span>
+            <span>{study ? '正在核对学习资料…' : '正在等待远端 Agent 返回内容...'}</span>
           </div>
         ) : null}
 

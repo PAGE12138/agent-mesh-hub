@@ -33,6 +33,7 @@ import { startPeerDelegation } from '../chat/delegation-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
 import { approvalRegistry, type ApprovalDecision } from '../chat/approval-registry.js';
 import { config } from '../config.js';
+import { registerStudyRoutes, startStudyTurn, studyWorkspace, workspaceRunning } from '../learning/chat.js';
 import { hubEvents, type HubBroadcastEvent } from '../events.js';
 
 const PRESET_MODELS: Record<AgentType, ModelOption[]> = {
@@ -126,6 +127,7 @@ export function registerApiRoutes(
   registerSkillRoutes(app, store, pools);
   registerGitRoutes(app, store, pools);
   registerDeployRoutes(app, store);
+  registerStudyRoutes(app, store);
 
   app.get('/api/health', async () => ({
     ok: true,
@@ -1123,8 +1125,11 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     return { workspace: ws };
   });
 
-  app.delete('/api/workspaces/:id', async (request) => {
+  app.delete('/api/workspaces/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
+    if (store.getWorkspace(id)?.learning && workspaceRunning(store, id)) {
+      return reply.code(409).send({ error: '请先等待学习任务结束' });
+    }
     store.deleteWorkspace(id);
     return { ok: true, id };
   });
@@ -1184,6 +1189,12 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       clearSession?: boolean;
     };
     const before = store.getConversation(id);
+    const changingStudy = before && (studyWorkspace(store, before) ||
+      (b.workspaceId && store.getWorkspace(b.workspaceId)?.learning));
+    if (changingStudy && (b.workspaceId !== undefined || b.nodeId !== undefined || b.cwd !== undefined)
+        && (store.hasStreamingMessage(id) || store.hasRunningPeer(id))) {
+      return reply.code(409).send({ error: '请先等待当前任务结束' });
+    }
     const updated = store.updateConversation(id, {
       ...(b.title !== undefined ? { title: b.title } : {}),
       ...(b.workspaceId !== undefined ? { workspaceId: b.workspaceId } : {}),
@@ -1275,6 +1286,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     mentions: MentionRef[],
     attachments?: ChatAttachment[],
   ) => {
+    const study = studyWorkspace(store, activeConv);
+    if (study) return startStudyTurn(store, activeConv, study, promptText);
     const node = store.getNode(activeConv.nodeId);
     if (!node) throw new Error(`目标设备 ${activeConv.nodeId} 不存在`);
 
@@ -1567,7 +1580,7 @@ Start-Sleep -Milliseconds 600
     if (!target || target.conversationId !== id || target.role !== 'user') {
       return reply.code(400).send({ error: '只能编辑用户消息' });
     }
-    if (!store.getNode(conv.nodeId)) {
+    if (!studyWorkspace(store, conv) && !store.getNode(conv.nodeId)) {
       return reply.code(404).send({ error: `目标设备 ${conv.nodeId} 不存在` });
     }
 
@@ -1599,7 +1612,7 @@ Start-Sleep -Milliseconds 600
     const { id, msgId } = request.params as { id: string; msgId: string };
     const conv = store.getConversation(id);
     if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
-    if (!store.getNode(conv.nodeId)) {
+    if (!studyWorkspace(store, conv) && !store.getNode(conv.nodeId)) {
       return reply.code(404).send({ error: `目标设备 ${conv.nodeId} 不存在` });
     }
     const targetMsg = store.getMessage(msgId);
@@ -1625,6 +1638,7 @@ Start-Sleep -Milliseconds 600
 
     const b = (request.body || {}) as {
       requestId?: string;
+      learning?: boolean;
       content?: string;
       attachments?: ChatAttachment[];
       mentions?: MentionRef[];
@@ -1641,6 +1655,10 @@ Start-Sleep -Milliseconds 600
       if (previous) return previous;
     }
     if (store.hasStreamingMessage(id)) return reply.code(409).send({ error: '对话仍在运行，消息未发送' });
+    const study = studyWorkspace(store, conv);
+    if (b.learning !== undefined && b.learning !== Boolean(study)) {
+      return reply.code(409).send({ error: '工作区模式已变化，请重新确认消息' });
+    }
     const attachments = Array.isArray(b.attachments)
       ? b.attachments
           .filter((a) => a && typeof a.url === 'string' && a.url.startsWith('/api/uploads/'))
@@ -1660,7 +1678,10 @@ Start-Sleep -Milliseconds 600
     if (!promptText) return reply.code(400).send({ error: '消息内容不能为空' });
 
     const targetNodeId = b.nodeId ?? conv.nodeId;
-    if (!store.getNode(targetNodeId)) {
+    if (study && (attachments.length || targetNodeId !== conv.nodeId || (b.cwd !== undefined && b.cwd !== conv.cwd))) {
+      return reply.code(400).send({ error: '学习模式仅接收文本和当前工作区内的练习路径' });
+    }
+    if (!study && !store.getNode(targetNodeId)) {
       return reply.code(404).send({ error: `目标设备 ${targetNodeId} 不存在` });
     }
 
@@ -1685,7 +1706,7 @@ Start-Sleep -Milliseconds 600
       hubEvents.broadcast('conversation.updated', renamed);
     }
 
-    const mentions = parseMentions(promptText, b.mentions);
+    const mentions = study ? [] : parseMentions(promptText, b.mentions);
     const userMsg = store.createMessage({
       conversationId: id,
       role: 'user',
@@ -1739,7 +1760,7 @@ Start-Sleep -Milliseconds 600
 
   const dispatchPrimaryHandoffNow = (conversationId: string, batch: DelegationRecord[]) => {
     const freshConv = store.getConversation(conversationId);
-    if (!freshConv || batch.length === 0) return null;
+    if (!freshConv || batch.length === 0 || studyWorkspace(store, freshConv)) return null;
     if (!store.getNode(freshConv.nodeId)) return null;
 
     const blocks = batch.map((d, idx) => {
@@ -1835,6 +1856,7 @@ Start-Sleep -Milliseconds 600
     const { id } = request.params as { id: string };
     const conv = store.getConversation(id);
     if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
+    if (studyWorkspace(store, conv)) return reply.code(403).send({ error: '学习模式不支持远程协同' });
 
     const b = (request.body || {}) as {
       targetNodeId?: string;
@@ -1908,6 +1930,7 @@ Start-Sleep -Milliseconds 600
     const { id, delId } = request.params as { id: string; delId: string };
     const conv = store.getConversation(id);
     if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
+    if (studyWorkspace(store, conv)) return reply.code(403).send({ error: '学习模式不支持远程协同' });
     const del = store.getDelegation(delId);
     if (!del || del.conversationId !== id) {
       return reply.code(404).send({ error: '协同记录不存在' });

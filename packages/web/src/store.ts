@@ -22,6 +22,7 @@ import type {
 import { api } from './api';
 
 export interface QueuedMessage {
+  learning?: boolean;
   reasoningEffort?: string;
   id: string;
   content: string;
@@ -818,6 +819,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { nodes, workspaces } = get();
     const ws = opts?.workspaceId ? workspaces.find((w) => w.id === opts.workspaceId) : null;
     const pickedNode =
+      (ws?.learning ? { id: ws.nodeId, agents: [ws.defaultAgent] } : null) ||
       (opts?.nodeId ? nodes.find((n) => n.id === opts.nodeId) : null) ||
       (ws ? nodes.find((n) => n.id === ws.nodeId) : null) ||
       nodes.find((n) => n.status === 'online' && n.agents.includes('agy')) ||

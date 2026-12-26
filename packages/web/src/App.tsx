@@ -1,4 +1,4 @@
-import { createMessageDecoder } from '@agenthub/shared';
+import { createMessageDecoder, LOCAL_STUDY_NODE, type WorkspaceRecord } from '@agenthub/shared';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
@@ -9,6 +9,7 @@ import {
   FolderInput,
   FolderMinus,
   FolderPlus,
+  GraduationCap,
   History,
   Loader2,
   MessageSquare,
@@ -72,6 +73,7 @@ export function App() {
     toast,
     refreshAll,
     upsertNodeLocal,
+    upsertWorkspaceLocal,
     removeWorkspaceLocal,
     upsertConversationLocal,
     removeConversationLocal,
@@ -249,6 +251,7 @@ export function App() {
       try {
         const msg = JSON.parse(ev.data) as { type: string; payload: unknown };
         if (msg.type === 'node.updated') upsertNodeLocal(msg.payload as NodeRecord);
+        if (msg.type === 'workspace.updated') upsertWorkspaceLocal(msg.payload as WorkspaceRecord);
         if (msg.type === 'conversation.updated') upsertConversationLocal(msg.payload as ConversationRecord);
         if (msg.type === 'message.updated') {
           const payload = decode(msg.payload as Parameters<typeof decode>[0]);
@@ -277,6 +280,7 @@ export function App() {
     refreshAll,
     setSseConnected,
     upsertNodeLocal,
+    upsertWorkspaceLocal,
     upsertConversationLocal,
     upsertMessageLocal,
     upsertMessagesBatchLocal,
@@ -822,7 +826,8 @@ export function App() {
                           ) : (
                             <ChevronDown className="h-3 w-3 shrink-0 text-zinc-500" />
                           )}
-                          <Folder className="h-3.5 w-3.5 shrink-0 text-sky-400/80" />
+                          {ws.learning ? <GraduationCap className="h-4 w-4 shrink-0 text-sky-400" /> :
+                            <Folder className="h-3.5 w-3.5 shrink-0 text-sky-400/80" />}
                           <span className="truncate font-medium">{ws.name}</span>
                           {wsChats.length > 0 && !isDropOver && (
                             <span className="shrink-0 text-[11px] text-zinc-500 tabular-nums">{wsChats.length}</span>
@@ -834,6 +839,24 @@ export function App() {
                           )}
                         </button>
                         <div className="flex shrink-0 items-center gap-0.5">
+                          {ws.nodeId !== LOCAL_STUDY_NODE && (
+                            <button
+                              type="button"
+                              aria-label={ws.learning ? '关闭学习模式' : '设为学习工作区'}
+                              aria-pressed={!!ws.learning}
+                              title={ws.learning ? '关闭学习模式' : '设为学习工作区'}
+                              className={`shrink-0 whitespace-nowrap rounded p-1 cursor-pointer hover:bg-white/[0.1] ${ws.learning ? 'bg-sky-400/15 text-sky-400' : 'text-zinc-400 hover:text-zinc-100'}`}
+                              onClick={async () => {
+                                try {
+                                  const { workspace, progress } = await api.setLearning(ws.id, !ws.learning);
+                                  upsertWorkspaceLocal(workspace);
+                                  showToast(progress ? `已启用陪练 · Week ${progress.week} Day ${progress.day}` : '已关闭学习模式');
+                                } catch (err) { showToast((err as Error).message); }
+                              }}
+                            >
+                              {ws.learning ? <Check className="h-3.5 w-3.5" /> : <GraduationCap className="h-3.5 w-3.5" />}
+                            </button>
+                          )}
                           <button
                             type="button"
                             aria-label={`在 ${ws.name} 新建对话`}

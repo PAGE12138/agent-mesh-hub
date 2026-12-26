@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chatTurnLabel } from '@agenthub/shared';
+import type { StudySession } from '../learning/types.js';
 import type {
   AgentConfigProfileView,
   AgentProfileExtra,
@@ -107,6 +108,7 @@ function rowToWorkspace(row: Record<string, unknown>): WorkspaceRecord {
     nodeId: String(row.node_id),
     path: String(row.path),
     defaultAgent: String(row.default_agent || 'agy') as AgentType,
+    learning: Boolean(row.learning),
     createdAt: Number(row.created_at),
   };
 }
@@ -222,6 +224,7 @@ export class HubStore {
       'ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0',
       "ALTER TABLE conversations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''",
       'ALTER TABLE nodes ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE workspaces ADD COLUMN learning INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE message_requests ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0',
     ]) {
       try {
@@ -721,6 +724,21 @@ export class HubStore {
     this.stmt('INSERT INTO workspaces (id, name, node_id, path, default_agent, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, input.name, input.nodeId, input.path, input.defaultAgent || 'agy', now);
     return this.getWorkspace(id)!;
+  }
+
+  setLearning(id: string, enabled: boolean) {
+    this.stmt('UPDATE workspaces SET learning = ? WHERE id = ?').run(Number(enabled), id);
+    return this.getWorkspace(id)!;
+  }
+
+  loadStudy(root: string): StudySession | undefined {
+    const row = this.stmt('SELECT session_json FROM study_sessions WHERE root = ?').get(root);
+    return row ? JSON.parse(String(row.session_json)) as StudySession : undefined;
+  }
+
+  saveStudy(root: string, session: StudySession) {
+    this.stmt('INSERT INTO study_sessions VALUES (?, ?) ON CONFLICT(root) DO UPDATE SET session_json = excluded.session_json')
+      .run(root, JSON.stringify(session));
   }
 
   deleteWorkspace(id: string) {

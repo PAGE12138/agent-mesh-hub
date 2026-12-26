@@ -1,0 +1,95 @@
+# Ovis 学习陪练
+
+## 1. 方案与状态流转
+
+工作区是开关的作用域。同一 Hub 本地课程目录中的对话共享一份学习进度。前端沿用 React 19、Zustand、现有聊天队列与增量 SSE。Fastify 在普通 SSH Agent 之前选择导师分支，复用消息、请求去重、停止和事件总线。导师使用四个进程内工具。普通远端 CLI 带有写文件和派发能力，因此学习分支不启动 CLI，不注册跨设备 MCP 工具。模型只生成短提示和开放题核验意见。状态、运行证据、评分和落盘由服务端掌管。
+
+```mermaid
+stateDiagram-v2
+  [*] --> TEACHING
+  TEACHING --> ASSIGNING: 布置练习
+  ASSIGNING --> REVIEWING: 提交编号与路径
+  TEACHING --> REVIEWING: 声称完成
+  REVIEWING --> REVIEWING: 失败或缺少证据
+  REVIEWING --> TEACHING: 验收后推进一个小步
+  TEACHING --> QUIZZING: 当日测评
+  ASSIGNING --> QUIZZING: 今天结束
+  REVIEWING --> QUIZZING: 今天结束
+  QUIZZING --> QUIZZING: 继续答题或归档失败
+  QUIZZING --> DAILY_REPORT: 评分与归档成功
+  DAILY_REPORT --> TEACHING: 继续学习
+```
+
+每日两个算法题来自本地题库，按课程天数轮换。未完成的小步不会因一句“下一课”而通过。测评共 100 分，有运行记录时四题各 25 分，无运行记录时三题分别为 40、30、30 分。测评开始时冻结题目、评分要点和通过线。优先采用讲义评分标准中明确的“通过线”“及格线”“达标线”或“至少 N 分”分值，默认 80 分。全部待办通过、达到通过线且复跑成功时更新至下一天，最远 D28。其他情况保留当日补练。用时为首次互动至交卷的墙钟时间，包含中途离开。低于 60 分或零项验收为慢，至少 90 分、全部验收且不超过 60 分钟为快，其他为正常。
+
+## 2. 文件改动
+
+|文件|职责|
+|---|---|
+|[共享契约](../packages/shared/src/index.ts)|工作区学习开关、本地标识、学习概览|
+|[建表](../packages/server/src/db/schema.sql)、[HubStore](../packages/server/src/db/store.ts)|兼容迁移、工作区开关和按真实目录保存的学习会话|
+|[Fastify 路由](../packages/server/src/routes/api.ts)、[事件](../packages/server/src/events.ts)|分流、拒绝跨设备协同、切换检查、SSE|
+|[学习服务目录](../packages/server/src/learning/)|新增核心模块，见下节逐文件实现|
+|[客户端 API](../packages/web/src/api.ts)、[Zustand](../packages/web/src/store.ts)、[App](../packages/web/src/App.tsx)|开关、无 SSH 设备时建对话、跨标签页同步|
+|[添加工作区](../packages/web/src/components/WorkspaceModal.tsx)、[聊天页](../packages/web/src/pages/ChatPage.tsx)|本地入口、进度、学习快捷操作|
+|[消息块](../packages/web/src/components/ChatMessageBlocks.tsx)、[Markdown](../packages/web/src/components/MarkdownView.tsx)|导师标识，关闭学习回复中的链接、图片和远程预览|
+|[回归测试](../packages/server/test/learning.test.mjs)|临时目录、内存库、子进程与 Fastify 注入|
+|[README](../README.md)、[工作日志](../PROJECT_STATUS.md)、本文|入口、交接与操作说明|
+
+## 3. 数据模型
+
+[完整 TypeScript 定义](../packages/server/src/learning/types.ts) 包含 Phase 枚举、Lesson、StudyContext、TaskItem、RunResult、QuizQuestion、GradingResult、DailyReport、StudySession。工作区表新增 learning 整数列，老数据默认关闭。study_sessions 表使用 root 文本主键和 session_json 文本列。会话含当日待办、已教内容、同概念错误次数、最近十次运行的限长摘要、试题、部分答案及报告。跨聊天、重启及分支共用，聊天回滚只影响聊天记录。移除工作区不会删除学习档案。
+
+## 4. 核心模块与提示词
+
+- [workspace.ts](../packages/server/src/learning/workspace.ts) 解析 README.md、LEARNING_STATE.md、春招四周学习路线.md、STUDY_PLAN_WEEK1.md 至 STUDY_PLAN_WEEK4.md 和 STUDY_LOG.md。按 D1–D28 计日，支持每周从 Day 1 重新编号。有明确“当前行动”时优先读取。缺讲义时使用对应路线，缺文件在聊天和进度面板提示。仅扫描 week1 至 week4，目录摘要最多检查 600 项、6 层，排除隐藏目录、缓存、链接及旧课文件。读脚本与材料上限 256 KiB，日志预览只取开头 24 KiB，归档上限 8 MiB。要求 UTF-8。遇到超限或非文本档案拒绝写入。
+- [runner.ts](../packages/server/src/learning/runner.ts) 使用 Linux、Python 3 和 libseccomp.so.2。优先解析 week1/.venv/bin/python，要求最终为系统可信 Python 3。不存在时使用 /usr/bin/python3 或 /usr/local/bin/python3。使用隔离模式禁用 site 和用户启动代码，不加载虚拟环境第三方包。代码来自已读快照，当前目录为对应的 week 目录。预载常用标准库和最多 12 份共 512 KiB 的 CSV、JSON、TXT 只读快照，按周目录相对路径访问，例如 岗位数据/jobs.csv。执行前启用系统调用白名单，禁止真实文件访问、网络、派生进程和外部命令。仅传语言环境。墙钟 10 秒、地址空间 256 MiB、输出共 32 KiB。缺少沙箱依赖时拒绝运行。适用单文件脚本和函数测试，不支持交互输入、任意第三方包或 pytest。
+- [progress.ts](../packages/server/src/learning/progress.ts) 仅替换最后更新、当前行动，日志在标题及说明之后插入。保留 BOM、原有换行和历史正文。缺少档案时评分后新建。写入前复核快照，已有文件分别备份为 .bak，再写同目录临时文件、刷盘、rename。后续替换或 SQLite 保存报错时逆序回滚。单文件替换原子，两个文件和 SQLite 之间没有跨介质事务。系统掉电或进程强杀时应比对 .bak。按项目约定只运行一个写入 Hub。
+- [engine.ts](../packages/server/src/learning/engine.ts) 控制教学、拒绝代写、复查、复述和结课门槛。[assessment.ts](../packages/server/src/learning/assessment.ts) 提供题库、要点、评分及报告。原理题按本地中文要点匹配，表达差异可能影响得分。输出预测按去除首尾空白后的实际文本比对，复跑异常不给该题分。复杂度需要提交时间、空间和解释，当前规则仅检查说明是否齐全。
+- [model.ts](../packages/server/src/learning/model.ts) 包含完整 TUTOR_SYSTEM 模板和请求协议。兼容支持 JSON 对象输出的 Chat Completions 接口。设置模型后会发送当前问题、进度、偏好、当日讲义、近期学习摘要、复查时的代码和运行结果给指定服务。请选用可信服务。无配置或响应不符合校验时使用本地规则。无模型时，实操验收需要讲义明确的输出数值或文本、用户预测和复述。开放式作业仅显示运行证据，保留待验收状态。
+- [tools.ts](../packages/server/src/learning/tools.ts) 将 read_workspace_file、get_current_progress、run_learner_code、record_daily_assessment 绑定到当前目录和取消信号。模型没有可调用的通用写文件接口，也不能自行填写分数。目录应由可信用户管理，避免运行期间从外部替换目录。学习工作区按本地路径与配置匹配，同名远端目录不会被直接读取。
+
+## 5. 对话接入
+
+完整接入在 [chat.ts](../packages/server/src/learning/chat.ts) 和 [ChatPage.tsx](../packages/web/src/pages/ChatPage.tsx)。学习目录必须位于配置的 Hub 本地绝对路径内。已有 SSH 工作区可在 Hub 挂载相同路径后启用。仅存在于远端的路径不支持。独立本地工作区只提供学习模式。
+
+|请求|作用|
+|---|---|
+|POST /api/workspaces/learning|打开或创建环境变量指定的本地学习目录|
+|PATCH /api/workspaces/:id/learning|请求体 `{"enabled":true}` 或 `{"enabled":false}`，运行期间禁止切换|
+|GET /api/workspaces/:id/learning|返回当前周天、卡点、待办和最近分数|
+|POST /api/chats/:id/messages|沿用 content 和 requestId，客户端附带 learning 布尔值防止旧队列误投|
+|GET /api/events?delta=1|推送 workspace.updated 和 message.updated，先显示当前阶段、教学用途或真实输出，再显示完整报告或校验后的提示|
+
+模型的结构化响应经 Zod 校验后显示，SSE 传输阶段进度和部分正文。停止按钮通过 RunRegistry 取消模型请求或终止运行进程。学习对话接收文本和目录内脚本相对路径。附件、设备协同与远端命令在学习分支不可用。
+
+## 6. 测试、启动和使用
+
+只在 Linux Hub 运行。需要 Node.js 22.13+、项目依赖、带 ctypes 的 Python 3 和系统 libseccomp2。未安装依赖的 Hub 先运行 npm install。配置示例路径可替换为自己的绝对路径。
+
+```bash
+export LEARN_WORKSPACE_ROOT='/data/wjn/k8s运维'
+export HUB_HOST=127.0.0.1
+npm run build
+node --test packages/server/test/learning.test.mjs
+node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs
+npm start
+```
+
+使用模型时，在启动前从环境或密钥管理器提供 LEARN_BASE_URL（含版本路径，例如服务的 /v1）、LEARN_MODEL 和按服务要求提供的 LEARN_API_KEY。请求路径在 Base URL 后追加 /chat/completions。不要将密钥写入工作区。测试未检测到 Python 时会明确跳过真实 Python 集成用例。上线前应在 Hub 核实该项通过。Ovis 现有接口面向可信网络，建议保持回环监听或加外部身份认证。
+
+打开 http://127.0.0.1:8787。在“工作区”点击“添加”，选择“打开本地学习工作区”。已有目录点击学位帽“设为学习工作区”，再进入该区对话。点击顶部周天可查看进度。快捷操作会填入草稿，确认后发送。
+
+1. 发送“继续学习”，再发送“布置练习”。
+2. 自己编写练习，提交“P1 我写完了，代码在 week1/day2/main.py，预测：3，因为列表有三个元素”。算法题按展示的签名实现，分别以 A1、A2 提交，注明时间和空间复杂度及原因。
+3. 发送“今天结束”，按题号分行作答。可分批回复，未答题持续保留。放弃某题写“跳过”。报告完成后发送“继续学习”。
+
+### 模拟对话
+
+> 学员　直接给我这道独立练习的完整代码。
+>
+> 导师　独立练习需要你自己完成。我可以给一个提示，或检查你写的代码。先比较运算符两边的类型。
+>
+> 学员　我做对了，代码在 week1/day2/main.py，预测是 3。
+>
+> 导师　实际运行退出码为 1，stdout 为空。stderr 显示 `File "week1/day2/main.py", line 7` 和 `TypeError: can only concatenate str (not "int") to str`。第 7 行把字符串和整数相加了。先确认你要做拼接还是求和，自己修改后重跑，贴真实输出并复述原因。

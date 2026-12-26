@@ -1,0 +1,93 @@
+import { LOCAL_STUDY_NODE, type ConversationRecord, type WorkspaceRecord } from '@agenthub/shared';
+import type { FastifyInstance } from 'fastify';
+import path from 'node:path';
+import { z } from 'zod';
+import { runRegistry } from '../chat/run-registry.js';
+import type { HubStore } from '../db/store.js';
+import { hubEvents } from '../events.js';
+import { overview, tutorTurn } from './engine.js';
+import { studyRoot } from './workspace.js';
+
+export function studyWorkspace(db: HubStore, conv: ConversationRecord) {
+  const ws = conv.workspaceId && db.getWorkspace(conv.workspaceId);
+  return ws && ws.learning ? ws : null;
+}
+
+export function workspaceRunning(db: HubStore, id: string) {
+  return db.listConversations().some(c => c.workspaceId === id && (db.hasStreamingMessage(c.id) || db.hasRunningPeer(c.id)));
+}
+
+const message = (e: unknown) => e instanceof Error ? e.message : '学习工作区不可用';
+
+export function registerStudyRoutes(app: FastifyInstance, db: HubStore) {
+  app.post('/api/workspaces/learning', async (_, reply) => {
+    try {
+      const directory = process.env.LEARN_WORKSPACE_ROOT || '';
+      const root = studyRoot(directory);
+      const progress = overview(db, root);
+      const existing = db.listWorkspaces().find(w => w.nodeId === LOCAL_STUDY_NODE && w.path === directory);
+      const ws = existing ?? db.createWorkspace({ nodeId: LOCAL_STUDY_NODE, name: path.basename(root), path: directory });
+      const workspace = db.setLearning(ws.id, true);
+      hubEvents.broadcast('workspace.updated', workspace);
+      return { workspace, progress };
+    } catch (e) { return reply.code(400).send({ error: message(e) }); }
+  });
+  app.patch('/api/workspaces/:id/learning', async (request, reply) => {
+    const ws = db.getWorkspace((request.params as { id: string }).id);
+    if (!ws) return reply.code(404).send({ error: '工作区不存在' });
+    const input = z.object({ enabled: z.boolean() }).strict().safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: '开关参数无效' });
+    if (!input.data.enabled && ws.nodeId === LOCAL_STUDY_NODE) return reply.code(400).send({ error: '该本地工作区仅用于学习' });
+    if (workspaceRunning(db, ws.id)) return reply.code(409).send({ error: '请先等待工作区任务结束' });
+    try {
+      const progress = input.data.enabled ? overview(db, studyRoot(ws.path)) : null;
+      const workspace = db.setLearning(ws.id, input.data.enabled);
+      hubEvents.broadcast('workspace.updated', workspace);
+      return { workspace, progress };
+    } catch (e) { return reply.code(400).send({ error: message(e) }); }
+  });
+  app.get('/api/workspaces/:id/learning', async (request, reply) => {
+    const ws = db.getWorkspace((request.params as { id: string }).id);
+    if (!ws?.learning) return reply.code(404).send({ error: '未启用学习模式' });
+    try { return { progress: overview(db, studyRoot(ws.path)) }; }
+    catch (e) { return reply.code(400).send({ error: message(e) }); }
+  });
+}
+
+export function startStudyTurn(db: HubStore, conv: ConversationRecord, ws: WorkspaceRecord, text: string) {
+  const ctrl = new AbortController();
+  const start = Date.now();
+  let live = db.createMessage({
+    conversationId: conv.id, role: 'assistant', nodeId: conv.nodeId, agent: conv.agent,
+    model: process.env.LEARN_MODEL || '本地陪练', content: '', status: 'streaming',
+    steps: [{ id: 'study', title: '打开学习工作区', kind: 'info', ts: start, status: 'running' }],
+  });
+  runRegistry.register(conv.id, ctrl);
+  hubEvents.broadcast('message.updated', live);
+  const progress = (title: string, content = live.content) => {
+    ctrl.signal.throwIfAborted();
+    const updated = db.updateMessageLive(live, {
+      content, steps: [{ ...live.steps[0], title }],
+    }, { persistThrottleMs: 1500 });
+    if (updated) { live = updated; hubEvents.broadcast('message.updated', live); }
+  };
+  const complete = (content: string, error: string | null) => {
+    if (ctrl.signal.aborted) return;
+    const updated = db.updateMessage(live.id, {
+      content, status: error ? 'error' : 'done', error, durationMs: Date.now() - start,
+      steps: [{ ...live.steps[0], status: error ? 'error' : 'done', title: error ? '学习任务未完成' : '学习陪练' }],
+    });
+    if (updated) hubEvents.broadcast('message.updated', updated);
+  };
+  // Let the POST return its streaming placeholder before sending SSE updates.
+  setImmediate(async () => {
+    try {
+      ctrl.signal.throwIfAborted();
+      const result = await tutorTurn(db, studyRoot(ws.path), text, ctrl.signal, progress);
+      complete(result, null);
+    } catch (e) {
+      complete(live.content, message(e));
+    } finally { runRegistry.unregister(conv.id, ctrl); }
+  });
+  return live;
+}

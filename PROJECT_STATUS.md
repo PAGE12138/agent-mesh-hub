@@ -613,3 +613,11 @@ agent-mesh-hub/
 
 ### 2026-12-26 | Codex | Local commit for earlier turn indexes
 - Grouped the store, shared label helper, chat lifecycle tests and both handoff documents. Rechecked the chat lifecycle suite and staged whitespace. Hub build and publication remain pending.
+
+### 2026-12-26 | Codex (GPT-6) | Local learning workspaces and interactive tutor
+- Added `packages/server/src/learning/{types,workspace,runner,progress,assessment,model,tools,engine,chat}.ts`, `packages/server/test/learning.test.mjs` and `docs/learning.md`. Updated shared `src/index.ts`, server `src/{db/schema.sql,db/store.ts,events.ts,routes/api.ts}`, web `src/{App.tsx,api.ts,store.ts,pages/ChatPage.tsx,components/WorkspaceModal.tsx,components/ChatMessageBlocks.tsx,components/MarkdownView.tsx}`, README and HANDOFF. Workspace toggle and local entry share a directory-scoped tutor, SSE, restricted runner, quiz and backed-up Markdown writes.
+- Sandbox Node 22.24.0 passed all three source-mapped no-emit checks. Serial source tests passed 70 of 71, with one Python integration skip and no failures. Chromium passed local entry without devices, progress, refusal, reload during quiz, report, sidebar toggle and desktop/mobile theme checks. Links and whitespace checked.
+- Python 3 absent here. Process timeout used real Node, tutor evidence and model responses used fixtures. Linux Hub build, Python/seccomp and trusted model smoke tests pending. No production data, remote access, deployment or push.
+
+### 2026-12-26 | Codex (GPT-6) | Prepare learning tutor for GitHub main
+- Grouped the tutor files listed above and updated HANDOFF.md and this log for the requested push, including the two earlier local history-index commits. Confirmed GitHub main at ccea965 before publication. Staged whitespace and tutor regression checks passed with the Python integration skip described above. Hub verification remains pending.

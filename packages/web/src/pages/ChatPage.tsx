@@ -9,6 +9,7 @@ import {
   FileCode2,
   FileText,
   GitBranch,
+  GraduationCap,
   Loader2,
   Network,
   PanelLeftOpen,
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react';
 import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, DelegationRecord, MentionRef, PastedTextBlock, PermissionMode, SlashCommandOption } from '@agenthub/shared';
 import { api } from '../api';
+import type { StudyOverview } from '@agenthub/shared';
 import { conversationMarkdown } from '../lib/conversation-markdown';
 import { EMPTY_DRAFT, syncQueues, useAppStore } from '../store';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
@@ -310,6 +312,29 @@ export function ChatPage({
   const selectedModel = activeConv ? activeConv.model : draftModel;
   const selectedCwd = (activeConv ? activeConv.cwd : draftCwd).trim() || '~';
   const selectedWorkspaceId = activeConv ? activeConv.workspaceId : draftWorkspaceId;
+  const study = workspaces.find(w => w.id === selectedWorkspaceId && w.learning);
+  const [overview, setOverview] = useState<StudyOverview | null>(null);
+  const [progressOpen, setProgressOpen] = useState(false);
+  useEffect(() => {
+    setProgressOpen(false);
+    setOverview(null);
+    if (study) {
+      setSlashQuery(null);
+      setMentionQuery(null);
+      setTerminalOpen(false);
+      setWorktreeOpen(false);
+      setProjectConfigOpen(false);
+    }
+  }, [study?.id]);
+  const lastMessage = messages.at(-1);
+  useEffect(() => {
+    let stale = false;
+    if (!study) { setOverview(null); return; }
+    if (!isStreaming) void api.studyOverview(study.id).then(({ progress }) => {
+      if (!stale) setOverview(progress);
+    }).catch(err => { if (!stale) { setOverview(null); showToast(err.message); } });
+    return () => { stale = true; };
+  }, [study, activeChatId, lastMessage?.id, isStreaming, showToast]);
   const selectedPermissionMode: PermissionMode = activeConv?.permissionMode || draftPermissionMode;
   const selectedReasoningEffort = activeConv ? activeConv.reasoningEffort || '' : draftReasoningEffort;
 
@@ -331,10 +356,10 @@ export function ChatPage({
   }, [cmdCacheEntry?.commands, slashQuery]);
 
   useEffect(() => {
-    if (slashQuery !== null && selectedNodeId) {
+    if (!study && slashQuery !== null && selectedNodeId) {
       void loadNodeCommands(selectedNodeId, selectedAgent, selectedCwd || '~');
     }
-  }, [slashQuery, selectedNodeId, selectedAgent, selectedCwd, loadNodeCommands]);
+  }, [study, slashQuery, selectedNodeId, selectedAgent, selectedCwd, loadNodeCommands]);
 
   useEffect(() => {
     setSlashIndex(0);
@@ -552,6 +577,7 @@ export function ChatPage({
 
   const handleInputChange = (val: string) => {
     setInput(val);
+    if (study) return;
     const cursor = textareaRef.current?.selectionStart ?? val.length;
     const before = val.slice(0, cursor);
     const leadingSlashM = before.match(/^\/([^\s]*)$/);
@@ -767,6 +793,7 @@ export function ChatPage({
   };
 
   const uploadFiles = async (files: File[]) => {
+    if (study) { showToast('请发送学习目录中的相对路径'); return; }
     if (files.length === 0) return;
     const targetKey = draftKey;
     const curAtts = draftsByChat[targetKey]?.attachments || [];
@@ -813,6 +840,7 @@ export function ChatPage({
       const res = await api.sendMessage(activeChatId, {
         content: composeOutgoingContent(head.content, head.pastedBlocks),
         requestId: head.id,
+        learning: !!head.learning,
         reasoningEffort: head.reasoningEffort,
         attachments: head.attachments,
         mentions: head.mentions,
@@ -873,7 +901,7 @@ export function ChatPage({
     const composedText = composeOutgoingContent(typedText, pastedBlocks);
     if ((!composedText && pendingAttachments.length === 0) || uploadingFiles) return;
     setSlashQuery(null);
-    if (typedText.startsWith('/') && !goalText && pendingAttachments.length === 0 && pastedBlocks.length === 0) {
+    if (!study && typedText.startsWith('/') && !goalText && pendingAttachments.length === 0 && pastedBlocks.length === 0) {
       const handled = await tryExecuteOvisSlashCommand(typedText);
       if (handled) {
         setInput('');
@@ -881,7 +909,7 @@ export function ChatPage({
         return;
       }
     }
-    if (nodes.length === 0) {
+    if (!study && nodes.length === 0) {
       onOpenConnect();
       return;
     }
@@ -927,6 +955,7 @@ export function ChatPage({
     if (draftUnchanged()) clearChatDraft(originDraftKey);
     const requestId = 'q-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     const outgoing = {
+      learning: !!study,
       id: requestId, content: typedText, attachments: attachmentsToSend, pastedBlocks: blocksToSend,
       mentions, nodeId: selectedNodeId, agent: selectedAgent, model: selectedModel, cwd: selectedCwd,
       reasoningEffort: selectedReasoningEffort, createdAt: Date.now(),
@@ -946,6 +975,7 @@ export function ChatPage({
     try {
       const res = await api.sendMessage(chatId, {
         requestId,
+        learning: !!study,
         content: composedText,
         attachments: attachmentsToSend,
         mentions,
@@ -1039,7 +1069,11 @@ export function ChatPage({
 
   const peerNode = nodes.find((n) => n.id !== selectedNodeId) || nodes[0];
   const peerMention = peerNode ? `@${peerNode.id}/${peerNode.agents[0] || 'agy'}` : '@node/agy';
-  const starterCards = [
+  const starterCards = study ? [
+    { icon: Play, title: overview?.phase === 'QUIZZING' ? '继续测评' : '继续学习', desc: overview?.step || study.name, prompt: '继续学习' },
+    { icon: FileCode2, title: '今日练习', desc: overview ? `${overview.pending.length} 项待办` : '自己做', prompt: '布置今日练习' },
+    { icon: Sigma, title: '当日测评', desc: overview?.lastScore != null ? `上次 ${overview.lastScore} 分` : '独立作答', prompt: '今天结束，请测试我' },
+  ] : [
     {
       icon: Network,
       title: '跨设备联合巡检',
@@ -1313,18 +1347,28 @@ export function ChatPage({
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           )}
-          <AgentPickerPopover
-            nodes={nodes}
-            selectedNodeId={selectedNodeId}
-            selectedAgent={selectedAgent}
-            onSelect={(nid, ag) => void handleSelectAgent(nid, ag)}
-          />
-
-          <FolderPickerPopover {...folderPicker} />
+          {study ? (
+            <button type="button" className="ovis-pill-surface flex min-w-0 shrink-0 whitespace-nowrap items-center gap-2 rounded-xl px-2 py-1.5 text-xs text-zinc-300 cursor-pointer"
+              title={study.path} aria-label="学习进度" disabled={!overview} onClick={() => setProgressOpen(true)}>
+              <GraduationCap className="h-5 w-5 shrink-0 text-sky-400" />
+              <span className="hidden max-w-36 truncate font-medium sm:inline">{study.name}</span>
+              {overview && <span className="shrink-0 whitespace-nowrap tabular-nums text-sky-400"
+                title={overview.pending.join('\n')}>W{overview.week} · D{overview.day} · {overview.phase === 'QUIZZING' ? '测评中' : overview.pending.length + ' 项待办'}</span>}
+              <ChevronDown className="h-3 w-3 shrink-0" />
+            </button>
+          ) : <>
+            <AgentPickerPopover
+              nodes={nodes}
+              selectedNodeId={selectedNodeId}
+              selectedAgent={selectedAgent}
+              onSelect={(nid, ag) => void handleSelectAgent(nid, ag)}
+            />
+            <FolderPickerPopover {...folderPicker} />
+          </>}
         </div>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-          {selectedNodeId && (
+          {!study && selectedNodeId && (
             <button
               type="button"
               aria-label="Worktree 与 Diff"
@@ -1336,7 +1380,7 @@ export function ChatPage({
             </button>
           )}
 
-          {canEditProject && (
+          {!study && canEditProject && (
             <button
               type="button"
               aria-label="项目规则与 Skills"
@@ -1348,7 +1392,7 @@ export function ChatPage({
             </button>
           )}
 
-          {nodes.length > 0 && (
+          {!study && nodes.length > 0 && (
             <button
               type="button"
               aria-label="终端"
@@ -1469,12 +1513,12 @@ export function ChatPage({
                   className="flex flex-col items-center pt-14 pb-8 text-center"
                 >
                   <div className="ovis-welcome-crest mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border border-white/[0.1] bg-white/[0.04]">
-                    <SheepLogo className="h-9 w-9 text-zinc-100" />
+                    {study ? <GraduationCap className="h-9 w-9 text-sky-400" /> : <SheepLogo className="h-9 w-9 text-zinc-100" />}
                   </div>
                   <h1 className="text-[28px] font-semibold tracking-[-0.035em] text-zinc-100">
-                    Ovis
+                    {study ? '学习陪练' : 'Ovis'}
                   </h1>
-                  {nodes.length > 0 && (
+                  {!study && nodes.length > 0 && (
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
                       {nodes.map((n) => (
                         <span
@@ -1510,12 +1554,12 @@ export function ChatPage({
                             setInput(card.prompt);
                             textareaRef.current?.focus();
                           }}
-                          className="ovis-surface-card ovis-surface-card-interactive group flex flex-col gap-3 rounded-2xl p-4 text-left cursor-pointer"
+                          className="ovis-surface-card ovis-surface-card-interactive group flex shrink-0 whitespace-nowrap flex-col gap-3 overflow-hidden rounded-2xl p-4 text-left cursor-pointer"
                         >
                           <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.035] text-sky-400 transition-transform duration-150 group-hover:scale-105">
                             <Icon className="h-4 w-4" />
                           </div>
-                          <div>
+                          <div className="max-w-full whitespace-normal">
                             <div className="text-[13px] font-semibold tracking-tight text-zinc-100">
                               {card.title}
                             </div>
@@ -1826,12 +1870,19 @@ export function ChatPage({
                 }
               }}
               onKeyDown={handleKeyDown}
-              placeholder={isStreaming ? '继续输入，发送后自动排队...' : '输入消息，/ 命令，@ 协同派发，支持拖拽文件...'}
+              placeholder={isStreaming ? '继续输入，发送后自动排队...' : study ? '提问、提交练习路径或回答测评…' : '输入消息，/ 命令，@ 协同派发，支持拖拽文件...'}
               className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[16px] md:text-[14.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
 
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
               <div className="flex items-center gap-0.5">
+                {study ? (overview?.phase === 'QUIZZING' ? ['继续测评'] : ['继续学习', '布置练习', '当日测评']).map(action => (
+                  <button key={action} type="button" disabled={!!input}
+                    className="ovis-ghost-pill h-7 shrink-0 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-50 cursor-pointer"
+                    onClick={() => { setInput(action); textareaRef.current?.focus(); }}>
+                    {action}
+                  </button>
+                )) : <>
                 <button
                   ref={slashToggleBtnRef}
                   type="button"
@@ -1858,9 +1909,11 @@ export function ChatPage({
                 >
                   <Paperclip className="h-3.5 w-3.5" />
                 </button>
+                </>}
               </div>
 
               <div className="flex min-h-8 flex-wrap items-center gap-1">
+                {!study && <>
                 {selectedNodeId && (
                   <ModelPickerPopover
                     nodeId={selectedNodeId}
@@ -1916,6 +1969,7 @@ export function ChatPage({
                 </button>
 
                 <span className="ovis-divider-v mx-0.5 hidden h-4 w-px sm:inline-block" aria-hidden="true" />
+                </>}
 
                 {isStreaming ? (
                   <div className="flex items-center gap-1.5">
@@ -1981,7 +2035,7 @@ export function ChatPage({
               )}
             </div>
 
-            {contextStats && contextStats.used > 0 && (
+            {!study && contextStats && contextStats.used > 0 && (
               <button
                 type="button"
                 onClick={() => {
@@ -2010,7 +2064,7 @@ export function ChatPage({
 
       <Suspense fallback={null}>
         <TerminalPanel
-          open={terminalOpen}
+          open={!study && terminalOpen}
           nodes={nodes}
           defaultNodeId={selectedNodeId}
           defaultCwd={selectedCwd}
@@ -2066,6 +2120,25 @@ export function ChatPage({
           />
         )}
       </Suspense>
+
+      {study && overview && progressOpen && (
+        <Modal open onClose={() => setProgressOpen(false)} title="学习进度" maxWidth="max-w-md">
+          <div className="space-y-4 break-words text-sm text-zinc-300">
+            <div className="flex items-center justify-between gap-2 tabular-nums">
+              <span className="font-medium text-sky-400">Week {overview.week} · Day {overview.day}</span>
+              {overview.lastScore != null && <span>上次 {overview.lastScore}/100</span>}
+            </div>
+            <p>{overview.step}</p>
+            {overview.pending.length > 0 && (
+              <ul className="space-y-2 rounded-xl border border-white/[0.08] p-3">
+                {overview.pending.map(item => <li key={item}>{item}</li>)}
+              </ul>
+            )}
+            {overview.difficulties.length > 0 && <p>最近卡点　{overview.difficulties.join('、')}</p>}
+            {overview.warnings.map(w => <p key={w} className="text-xs text-zinc-400">{w}</p>)}
+          </div>
+        </Modal>
+      )}
 
       {/* Pasted Text Block Inspector / Editor Modal */}
       <Modal

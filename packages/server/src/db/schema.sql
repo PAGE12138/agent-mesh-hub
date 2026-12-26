@@ -38,7 +38,13 @@ CREATE TABLE IF NOT EXISTS workspaces (
   node_id TEXT NOT NULL,
   path TEXT NOT NULL,
   default_agent TEXT NOT NULL DEFAULT 'agy',
+  learning INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS study_sessions (
+  root TEXT PRIMARY KEY,
+  session_json TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS conversations (

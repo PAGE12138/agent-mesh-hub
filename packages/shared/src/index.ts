@@ -74,12 +74,25 @@ export interface ChatStep {
   ts: number;
 }
 
+export const LOCAL_STUDY_NODE = 'ovis-local-study';
+export interface StudyOverview {
+  week: number;
+  day: number;
+  step: string;
+  phase: string;
+  lastScore: number | null;
+  pending: string[];
+  difficulties: string[];
+  warnings: string[];
+}
+
 export interface WorkspaceRecord {
   id: string;
   name: string;
   nodeId: string;
   path: string;
   defaultAgent: AgentType;
+  learning?: boolean;
   createdAt: number;
 }
 
