@@ -47,15 +47,15 @@ stateDiagram-v2
 - [progress.ts](../packages/server/src/learning/progress.ts) 仅替换最后更新、当前行动，日志在标题及说明之后插入。保留 BOM、原有换行和历史正文。缺少档案时评分后新建。写入前复核快照，已有文件分别备份为 .bak，再写同目录临时文件、刷盘、rename。后续替换或 SQLite 保存报错时逆序回滚。单文件替换原子，两个文件和 SQLite 之间没有跨介质事务。系统掉电或进程强杀时应比对 .bak。按项目约定只运行一个写入 Hub。
 - [engine.ts](../packages/server/src/learning/engine.ts) 控制教学、拒绝代写、复查、复述和结课门槛。[assessment.ts](../packages/server/src/learning/assessment.ts) 提供题库、要点、评分及报告。原理题按本地中文要点匹配，表达差异可能影响得分。输出预测按去除首尾空白后的实际文本比对，复跑异常不给该题分。复杂度需要提交时间、空间和解释，当前规则仅检查说明是否齐全。
 - [model.ts](../packages/server/src/learning/model.ts) 包含完整 TUTOR_SYSTEM 模板和请求协议。兼容支持 JSON 对象输出的 Chat Completions 接口。设置模型后会发送当前问题、进度、偏好、当日讲义、近期学习摘要、复查时的代码和运行结果给指定服务。请选用可信服务。无配置或响应不符合校验时使用本地规则。无模型时，实操验收需要讲义明确的输出数值或文本、用户预测和复述。开放式作业仅显示运行证据，保留待验收状态。
-- [tools.ts](../packages/server/src/learning/tools.ts) 将 read_workspace_file、get_current_progress、run_learner_code、record_daily_assessment 绑定到当前目录和取消信号。模型没有可调用的通用写文件接口，也不能自行填写分数。目录应由可信用户管理，避免运行期间从外部替换目录。学习工作区按本地路径与配置匹配，同名远端目录不会被直接读取。
+- [tools.ts](../packages/server/src/learning/tools.ts) 将 read_workspace_file、get_current_progress、run_learner_code、record_daily_assessment 绑定到当前目录和取消信号。模型没有可调用的通用写文件接口，也不能自行填写分数。目录应由可信用户管理，避免运行期间从外部替换目录。学习工作区以所选目录的实际路径为边界，同名远端目录不会被直接读取。
 
 ## 5. 对话接入
 
-完整接入在 [chat.ts](../packages/server/src/learning/chat.ts) 和 [ChatPage.tsx](../packages/web/src/pages/ChatPage.tsx)。学习目录必须位于配置的 Hub 本地绝对路径内。已有 SSH 工作区可在 Hub 挂载相同路径后启用。仅存在于远端的路径不支持。独立本地工作区只提供学习模式。
+完整接入在 [chat.ts](../packages/server/src/learning/chat.ts) 和 [ChatPage.tsx](../packages/web/src/pages/ChatPage.tsx)。学习模式直接以所选工作区目录为根，无需配置环境变量。已有 SSH 工作区可在 Hub 挂载相同路径后启用。仅存在于远端的路径不支持。独立本地工作区只提供学习模式。
 
 |请求|作用|
 |---|---|
-|POST /api/workspaces/learning|打开或创建环境变量指定的本地学习目录|
+|POST /api/workspaces/learning|传入 path 字段，打开已有的 Hub 本地绝对路径|
 |PATCH /api/workspaces/:id/learning|请求体 `{"enabled":true}` 或 `{"enabled":false}`，运行期间禁止切换|
 |GET /api/workspaces/:id/learning|返回当前周天、卡点、待办和最近分数|
 |POST /api/chats/:id/messages|沿用 content 和 requestId，客户端附带 learning 布尔值防止旧队列误投|
@@ -65,10 +65,9 @@ stateDiagram-v2
 
 ## 6. 测试、启动和使用
 
-只在 Linux Hub 运行。需要 Node.js 22.13+、项目依赖、带 ctypes 的 Python 3 和系统 libseccomp2。未安装依赖的 Hub 先运行 npm install。配置示例路径可替换为自己的绝对路径。
+只在 Linux Hub 运行。需要 Node.js 22.13+、项目依赖、带 ctypes 的 Python 3 和系统 libseccomp2。未安装依赖的 Hub 先运行 npm install。
 
 ```bash
-export LEARN_WORKSPACE_ROOT='/data/wjn/k8s运维'
 export HUB_HOST=127.0.0.1
 npm run build
 node --test packages/server/test/learning.test.mjs
@@ -78,7 +77,7 @@ npm start
 
 使用模型时，在启动前从环境或密钥管理器提供 LEARN_BASE_URL（含版本路径，例如服务的 /v1）、LEARN_MODEL 和按服务要求提供的 LEARN_API_KEY。请求路径在 Base URL 后追加 /chat/completions。不要将密钥写入工作区。测试未检测到 Python 时会明确跳过真实 Python 集成用例。上线前应在 Hub 核实该项通过。Ovis 现有接口面向可信网络，建议保持回环监听或加外部身份认证。
 
-打开 http://127.0.0.1:8787。在“工作区”点击“添加”，选择“打开本地学习工作区”。已有目录点击学位帽“设为学习工作区”，再进入该区对话。点击顶部周天可查看进度。快捷操作会填入草稿，确认后发送。
+打开 http://127.0.0.1:8787。在“工作区”点击“添加”，输入 Hub 本地学习目录的绝对路径，选择“打开本地学习工作区”。已有目录点击学位帽“设为学习工作区”，再进入该区对话。点击顶部周天可查看进度。快捷操作会填入草稿，确认后发送。
 
 1. 发送“继续学习”，再发送“布置练习”。
 2. 自己编写练习，提交“P1 我写完了，代码在 week1/day2/main.py，预测：3，因为列表有三个元素”。算法题按展示的签名实现，分别以 A1、A2 提交，注明时间和空间复杂度及原因。

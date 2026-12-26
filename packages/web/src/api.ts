@@ -216,8 +216,9 @@ export const api = {
   deleteNode: (id: string) => req<{ ok: boolean }>(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listWorkspaces: () => req<{ workspaces: WorkspaceRecord[] }>('/api/workspaces'),
-  openLocalStudy: () =>
-    req<{ workspace: WorkspaceRecord; progress: StudyOverview }>('/api/workspaces/learning', { method: 'POST' }),
+  openLocalStudy: (path: string) =>
+    req<{ workspace: WorkspaceRecord; progress: StudyOverview }>('/api/workspaces/learning',
+      { method: 'POST', body: JSON.stringify({ path }) }),
   setLearning: (id: string, enabled: boolean) =>
     req<{ workspace: WorkspaceRecord; progress: StudyOverview | null }>(`/api/workspaces/${encodeURIComponent(id)}/learning`,
       { method: 'PATCH', body: JSON.stringify({ enabled }) }),

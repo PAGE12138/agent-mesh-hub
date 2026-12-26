@@ -621,3 +621,10 @@ agent-mesh-hub/
 
 ### 2026-12-26 | Codex (GPT-6) | Prepare learning tutor for GitHub main
 - Grouped the tutor files listed above and updated HANDOFF.md and this log for the requested push, including the two earlier local history-index commits. Confirmed GitHub main at ccea965 before publication. Staged whitespace and tutor regression checks passed with the Python integration skip described above. Hub verification remains pending.
+
+### 2026-12-26 | Codex (GPT-6) | Use each workspace as its learning root
+- Updated server learning/{workspace,chat}.ts, test/learning.test.mjs, web api.ts and components/WorkspaceModal.tsx, README, docs/learning.md and HANDOFF. Removed the environment root requirement. Existing workspaces use their saved Hub path and new local courses take an absolute directory in the UI.
+- Three no-emit checks and whitespace passed. Tutor tests passed 12 with one Python skip. Chromium passed local opening, chat, progress, quiz reload, existing workspace toggle and desktop/mobile theme checks without the environment variable. Hub build and deployment remain pending. Remote-only paths still require a local mount.
+
+### 2026-12-26 | Codex (GPT-6) | Publish workspace-root change
+- Prepared the nine files listed above for GitHub main from verified base 16e82e7. Rechecked whitespace and tutor tests (12 passed, one Python skip). Hub deployment remains pending.

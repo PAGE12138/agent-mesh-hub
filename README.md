@@ -8,7 +8,7 @@ Ovis（仓库名 `agent-mesh-hub`）是一个面向多设备、异构 CLI Agent 
 
 ## 核心特性
 
-- **[学习工作区与交互式陪练](docs/learning.md)**　配置 `LEARN_WORKSPACE_ROOT` 后，可从工作区侧栏启用陪练或直接打开本地课程。聊天支持小步教学、练习检查、每日测评和档案回写。
+- **[学习工作区与交互式陪练](docs/learning.md)**　可从工作区侧栏启用陪练或直接打开本地课程。聊天支持小步教学、练习检查、每日测评和档案回写。
 - **单进程中控 + 零守护工作节点**：仅在中控机运行一个轻量级 Node 22 单进程（Fastify + 内置 `node:sqlite` + 预构建 React SPA），被控设备只需开启 `sshd` 与已安装的 Agent CLI，无需部署额外常驻后台或 Electron 客户端。
 - **跨设备 `@` 三栏级联派发**：在聊天框输入 `@` 弹出 **设备 → 智能体 → 模型** 三栏固定高度级联菜单，可精确插入 `@node/agent` 或 `@node/agent#model`，主 Agent 自动通过 MCP 工具（`dispatch_to_agent`、`remote_ssh_exec`、`remote_file_read`、`remote_file_write`）经由 SSH 调度远端节点干活并汇总结果。
 - **可收起「协同脉络」右侧抽屉**：产生跨机任务时可按需展开右侧抽屉，查看实时节点拓扑连线、运行计时、远端执行步骤详情、流式结果，并支持单任务一键终止（直杀远端 SSH 进程树）。

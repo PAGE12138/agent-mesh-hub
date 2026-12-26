@@ -10,6 +10,7 @@ export function WorkspaceModal({ open, onClose }: { open: boolean; onClose: () =
   const [nodeId, setNodeId] = useState('');
   const [defaultAgent, setDefaultAgent] = useState<AgentType>('agy');
   const [name, setName] = useState('');
+  const [studyPath, setStudyPath] = useState('');
   const [currentPath, setCurrentPath] = useState('~');
   const [parentPath, setParentPath] = useState('/');
   const [entries, setEntries] = useState<RemoteDirEntry[]>([]);
@@ -83,20 +84,25 @@ export function WorkspaceModal({ open, onClose }: { open: boolean; onClose: () =
       title="添加工作区"
       maxWidth="max-w-xl"
     >
-      <form onSubmit={handleCreate} className="space-y-4">
-        <Button type="button" variant="secondary" className="shrink-0 whitespace-nowrap" disabled={saving}
-          onClick={async () => {
-            setSaving(true);
-            try {
-              const { workspace } = await api.openLocalStudy();
-              upsertWorkspaceLocal(workspace);
-              await createNewChat({ workspaceId: workspace.id });
-              onClose();
-            } catch (error) { setErr((error as Error).message); }
-            finally { setSaving(false); }
-          }}>
+      <form className="mb-4 flex flex-wrap items-center gap-2" onSubmit={async e => {
+        e.preventDefault();
+        if (saving || !studyPath.trim()) return;
+        setSaving(true);
+        try {
+          const { workspace } = await api.openLocalStudy(studyPath.trim());
+          upsertWorkspaceLocal(workspace);
+          await createNewChat({ workspaceId: workspace.id });
+          onClose();
+        } catch (error) { setErr((error as Error).message); }
+        finally { setSaving(false); }
+      }}>
+        <Input aria-label="Hub 本地学习目录" placeholder="Hub 本地学习目录" className="min-w-40 flex-1"
+          value={studyPath} onChange={e => setStudyPath(e.target.value)} />
+        <Button type="submit" variant="secondary" className="shrink-0 whitespace-nowrap" disabled={saving || !studyPath.trim()}>
           <GraduationCap className="h-4 w-4" /> 打开本地学习工作区
         </Button>
+      </form>
+      <form onSubmit={handleCreate} className="space-y-4">
         {selectedNode && <>
         {/* Step 1: Pick any server */}
         <div className="space-y-1.5">

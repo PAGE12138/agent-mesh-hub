@@ -10,14 +10,14 @@ const allowedPart = (s: string) => !!s && !s.startsWith('.') && s !== '__pycache
   && !/[\\/\x00-\x1f]/.test(s);
 
 export function studyRoot(directory: string) {
-  const base = process.env.LEARN_WORKSPACE_ROOT;
-  if (!base || !path.isAbsolute(base)) throw new Error('请在 Hub 配置绝对路径 LEARN_WORKSPACE_ROOT');
   if (!path.isAbsolute(directory) || directory.split(path.sep).includes('..')) throw new Error('仅支持 Hub 本地绝对路径');
-  const root = realpathSync(base);
-  const relative = path.relative(path.resolve(base), path.resolve(directory));
-  const result = relative ? checkedPath(root, relative) : root;
-  if (!lstatSync(result).isDirectory()) throw new Error('学习目录不存在');
-  return result;
+  const root = path.resolve(directory);
+  if (!allowedPart(path.basename(root))) throw new Error('请选择具体的学习目录');
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error('Hub 无法读取该工作区目录，请确认本地路径或挂载位置');
+  }
+  if (realpathSync(root) !== root) throw new Error('禁止链接路径');
+  return root;
 }
 
 // Check every component, including symlinks that happen to point back inside.

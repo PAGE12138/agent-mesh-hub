@@ -20,13 +20,14 @@ export function workspaceRunning(db: HubStore, id: string) {
 const message = (e: unknown) => e instanceof Error ? e.message : '学习工作区不可用';
 
 export function registerStudyRoutes(app: FastifyInstance, db: HubStore) {
-  app.post('/api/workspaces/learning', async (_, reply) => {
+  app.post('/api/workspaces/learning', async (request, reply) => {
+    const input = z.object({ path: z.string().trim().min(1).max(4096) }).strict().safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: '请输入 Hub 本地学习目录' });
     try {
-      const directory = process.env.LEARN_WORKSPACE_ROOT || '';
-      const root = studyRoot(directory);
+      const root = studyRoot(input.data.path);
       const progress = overview(db, root);
-      const existing = db.listWorkspaces().find(w => w.nodeId === LOCAL_STUDY_NODE && w.path === directory);
-      const ws = existing ?? db.createWorkspace({ nodeId: LOCAL_STUDY_NODE, name: path.basename(root), path: directory });
+      const existing = db.listWorkspaces().find(w => w.nodeId === LOCAL_STUDY_NODE && path.resolve(w.path) === root);
+      const ws = existing ?? db.createWorkspace({ nodeId: LOCAL_STUDY_NODE, name: path.basename(root), path: root });
       const workspace = db.setLearning(ws.id, true);
       hubEvents.broadcast('workspace.updated', workspace);
       return { workspace, progress };

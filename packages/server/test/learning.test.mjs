@@ -28,7 +28,7 @@ const python = existsSync('/usr/bin/python3') || existsSync('/usr/local/bin/pyth
 
 function setup(t) {
   const root = mkdtempSync(join(data, 'course-'));
-  process.env.LEARN_WORKSPACE_ROOT = root;
+  delete process.env.LEARN_WORKSPACE_ROOT;
   const put = (f, text) => writeFileSync(join(root, f), text);
   const read = f => readFileSync(join(root, f), 'utf8');
   mkdirSync(join(root, 'week1/day2'), { recursive: true });
@@ -93,7 +93,7 @@ test('paths reject traversal, prefix siblings, absolute, hidden, binary, hard an
 test('bounded child captures real output, isolates environment and kills an endless process', async t => {
   const { root } = setup(t);
   const run = (code, ms) => runProcess(process.execPath, ['-e', code], root, '', 'fixture', ctrl.signal, ms);
-  const r = await run('console.log(process.env.LEARN_WORKSPACE_ROOT);console.error("oops");process.exitCode=3');
+  const r = await run('console.log(process.env.HUB_DATA_DIR);console.error("oops");process.exitCode=3');
   assert.equal(r.exit_code, 3);
   assert.equal(r.stdout, 'undefined\n');
   assert.equal(r.stderr, 'oops\n');
@@ -212,7 +212,14 @@ test('Fastify local entry needs no SSH, workspace toggle persists, sends are ded
   t.after(async () => { hubEvents.off('event', capture); await app.close(); });
   registerApiRoutes(app, db, { get: () => assert.fail('unexpected remote call') });
   const post = (url, payload) => app.inject({ method: 'POST', url, payload });
-  const local = (await post('/api/workspaces/learning')).json().workspace;
+  const open = path => post('/api/workspaces/learning', { path });
+  for (const path of ['/', '../course', root + '/../', '']) assert.equal((await open(path)).statusCode, 400);
+  const local = (await open(root)).json().workspace;
+  assert.equal((await open(root + '/')).json().workspace.id, local.id);
+  const other = mkdtempSync(join(data, 'other-'));
+  const second = (await open(other)).json().workspace;
+  assert.notEqual(second.id, local.id);
+  assert.equal(overview(db, other).day, 1);
   assert.ok(local.learning);
   const chat = async workspaceId => (await post('/api/chats', { workspaceId })).json().conversation;
   const one = await chat(local.id);
