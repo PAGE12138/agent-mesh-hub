@@ -182,7 +182,7 @@ export function EmptyState({
 }: {
   icon: ReactNode;
   title: string;
-  description: string;
+  description?: string;
   action?: ReactNode;
 }) {
   return (
@@ -191,7 +191,7 @@ export function EmptyState({
         {icon}
       </div>
       <div className="text-sm font-medium text-zinc-100">{title}</div>
-      <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-zinc-400">{description}</p>
+      {description && <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-zinc-400">{description}</p>}
       {action && <div className="mt-6">{action}</div>}
     </Card>
   );

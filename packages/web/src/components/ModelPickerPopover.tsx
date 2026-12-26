@@ -86,11 +86,11 @@ export function ModelPickerPopover({
         title={`当前模型：${rawLabel}`}
         className={
           compact
-            ? 'ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer'
+            ? 'ovis-ghost-pill inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-1.5 text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer'
             : 'ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 text-xs text-zinc-300 cursor-pointer'
         }
       >
-        <SlidersHorizontal className="h-3 w-3 shrink-0 text-zinc-400" />
+        <SlidersHorizontal className="size-4 shrink-0 text-zinc-400" />
         {!compact && <span className="max-w-[160px] truncate">{currentLabel}</span>}
         <ChevronDown className={`h-3 w-3 shrink-0 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>

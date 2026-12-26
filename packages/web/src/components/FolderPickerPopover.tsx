@@ -112,15 +112,15 @@ export function FolderPickerPopover({
         type="button"
         onClick={() => setOpen((v) => !v)}
         title={`${currentNode?.name || ''} · ${projectPath || cwd}`}
-        aria-label={projectPath ? '切换对话工作目录' : undefined}
+        aria-label={projectPath ? '切换对话工作目录' : '工作目录 ' + (activeWs?.name || cwd)}
         aria-expanded={open}
         className="ovis-pill-surface inline-flex h-8 max-w-full shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 text-xs text-zinc-300 cursor-pointer"
       >
-        <Folder className="h-3.5 w-3.5 shrink-0 text-sky-400/80" />
-        <span className={projectPath ? 'truncate text-left' : 'max-w-[180px] truncate font-medium'}>
+        <Folder className="size-4 shrink-0 text-zinc-400" />
+        <span className={projectPath ? 'truncate text-left' : 'max-w-[180px] truncate font-medium @max-[35rem]/chat:sr-only'}>
           {projectPath ? `${currentNode?.name} · ${projectPath}` : activeWs?.name || cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || cwd}
         </span>
-        <ChevronDown className={`h-3 w-3 shrink-0 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown className={`size-3.5 shrink-0 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
 
       <AnimatePresence>

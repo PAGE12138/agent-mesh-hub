@@ -13,7 +13,7 @@ const vite = await createServer({
   plugins: [{
     name: 'record-panel-loads',
     transform(_, id) {
-      const match = id.match(/\/components\/(TerminalPanel|MeshDrawer|RemoteHistoryModal|MarkdownView)\.tsx$/);
+      const match = id.match(/\/components\/(TerminalPanel|MeshDrawer|RemoteHistoryModal|MarkdownView|WorkspaceNotes|AgentPythonPanel|StudyPanel)\.tsx$/);
       if (match) loaded.add(match[1]);
     },
   }],
@@ -32,9 +32,11 @@ function render(element) {
   });
 }
 
-test('the initial chat defers both closed panels and the rich message renderer', async () => {
+test('the initial chat defers closed panels, learning tools and the rich message renderer', async () => {
   const { App } = await vite.ssrLoadModule('/src/App.tsx');
-  await render(createElement(App));
+  const html = await render(createElement(App));
+  assert.match(html, /aria-label="工具" aria-expanded="false"/);
+  assert.doesNotMatch(html, /工作区笔记|答题区/);
   assert.deepEqual([...loaded], []);
 
   const { UserMessageBlock } = await vite.ssrLoadModule('/src/components/ChatMessageBlocks.tsx');

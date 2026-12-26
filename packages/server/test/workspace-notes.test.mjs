@@ -18,19 +18,32 @@ function fixture(t) {
   registerApiRoutes(app, db, { get: () => assert.fail('notes must not contact a device') }, new Set());
   t.after(async () => { await app.close(); db.close(); });
   const props = { name: 'Same path', nodeId: 'offline', path: '/study' };
-  const ws = db.createWorkspace(props);
+  const ws = db.setLearning(db.createWorkspace(props).id, true);
   const other = db.setLearning(db.createWorkspace(props).id, true);
   const url = '/api/workspaces/' + ws.id;
   const notes = url + '/notes';
   const put = (payload, path = notes + '/first') => app.inject({ method: 'PUT', url: path, payload });
   const get = (path = notes) => app.inject({ method: 'GET', url: path });
   const del = path => app.inject({ method: 'DELETE', url: path });
-  return { db, ws, other, url, notes, put, get, del };
+  const setLearning = enabled => app.inject({ method: 'PATCH', url: url + '/learning', payload: { enabled } });
+  return { db, ws, other, url, notes, put, get, del, setLearning };
 }
 
 const draft = { title: '项目约定', content: '  你好\n  keep spaces  \n', version: 0 };
 
-test('notes are scoped by workspace, including learning mode, and separate from workspace metadata', async t => {
+test('disabling learning hides notes and blocks writes and deletes without losing saved content', async t => {
+  const { notes, put, get, del, setLearning } = fixture(t);
+  const { note } = (await put(draft)).json();
+  assert.equal((await setLearning(false)).statusCode, 200);
+  assert.equal((await get()).statusCode, 403);
+  assert.equal((await put({ ...note, content: 'replacement' })).statusCode, 403);
+  assert.equal((await put(draft, notes + '/new')).statusCode, 403);
+  assert.equal((await del(notes + '/first?version=1')).statusCode, 403);
+  assert.equal((await setLearning(true)).statusCode, 200);
+  assert.deepEqual((await get()).json().notes, [note]);
+});
+
+test('notes are scoped by learning workspace and separate from workspace metadata', async t => {
   const { other, notes, put, get, del } = fixture(t);
   const otherNotes = '/api/workspaces/' + other.id + '/notes';
   const { note } = (await put(draft)).json();

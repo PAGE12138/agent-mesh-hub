@@ -14,6 +14,12 @@ const DeployPanel = lazy(() => import('../components/DeployPanel').then((m) => (
 
 const ALL_AGENTS: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
 
+const CONFIG_TABS = [
+  { key: 'nodes', label: '设备管理', icon: Server },
+  { key: 'skills', label: 'Skill 库', icon: Sparkles },
+  { key: 'deploy', label: '预览与发布', icon: Rocket },
+] as const;
+
 function ConcurrencyControl({ node }: { node: NodeRecord }) {
   const capacity = useAppStore(s => s.capacities[node.id]);
   const [draft, setDraft] = useState<string | null>(null);
@@ -196,67 +202,43 @@ export const FleetPage = memo(function FleetPage({
   const lowMemCount = nodes.filter((n) => n.lowMemoryMode).length;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="@container/fleet flex h-full flex-col overflow-hidden">
       {/* Unified Configuration Header with Sub-tabs */}
-      <div className="ovis-header flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-white/[0.06] px-4 py-2 sm:px-6">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2.5">
-            {onOpenMobileMenu && (
-              <button
-                type="button"
-                aria-label="打开导航菜单"
-                onClick={onOpenMobileMenu}
-                className="ovis-pill-surface flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-300 md:hidden cursor-pointer"
-              >
-                <PanelLeftOpen className="h-4 w-4" />
-              </button>
-            )}
-            <h1 className="text-[16px] font-semibold tracking-[-0.02em] text-zinc-100">配置</h1>
-          </div>
+      <div className="ovis-header flex min-h-14 shrink-0 flex-wrap items-center gap-2.5 border-b border-white/[0.06] px-4 py-2 sm:px-6">
+        <div className="flex items-center gap-2.5">
+          {onOpenMobileMenu && (
+            <button
+              type="button"
+              aria-label="打开导航菜单"
+              onClick={onOpenMobileMenu}
+              className="ovis-pill-surface flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-300 md:hidden cursor-pointer"
+            >
+              <PanelLeftOpen className="h-4 w-4" />
+            </button>
+          )}
+          <h1 className="text-[16px] font-semibold tracking-[-0.02em] text-zinc-100">配置</h1>
+        </div>
 
-          <div className="ovis-tonal-well inline-flex items-center gap-1 rounded-xl p-1">
+        <div className="ovis-tonal-well order-3 flex w-full items-center gap-1 rounded-xl p-1 @min-[38rem]/fleet:order-none @min-[38rem]/fleet:w-auto">
+          {CONFIG_TABS.map(({ key, label, icon: Icon }) => (
             <button
+              key={key}
               type="button"
-              onClick={() => setConfigSubTab('nodes')}
-              className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer ${
-                configSubTab === 'nodes'
-                  ? 'ovis-active-chip font-medium'
-                  : 'text-zinc-400 hover:text-zinc-100'
+              aria-pressed={configSubTab === key}
+              onClick={() => setConfigSubTab(key)}
+              className={`inline-flex h-8 flex-1 shrink-0 items-center justify-center gap-1.5 rounded-lg px-1 whitespace-nowrap text-xs @min-[24rem]/fleet:px-3 transition-colors cursor-pointer ${
+                configSubTab === key ? 'ovis-active-chip font-medium' : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
-              <Server className="h-3.5 w-3.5" />
-              <span>设备管理</span>
+              <Icon className="size-4" />
+              <span>{label}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setConfigSubTab('skills')}
-              className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer ${
-                configSubTab === 'skills'
-                  ? 'ovis-active-chip font-medium'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Skill 库</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfigSubTab('deploy')}
-              className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer ${
-                configSubTab === 'deploy'
-                  ? 'ovis-active-chip font-medium'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              <Rocket className="h-3.5 w-3.5" />
-              <span>预览与发布</span>
-            </button>
-          </div>
+          ))}
         </div>
 
         {configSubTab === 'nodes' && (
-          <Button size="sm" variant="primary" onClick={onOpenConnect} aria-label="连接新设备" title="连接新设备">
-            <PlugZap className="h-3.5 w-3.5" />
+          <Button size="sm" variant="primary" className="ml-auto h-8" onClick={onOpenConnect} aria-label="连接新设备" title="连接新设备">
+            <PlugZap className="size-4" />连接设备
           </Button>
         )}
       </div>
@@ -285,10 +267,10 @@ export const FleetPage = memo(function FleetPage({
           ].map((stat, i) => (
             <div
               key={stat.label}
-              className={`px-5 py-4 ${i > 0 ? 'ovis-metric-sep' : ''}`}
+              className={`px-3 py-3 @min-[32rem]/fleet:px-5 @min-[32rem]/fleet:py-4 ${i > 0 ? 'ovis-metric-sep' : ''}`}
             >
               <div className="text-[11.5px] font-medium text-zinc-500">{stat.label}</div>
-              <div className={`font-mono-code mt-1.5 text-[22px] font-medium tracking-tight tabular-nums ${stat.accent}`}>
+              <div className={`font-mono-code mt-1 text-lg @min-[32rem]/fleet:text-[22px] font-medium tracking-tight tabular-nums ${stat.accent}`}>
                 {stat.value}
               </div>
             </div>
@@ -300,10 +282,9 @@ export const FleetPage = memo(function FleetPage({
         <EmptyState
           icon={<Cpu className="h-5 w-5" />}
           title="尚未连接任何设备"
-          description="点击下方按钮，输入 user@IP 即可一键接入你的 EasyTier 服务器与边缘工作台。"
           action={
             <Button variant="primary" onClick={onOpenConnect} aria-label="连接第一台设备" title="连接第一台设备">
-              <PlugZap className="h-3.5 w-3.5" />
+              <PlugZap className="size-4" />连接设备
             </Button>
           }
         />
@@ -336,7 +317,7 @@ export const FleetPage = memo(function FleetPage({
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.22, delay: idx * 0.04 }}
               >
-                <div className="ovis-tonal-card ovis-tonal-card-interactive flex h-full flex-col justify-between gap-4 rounded-2xl p-5">
+                <div className="ovis-tonal-card flex h-full min-w-0 flex-col justify-between gap-4 rounded-2xl p-4 @min-[32rem]/fleet:p-5">
                   <div className="space-y-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
@@ -361,7 +342,7 @@ export const FleetPage = memo(function FleetPage({
                                   setRenamingNodeId(node.id);
                                   setRenameDraft(node.name);
                                 }}
-                                className="truncate text-[14.5px] font-semibold text-zinc-100 cursor-text"
+                                className="truncate text-[15px] font-semibold text-zinc-100 cursor-text"
                                 title="双击或点击右侧图标重命名设备"
                               >
                                 {node.name}
@@ -376,22 +357,17 @@ export const FleetPage = memo(function FleetPage({
                                 }}
                                 className="shrink-0 rounded-md p-1 text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
                               >
-                                <Pencil className="h-3 w-3" />
+                                <Pencil className="size-3.5" />
                               </button>
                             </>
                           )}
-                          {node.status !== 'online' && (
-                            <span
-                              className={`shrink-0 text-[11px] font-medium ${
-                                node.status === 'degraded' ? 'text-amber-400' : 'text-red-400'
-                              }`}
-                            >
-                              {node.status === 'degraded' ? '异常' : '离线'}
-                            </span>
-                          )}
                         </div>
-                        <div className="mt-0.5 truncate text-[12px] text-zinc-500">
-                          {node.host}
+                        <div className="mt-1 flex items-center gap-2 text-xs text-zinc-500">
+                          <span className="inline-flex shrink-0 items-center gap-1.5">
+                            <span className={`size-1.5 rounded-full ${node.status === 'online' ? 'bg-emerald-400' : node.status === 'degraded' ? 'bg-amber-400' : 'bg-red-400'}`} />
+                            {node.status === 'online' ? '在线' : node.status === 'degraded' ? '异常' : '离线'}
+                          </span>
+                          <span className="truncate" title={node.host}>{node.host}</span>
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
@@ -407,8 +383,6 @@ export const FleetPage = memo(function FleetPage({
                           <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-amber-400">
                             <ShieldAlert className="h-3.5 w-3.5" /> 低内存
                           </span>
-                        ) : !node.isolated ? (
-                          <span className="shrink-0 text-[11px] text-zinc-500">在线</span>
                         ) : null}
                       </div>
                     </div>
@@ -424,7 +398,7 @@ export const FleetPage = memo(function FleetPage({
                       <div className="meter-track h-1.5 w-full overflow-hidden rounded-full">
                         <div className={`h-full rounded-full transition-all duration-300 ${barColor}`} style={{ width: `${usedPct}%` }} />
                       </div>
-                      <div className="flex items-center justify-between pt-0.5 text-[11.5px] text-zinc-500">
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 pt-0.5 text-[11.5px] text-zinc-500 [overflow-wrap:anywhere]">
                         <span className="tabular-nums">
                           {node.loadAvg === 'win' ? 'Windows' : `负载 ${node.loadAvg || '--'}`}
                         </span>
@@ -487,14 +461,14 @@ export const FleetPage = memo(function FleetPage({
                     </div>
 
                     {node.lastError && (
-                      <div className="font-mono-code rounded-lg border border-red-500/20 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-300">
+                      <div className="font-mono-code rounded-lg border border-red-500/20 [overflow-wrap:anywhere] bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-300">
                         {node.lastError}
                       </div>
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between border-t border-white/[0.06] pt-3">
-                    <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1 border-t border-white/[0.06] pt-3">
+                    <div className="flex flex-wrap items-center gap-1">
                       <Button
                         size="sm"
                         variant="ghost"
@@ -527,6 +501,7 @@ export const FleetPage = memo(function FleetPage({
                     </div>
                     <Button
                       size="sm"
+                      className="ml-auto"
                       aria-label={confirmDeleteId === node.id ? '确认删除设备' : '删除设备'}
                       variant={confirmDeleteId === node.id ? 'danger' : 'ghost'}
                       onClick={() => void handleDelete(node)}

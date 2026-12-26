@@ -1,5 +1,5 @@
 import { NOTE_CONTENT_LIMIT, NOTE_TITLE_LIMIT } from '@agenthub/shared';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { HubStore } from '../db/store.js';
 
@@ -14,13 +14,17 @@ export function registerWorkspaceNoteRoutes(app: FastifyInstance, store: HubStor
   const path = '/api/workspaces/:id/notes';
   type Params = { id: string; noteId: string };
 
-  app.get<{ Params: { id: string } }>(path, async ({ params }, reply) => {
-    if (!store.getWorkspace(params.id)) return reply.code(404).send({ error: '工作区不存在' });
+  const preHandler = async ({ params }: { params: { id: string } }, reply: FastifyReply) => {
+    const workspace = store.getWorkspace(params.id);
+    if (!workspace) return reply.code(404).send({ error: '工作区不存在' });
+    if (!workspace.learning) return reply.code(403).send({ error: '请先开启工作区学习模式' });
+  };
+
+  app.get<{ Params: { id: string } }>(path, { preHandler }, async ({ params }) => {
     return { notes: store.listWorkspaceNotes(params.id) };
   });
 
-  app.put<{ Params: Params }>(path + '/:noteId', async ({ params: { id, noteId }, body }, reply) => {
-    if (!store.getWorkspace(id)) return reply.code(404).send({ error: '工作区不存在' });
+  app.put<{ Params: Params }>(path + '/:noteId', { preHandler }, async ({ params: { id, noteId }, body }, reply) => {
     const parsed = noteInput.safeParse(body);
     if (!/^[a-zA-Z0-9_-]{1,80}$/.test(noteId) || !parsed.success) {
       return reply.code(400).send({ error: '笔记格式或长度有误' });
@@ -34,8 +38,7 @@ export function registerWorkspaceNoteRoutes(app: FastifyInstance, store: HubStor
   });
 
   app.delete<{ Params: Params; Querystring: { version?: string } }>(
-    path + '/:noteId', async ({ params: { id, noteId }, query }, reply) => {
-      if (!store.getWorkspace(id)) return reply.code(404).send({ error: '工作区不存在' });
+    path + '/:noteId', { preHandler }, async ({ params: { id, noteId }, query }, reply) => {
       const version = Number(query.version);
       if (!Number.isSafeInteger(version) || version < 1) return reply.code(400).send({ error: '笔记版本无效' });
       if (!store.deleteWorkspaceNote(id, noteId, version)) return reply.code(409).send(conflict);

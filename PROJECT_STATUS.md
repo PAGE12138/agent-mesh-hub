@@ -811,3 +811,18 @@ agent-mesh-hub/
 - 新增 `packages/web/src/lib/chat-delivery.ts`，更新 `packages/web/src/{store.ts,pages/ChatPage.tsx}`、`packages/server/src/routes/api.ts`、服务端 chat-lifecycle 和前端 chat-queues 测试、README、HANDOFF 与本日志。主输入框和排队消息在发送前保留请求编号，刷新后可手动确认。工作区模式变化时暂停，主控忙碌时仅在确认有运行中回复后等待自动续发。保留并行学习与主题改动。
 - 隔离容器 Node 22.24.0 三包源码映射 no-emit、空白检查通过。全仓串行源码回归 169/171 通过，0 失败，缺 Python 3 跳过 2 项。仅叠加本批代码的 `6d93d7e` 快照通过三包 no-emit 和 41/41 相关测试。Chromium、临时 SQLite 和模拟执行器验证响应丢失后原样重试只执行一次，模式冲突 700 ms 内请求 4 → 1，深浅主题刷新、保留新稿和慢请求顺序通过。双标签页有无 Web Locks 各 6/6。
 - 主对话去重随对应消息及默认 7 天维护窗口保留。复现重启后待回传意图丢失，测得万条协同目录约 2.95 MB。后续优先级和验收条件见 HANDOFF 第 4 节。未访问运行库或其他设备，未进行生产构建、部署、重启或推送，实机验收待 Hub。
+
+### 2026-12-26 | Codex (GPT-6) | 日月从屏幕中心展开新主题
+- 更新 `packages/web/src/App.tsx` 和 `packages/web/src/index.css`。通过 View Transitions 保留圆外旧画面，白色太阳或石墨色月亮在中央出现，圆内直接显示目标主题。移除整屏着色和定时清理，处理连点与浏览器跳过动画，开启减少动态效果或缺少 API 时直接切换。
+- 隔离容器前端源码映射 `tsc --noEmit`、前端串行回归 66/66、`git diff --check` 通过。Chromium 在 1440×900、360×800、320×568 双向各取 9 帧，核对中心图形、圆内外和四角换色顺序。连点、跳过、减少动态效果、无 API、刷新记忆复测通过。
+- 本地模拟对话预览 `dist/ovis-theme-transition.webp` 已解码抽检，未纳入版本库。未执行 Hub 生产构建、部署或真机验证。
+
+### 2026-12-26 | Codex (GPT-6) | 聊天工作区与设备页视觉和交互复查
+- 更新 `packages/web/src/{App.tsx,index.css,pages/{ChatPage,FleetPage}.tsx,components/{ConversationRow,ChatMessageBlocks,AgentPickerPopover,FolderPickerPopover,ModelPickerPopover,ReasoningEffortPopover,AgyQuotaPopover,ui/primitives}.tsx}`。调整图标、选中态、分组、卡片、输入区与窄屏换行。修复隐藏按钮占用标题宽度、行内按键误选对话、设备同时显示在线与离线。
+- 容器前端源码映射 tsc --noEmit、串行测试 66/66、git diff --check 通过。Chromium 双主题聊天 7 种宽度、设备页 8 种宽度，检测范围 320–1440px。长目录窄屏顶栏 119 → 87px，桌面样例标题 123 → 195px。三种设备状态、键盘与模拟触摸、菜单、输入法、附件、草稿、协同重试和日月扩散抽帧均通过。
+- `dist/ovis-layout.html` 为模拟数据离线静态预览，未纳入版本库。容器缺少中文字体，实际中文排版、真机和 Hub 生产构建仍待确认。未访问运行库、部署、重启或推送。
+
+### 2026-12-26 | Codex (GPT-6) | 学习工作区笔记与答题区移入右上角工具菜单
+- 续接现有改动，更新 `packages/web/src/{App.tsx,pages/ChatPage.tsx,components/{ChatToolsMenu,WorkspaceNotes}.tsx,lib/{use-popover-bounds,workspace-notes}.ts}`、`packages/server/src/{routes/workspace-notes,learning/engine}.ts`、前后端 workspace-notes 测试、前端 chat-pages 和 lazy-loading 测试、README、docs/learning.md 与 HANDOFF。笔记与答题入口只在学习工作区显示，笔记接口同步检查学习模式。修复另一客户端关闭学习模式后窗口未收起、自动保存报 403 的问题。
+- 隔离容器三包源码映射 tsc --noEmit 通过。串行全仓回归 174 项，172 通过、0 失败、2 项因缺少 Python 3 跳过。Chromium 配合临时库和模拟数据通过双主题 320–1440px、菜单定位、键盘导航、模式切换、笔记保存和草稿恢复。学习文档 34 个相对链接和 git diff --check 通过。
+- 已保存笔记在关闭学习模式后保留，被打断的未保存笔记仅驻当前页面。保留原有主题及设备页改动。未执行生产构建、部署、重启或推送。真机和 Python 运行待 Linux Hub 验收。

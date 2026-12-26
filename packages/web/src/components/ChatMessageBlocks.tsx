@@ -120,11 +120,11 @@ export function ActionIconBtn({
         type="button"
         aria-label={label}
         onClick={onClick}
-        className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/[0.07] hover:text-zinc-200 cursor-pointer active:scale-95"
+        className="flex size-7 shrink-0 items-center justify-center whitespace-nowrap rounded-lg text-zinc-500 [&>svg]:size-3.5 transition-colors hover:bg-white/[0.07] hover:text-zinc-200 cursor-pointer active:scale-95"
       >
         {icon}
       </button>
-      <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-white/[0.1] bg-[#141418]/95 px-2 py-0.5 text-[11px] font-medium text-zinc-200 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover/tip:opacity-100">
+      <span aria-hidden="true" className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-white/[0.1] bg-[#141418]/95 px-2 py-0.5 text-[11px] font-medium text-zinc-200 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover/tip:opacity-100 group-has-[:focus-visible]/tip:opacity-100">
         {label}
       </span>
     </div>
@@ -373,7 +373,7 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
         )}
 
         {msg.status !== 'streaming' && (
-          <div className="mt-2 flex flex-wrap items-center gap-1 opacity-70 transition-opacity group-hover:opacity-100">
+          <div className="mt-2 flex flex-wrap items-center gap-1 opacity-80 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
             {msg.content && (
               <ActionIconBtn
                 icon={copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}

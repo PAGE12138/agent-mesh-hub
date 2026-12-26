@@ -74,8 +74,8 @@ export function ReasoningEffortPopover({
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         title="设置当前对话的思考推理强度"
-        className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 text-xs transition-colors cursor-pointer ${
-          compact ? 'h-7 rounded-lg px-2' : 'h-8 rounded-xl px-2.5'
+        className={`inline-flex shrink-0 whitespace-nowrap items-center text-xs transition-colors cursor-pointer ${
+          compact ? 'h-8 gap-1 rounded-lg px-1.5' : 'h-8 gap-1.5 rounded-xl px-2.5'
         } ${
           isActive
             ? 'bg-sky-400/15 text-sky-300'
@@ -84,7 +84,7 @@ export function ReasoningEffortPopover({
               : 'ovis-pill-surface text-zinc-300 hover:text-zinc-100'
         }`}
       >
-        <Brain className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-sky-400' : 'text-zinc-400'}`} />
+        <Brain className={`size-4 shrink-0 ${isActive ? 'text-sky-400' : 'text-zinc-400'}`} />
         {!compact && <span>{isActive ? `思考 · ${current.shortLabel}` : '思考'}</span>}
         <ChevronDown className={`h-3 w-3 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>

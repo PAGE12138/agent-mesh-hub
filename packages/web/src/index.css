@@ -113,67 +113,65 @@
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    transition: background-color 0.18s ease, color 0.18s ease;
   }
 
-  .theme-transition {
+  .theme-symbol { display: none; }
+
+  /* Keep the old page intact outside the circle. Inside, show the final colors immediately. */
+  html.theme-reveal,
+  html.theme-reveal * {
+    transition: none !important;
+  }
+
+  html.theme-reveal .theme-symbol {
+    display: block;
     position: fixed;
     inset: 0;
-    z-index: 100;
-    display: grid;
-    place-items: center;
+    margin: auto;
+    width: clamp(56px, 8vmin, 76px);
+    height: auto;
+    color: var(--ovis-canvas);
     pointer-events: none;
-    overflow: hidden;
-    animation: theme-transition-fade 720ms var(--ovis-ease-out) both;
+    view-transition-name: theme-symbol;
   }
 
-  .theme-transition::before {
-    content: '';
-    position: absolute;
-    width: 8vmax;
-    height: 8vmax;
-    border-radius: 999px;
-    animation: theme-transition-wipe 720ms var(--ovis-ease-out) both;
+  html.theme-reveal::view-transition {
+    --reveal-duration: 800ms;
+    pointer-events: none;
   }
 
-  .theme-transition-light { background: rgba(255, 248, 226, 0.36); }
-  .theme-transition-light::before {
-    background: radial-gradient(circle, #fff9df 0 18%, #ffe7a3 42%, rgba(255, 221, 145, 0.5) 64%, rgba(255, 221, 145, 0) 72%);
-    box-shadow: 0 0 80px 22px rgba(255, 208, 98, 0.3);
+  html.theme-reveal::view-transition-group(root),
+  html.theme-reveal::view-transition-old(root),
+  html.theme-reveal::view-transition-group(theme-symbol) {
+    animation: none;
+    mix-blend-mode: normal;
   }
-  .theme-transition-dark { background: rgba(18, 20, 25, 0.38); }
-  .theme-transition-dark::before {
-    background: radial-gradient(circle, #e7eaf4 0 15%, #9aa4be 34%, rgba(75, 85, 110, 0.7) 60%, rgba(40, 44, 58, 0) 72%);
-    box-shadow: 0 0 80px 24px rgba(131, 146, 184, 0.24);
+
+  html.theme-reveal::view-transition-new(root) {
+    mix-blend-mode: normal;
+    animation: theme-expand var(--reveal-duration) cubic-bezier(0.38, 0, 0.54, 1) both;
   }
-  .theme-transition-icon {
-    position: relative;
+
+  html.theme-reveal::view-transition-group(theme-symbol) {
     z-index: 1;
-    width: 2.1rem;
-    height: 2.1rem;
-    animation: theme-transition-icon 720ms var(--ovis-ease-out) both;
-  }
-  .theme-transition-light .theme-transition-icon { color: #f59e0b; }
-  .theme-transition-dark .theme-transition-icon { color: #dbe4ff; }
-  @keyframes theme-transition-wipe {
-    from { transform: scale(0.12); opacity: 0.95; }
-    to { transform: scale(24); opacity: 0; }
-  }
-  @keyframes theme-transition-icon {
-    0% { transform: scale(0.7); opacity: 0; }
-    18% { transform: scale(1); opacity: 1; }
-    60% { transform: scale(1.04); opacity: 1; }
-    100% { transform: scale(0.8); opacity: 0; }
-  }
-  @keyframes theme-transition-fade {
-    0%, 72% { opacity: 1; }
-    100% { opacity: 0; }
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .theme-transition,
-    .theme-transition::before,
-    .theme-transition-icon { animation-duration: 1ms; }
+  html.theme-reveal::view-transition-new(theme-symbol) {
+    mix-blend-mode: normal;
+    animation: theme-symbol var(--reveal-duration) ease-out both;
+  }
+
+  @keyframes theme-expand {
+    0%, 24% { clip-path: circle(0% at center); }
+    /* Circle percentages use the normalized diagonal. 71% reaches all four corners. */
+    100% { clip-path: circle(71% at center); }
+  }
+
+  @keyframes theme-symbol {
+    0% { transform: scale(0.45); opacity: 0; }
+    15% { transform: scale(1); opacity: 1; }
+    29% { transform: scale(1.05); opacity: 1; }
+    41%, 100% { transform: scale(1.25); opacity: 0; }
   }
 
   html[data-theme="light"],
@@ -226,6 +224,47 @@ html[data-theme="light"] .ambient-mesh {
   background-image: none !important;
 }
 
+.ovis-rail { background-color: var(--ovis-rail); }
+
+.ovis-search {
+  background-color: var(--ovis-well);
+  border: 1px solid var(--ovis-divider);
+  transition: border-color 150ms, box-shadow 150ms;
+}
+.ovis-search:focus-within {
+  border-color: var(--ovis-composer-border-focus);
+  box-shadow: 0 0 0 3px var(--ovis-selection-bg);
+}
+.ovis-search input:focus-visible { outline: none; }
+
+.ovis-rail .lucide,
+.ovis-header .lucide,
+.ovis-composer .lucide {
+  stroke-width: 1.8;
+}
+
+.ovis-chat-row[aria-current]::before {
+  content: '';
+  position: absolute;
+  inset: 28% auto 28% 0;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--ovis-active-bar);
+}
+.ovis-row-actions { margin-right: -4px; }
+@media (hover: hover) and (pointer: fine) {
+  /* Give the title its full column until the actions can be used. */
+  .ovis-chat-row:not(:hover, :focus-within) .ovis-row-actions {
+    position: absolute;
+    right: 10px;
+    pointer-events: none;
+  }
+}
+@media (hover: none), (pointer: coarse) {
+  .ovis-row-actions { opacity: 1; }
+  .ovis-row-actions button { padding: 5px; }
+}
+
 /* Signature Crafted Component Surfaces (lightweight compositor-friendly — zero heavy stacked blur) */
 .ovis-header {
   background-color: var(--ovis-header);
@@ -234,13 +273,10 @@ html[data-theme="light"] .ambient-mesh {
 }
 
 .ovis-composer {
-  background-color: #121216;
+  background-color: var(--ovis-composer-bg);
   border: 1px solid var(--ovis-composer-border);
   box-shadow: var(--ovis-composer-shadow);
   transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
-}
-html[data-theme="light"] .ovis-composer {
-  background-color: #ffffff;
 }
 
 .ovis-composer:focus-within {
@@ -255,14 +291,23 @@ html[data-theme="light"] .ovis-composer {
   transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.18s ease, transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.ovis-surface-card-interactive:hover {
+.ovis-starter-icon {
+  color: var(--ovis-active-bar);
+  background-color: color-mix(in srgb, currentColor 11%, transparent);
+}
+.ovis-surface-card:nth-child(2) .ovis-starter-icon { color: #b8a2ff; }
+.ovis-surface-card:nth-child(3) .ovis-starter-icon { color: #5ed5ba; }
+html[data-theme="light"] .ovis-surface-card:nth-child(2) .ovis-starter-icon { color: #7043bf; }
+html[data-theme="light"] .ovis-surface-card:nth-child(3) .ovis-starter-icon { color: #087561; }
+
+.ovis-surface-card-interactive:enabled:hover {
   background-color: var(--ovis-card-hover-bg);
   border-color: var(--ovis-card-hover-border);
   box-shadow: 0 12px 28px -12px rgba(0, 0, 0, 0.24);
   transform: translateY(-2px);
 }
 
-html[data-theme="light"] .ovis-surface-card-interactive:hover {
+html[data-theme="light"] .ovis-surface-card-interactive:enabled:hover {
   box-shadow: 0 12px 28px -12px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.04);
 }
 
@@ -352,10 +397,11 @@ html[data-theme="light"] .ovis-tonal-card-interactive:hover {
   border: 0;
   transition: background-color 0.14s ease, color 0.14s ease, transform 0.1s var(--ovis-ease-out);
 }
-.ovis-ghost-pill:hover {
+.ovis-ghost-pill[aria-expanded="true"],
+.ovis-ghost-pill:enabled:hover {
   background-color: var(--ovis-tonal);
 }
-.ovis-ghost-pill:active {
+.ovis-ghost-pill:enabled:active {
   transform: scale(0.97);
 }
 
@@ -543,6 +589,7 @@ html[data-theme="light"] .ovis-turn-flash {
   .ovis-accordion-inner,
   .ovis-tonal-card,
   .ovis-surface-card,
+  .ovis-surface-card-interactive:enabled:hover,
   .ovis-pill-surface {
     transition: none !important;
     transform: none !important;
@@ -993,11 +1040,11 @@ html[data-theme="light"] .text-sky-400\/80 { color: #1d4ed8 !important; }
 html[data-theme="light"] .bg-sky-400 { background-color: #2563eb !important; }
 
 .chat-unread-ring {
-  border: 1.5px solid rgba(56, 189, 248, 0.82);
+  box-shadow: inset 0 0 0 1.5px rgba(56, 189, 248, 0.82);
   background-color: rgba(56, 189, 248, 0.07);
 }
 html[data-theme="light"] .chat-unread-ring {
-  border: 1.5px solid rgba(37, 99, 235, 0.72) !important;
+  box-shadow: inset 0 0 0 1.5px rgba(37, 99, 235, 0.72);
   background-color: rgba(37, 99, 235, 0.06) !important;
 }
 

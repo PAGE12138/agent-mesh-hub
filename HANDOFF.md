@@ -2,13 +2,17 @@
 
 ## 1. 当前总目标与验收标准
 
+**2026-12-26 右上角工具菜单，隔离验证完成。** 从聊天页右上角「工具」下拉选择「工作区笔记」和「Python 答题区」，本地课程使用「答题区」。这两类入口仅在学习工作区出现。移除左栏笔记和输入框下的 Python 入口，关闭学习模式保留已存笔记。
+
+**2026-12-26 前端视觉复查，隔离验证完成。** 主题从中央日月连续展开，聊天、侧栏和设备页在深浅主题下层级清晰，桌面、窄屏和触屏常用操作可用。
+
 **2026-12-26 主对话发送可靠性，隔离验证完成。** 主输入框发送和排队追加共用请求编号去重。响应丢失或发送中刷新后，原样重试只产生一轮，保留下一条草稿。模式冲突暂停，队首未确认或已暂停时，后续消息按顺序等待。
 
 **2026-12-26 学习区体验复查。** 本地课程可续答、对照预测与样例、区分未答和跳过并补答。设备学习能返回自由练习。
 
 **2026-12-26 前端四项修复与协同增量传输。** 中文输入法选词不触发发送，慢上传不阻塞其他对话且不超 10 个附件，窄屏菜单完整可用，刷新能恢复本标签页的追问及重试状态。第 4 节协同增量目标为 256 帧传输量降低至少 90%，同时兼容旧客户端。以下保留历史交接。
 
-**2026-12-26 工作区笔记，隔离验证完成。** 普通和学习工作区从左栏笔记本图标打开独立笔记，可新建、搜索、编辑、删除。切换笔记和关窗前完成保存，跨标签页编辑冲突时保留草稿。移除含笔记的工作区需额外确认，已有对话保留。
+**2026-12-26 工作区笔记，历史记录。** 初版的左栏入口已移至学习工作区的「工具」菜单。支持新建、搜索、编辑、删除。切换笔记和关窗前完成保存，跨标签页编辑冲突时保留草稿。移除含笔记的工作区需额外确认，已有对话保留。
 
 **2026-12-26 协同历史分页与检索。** 本批聚焦第 4 节第 3 项。在当前对话按页浏览并跨页搜索历史，时间戳相同的记录不重不漏，刷新、断线重连以及大量其他对话更新后仍能找到、取消活动任务。
 
@@ -27,6 +31,10 @@
 逐项处理 `7141eb4` 前后端检查报告的 12 组问题，以历史和草稿无损、运行与回传可控、设备并发受限、连接及时回收、长对话切换无位移且有性能复测、构建与回归通过并推送 GitHub 为验收标准。
 
 ## 2. 已完成改动清单
+
+**右上角工具菜单。** `packages/web/src/App.tsx` 移除侧栏入口，`pages/ChatPage.tsx` 按当前工作区和对话控制笔记与答题面板，`components/ChatToolsMenu.tsx` 分组显示学习和常规工具，`lib/use-popover-bounds.ts` 增加右对齐。 `components/WorkspaceNotes.tsx` 和 `lib/workspace-notes.ts` 通过 suspend 保留被打断的草稿。`packages/server/src/routes/workspace-notes.ts` 的 preHandler 检查学习开关，`learning/engine.ts` 更新导师指引。另改前后端 workspace-notes 测试、前端 chat-pages 和 lazy-loading 测试、README、docs/learning.md 与交接记录。
+
+**主题与布局。** 修改 packages/web/src 下 App.tsx 的 triggerThemeToggle 和侧栏、index.css 的 theme-reveal 及主题表面、pages/{ChatPage,FleetPage}.tsx 的欢迎区、输入区和设备状态，以及 components 下 ConversationRow、ChatMessageBlocks、AgentPickerPopover、FolderPickerPopover、ModelPickerPopover、ReasoningEffortPopover、AgyQuotaPopover、ui/primitives。详见 PROJECT_STATUS.md 末两条。
 
 **主对话发送，基线 `6d93d7e`。** 新增 `packages/web/src/lib/chat-delivery.ts` 的 submitChatMessage、dispatchQueueHead、sendItem 和 composeOutgoingContent。发送前将原始内容、附件、目标和请求编号保存在现有队列中。更新 `packages/web/src/store.ts` 的 awaitingConfirmation、sendingByChat 和 restoreQueuedDraft，以及 `packages/web/src/pages/ChatPage.tsx` 的 handleSend、队首派发和重试入口。`packages/server/src/routes/api.ts` 为对话忙碌和工作区模式变化分别返回 CHAT_BUSY、WORKSPACE_MODE_CHANGED。补充 `packages/server/test/chat-lifecycle.test.mjs`、`packages/web/test/chat-queues.test.mjs`、README 及两份交接记录。保留其他工作中的学习区、App 和主题改动。
 
@@ -151,6 +159,10 @@
 
 ## 3. 已运行验证与真实结果
 
+**右上角工具菜单。** 隔离容器内 `bash .git/ovis-history/check.sh` 三包源码检查通过，`bash .git/ovis-tools/run.sh --test --test-concurrency=1 --test-reporter=spec packages/{server,web}/test/*.test.mjs` 共 174 项，172 通过，0 失败，缺 Python 3 跳过 2 项。此前从另一客户端关闭学习模式后笔记仍显示，自动保存收到 403。修复后 .git/ovis-tools 下 flow.mjs、ui.mjs 和 menu-check.mjs 通过，覆盖工作区切换、关闭和恢复学习模式、草稿、键盘导航、长名称和双主题 320–1440px 布局。使用 Chromium、内存 SQLite 和模拟数据。
+
+**主题与布局。** 前端源码映射 tsc --noEmit、串行回归 66/66、空白检查通过。Chromium 双主题抽帧、320–1440px 布局、触摸模拟、键盘、设备三态和菜单通过。模拟预览在 dist/ovis-layout.html 和 dist/ovis-theme-transition.webp，后者拍摄于布局调整之前。
+
 **主对话发送。** Node 22.24.0，`bash .git/ovis-history/check.sh` 三包源码映射 no-emit 通过，`bash .git/ovis-delivery/run.sh --test --test-reporter=spec --test-concurrency=1 packages/{server,web}/test/*.test.mjs` 共 171 项，169 通过、0 失败，2 项缺 Python 3 跳过。聊天生命周期及队列 41/41 通过。使用内存 SQLite、模拟执行器和 Chromium。丢失成功响应后重试，模拟执行和用户消息各从 2 次降到 1 次。工作区模式不符在 700 ms 内从 4 次 POST 变为 1 次并暂停。深色 1440×900 和浅色 320×660 通过发送前后刷新、新稿保留、忽略、切换对话与慢请求顺序验证。首次慢请求脚本在队列尚未消费时提前断言，改为等待实际队列和运行状态均清空后两种主题通过。双标签页启用和禁用 Web Locks 各 6/6。临时脚本存放在本容器 `.git/ovis-delivery/`，不入库。
 
 **2026-12-26 学习区体验复查。** 三包源码映射 tsc --noEmit 通过。首次测试因 Vite 已关闭报 transport was disconnected，调整测试模块加载顺序后练习测试 6/6，串行全仓 163/165 通过，0 失败、2 项因缺 Python 3 跳过。Chromium 深浅主题、临时课程和模拟导师跑通继续练习、提示、改错重交、切题、手机刷新、跳过补答和交卷。
@@ -223,6 +235,10 @@
 
 ## 4. 未完成事项与下一步第一条指令
 
+**右上角工具菜单。** 本次隔离验证结束。后续在获准的 Hub 独立目录先执行 `git status -sb`，确认包含新增的 ChatToolsMenu.tsx，再按下方标准流程构建并复查真实手机及 Python。无需重复历史任务。
+
+**主题与布局。** 容器内已完成。后续如需发布，先在授权的 Hub 独立工作目录核对 git status -sb，再构建前端并复查真实手机与中文字体。下方历史任务独立保留。
+
 **2026-12-26 核心功能优化建议。** 本批主对话发送已完成容器验证，后续每次选一项独立验证。真实设备与生产构建留给获准的 Hub 独立目录。
 
 1. 优先复现「主控忙碌 → 回传已排队 → 重开库」。在临时库中，已完成的协同结果仍在，重建服务后等待 1.75 秒未回传，手动补发一次成功。检查 `routes/api.ts` 的 pendingPrimaryHandoffs 和 `db/store.ts` 的 hasPrimaryHandoff。建议只持久化待回传的意图，重启后提示确认，停止、回滚或删除时清理。验收时确认无重复执行、无自动重放远端任务。
@@ -267,6 +283,10 @@
 3. 将 Hub 构建及回归结果追加到 `PROJECT_STATUS.md`，更新交接状态。
 
 ## 5. 关键约束与已排雷结论
+
+**右上角工具菜单。** 普通工作区笔记接口返回 403，重新开启学习模式即可访问已保存笔记。若另一客户端关闭学习模式，未保存的笔记仅保留在当前页面内存，刷新前需重新开启并打开笔记。设备 Python 按对话作答，本地课程按练习和测评作答。此次未构建生产包、部署、重启、推送或访问设备及运行库。
+
+**主题与布局。** 减少动态效果或缺少 View Transitions API 时直接换色。容器只有 Open Sans，静态预览使用打开页面的设备字体。未运行生产构建、部署或推送。
 
 **主对话发送。** 普通输入框与队列使用原有 SQLite message_requests。默认维护会清理超过 7 天的编号，回滚删除对应消息也会清掉编号。用户显式重试前应核对旧记录。未启用 Web Locks 时多个标签页仍可能提交同编号的请求。浏览器存储不可用时只保留内存副本。本轮未改学习快捷操作、手动重新生成或 SSH 断线后的执行策略，未运行 Hub 构建、连接设备、部署或推送。
 

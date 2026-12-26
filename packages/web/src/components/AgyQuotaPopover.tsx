@@ -122,7 +122,7 @@ export function AgyQuotaPopover({
         onClick={() => setOpen((v) => !v)}
         className={
           compact
-            ? 'ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer'
+            ? 'ovis-ghost-pill inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer'
             : 'ovis-pill-surface inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 text-xs text-zinc-300 cursor-pointer'
         }
       >

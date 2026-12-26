@@ -439,6 +439,11 @@ test('chat popovers stay inside the visible stage on narrow screens and with the
   const folder = { left: 233, right: 336, top: 8, bottom: 40 };
   const model = { left: 166, right: 211, top: 689, bottom: 717 };
   assert.equal(folder.left + popoverPosition(folder, phone, 344, 'bottom').left, 8);
+  const tools = { left: 284, right: 348, top: 12, bottom: 44 };
+  const menu = popoverPosition(tools, phone, 224, 'bottom-end');
+  assert.equal(tools.left + menu.left + 224, tools.right);
+  assert.equal(menu.maxHeight, phone.bottom - tools.bottom - 8);
+  assert.equal(tools.left + popoverPosition(tools, phone, 344, 'bottom-end').left, phone.left);
   assert.equal(model.left + popoverPosition(model, phone, 320, 'top').left, 8);
   const keyboard = popoverPosition(model, { ...phone, bottom: 408 }, 320, 'top');
   assert.equal(model.top - keyboard.shift, 408);

@@ -35,6 +35,43 @@ test('a long paste is kept intact and blocks saving until shortened', async t =>
   assert.match(editor.store.getState().error, /不能超过/);
 });
 
+test('a learning mode change only restores the unsaved draft in the original workspace', async t => {
+  t.mock.method(api, 'listWorkspaceNotes', async () => ({ notes: [saved] }));
+  const editor = createWorkspaceNotes('course');
+  await editor.load();
+  editor.edit({ content: 'unfinished' });
+  editor.suspend();
+
+  const other = createWorkspaceNotes('different-course');
+  await other.load();
+  assert.equal(other.store.getState().draft, saved);
+  const resumed = createWorkspaceNotes('course');
+  await resumed.load();
+  assert.equal(resumed.store.getState().draft.content, 'unfinished');
+  assert.equal(hasChanges(resumed.store.getState()), true);
+
+  resumed.discard();
+  resumed.suspend();
+  const reopened = createWorkspaceNotes('course');
+  await reopened.load();
+  assert.equal(reopened.store.getState().draft, saved);
+});
+
+test('resuming after a save reached the server adopts the stored version without another write', async t => {
+  let notes = [];
+  t.mock.method(api, 'listWorkspaceNotes', async () => ({ notes }));
+  const editor = createWorkspaceNotes('switch-during-save');
+  await editor.load();
+  editor.edit({ title: '草稿', content: '新内容' });
+  editor.suspend();
+  notes = [{ ...editor.store.getState().draft, version: 1, updatedAt: 100 }];
+  const resumed = createWorkspaceNotes('switch-during-save');
+  await resumed.load();
+  assert.equal(resumed.store.getState().draft, notes[0]);
+  assert.equal(hasChanges(resumed.store.getState()), false);
+  resumed.suspend();
+});
+
 test('switching while saving flushes newer typing using the returned version and the same note ID', async t => {
   const gate = Promise.withResolvers();
   const writes = [];

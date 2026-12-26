@@ -1,6 +1,7 @@
 import { createDelegationDecoder, createMessageDecoder, LOCAL_STUDY_NODE, type WorkspaceRecord } from '@agenthub/shared';
 import { useShallow } from 'zustand/react/shallow';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { motion } from 'motion/react';
 import {
   Check,
@@ -13,7 +14,6 @@ import {
   History,
   MessageSquare,
   Moon,
-  NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
   Pin,
@@ -22,6 +22,7 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
+  SquarePen,
   Sun,
   Trash2,
   X,
@@ -29,7 +30,7 @@ import {
 import type { AgentType, ApprovalRecord, ConversationRecord, NodeCapacity, NodeRecord } from '@agenthub/shared';
 import { api } from './api';
 import { createChatEventBuffer } from './lib/chat-events';
-import { useAppStore, watchQueues, type NavTab, type ThemeMode } from './store';
+import { useAppStore, watchQueues, type NavTab } from './store';
 import { ConversationRow, type ConversationActions } from './components/ConversationRow';
 import { SheepLogo } from './components/SheepLogo';
 import { Button, Modal, ToastBanner } from './components/ui/primitives';
@@ -43,7 +44,6 @@ const QuickConnectModal = lazy(() =>
 );
 const loadRemoteHistory = () => import('./components/RemoteHistoryModal').then(m => m.RemoteHistoryModal);
 const WorkspaceModal = lazy(() => import('./components/WorkspaceModal').then((m) => ({ default: m.WorkspaceModal })));
-const loadWorkspaceNotes = () => import('./components/WorkspaceNotes').then(m => m.WorkspaceNotes);
 
 const NAV_ITEMS: { key: NavTab; label: string; icon: typeof MessageSquare }[] = [
   { key: 'chat', label: '对话', icon: MessageSquare },
@@ -97,9 +97,6 @@ export function App() {
 
   const [connectOpen, setConnectOpen] = useState(false);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
-  const [notesWorkspace, setNotesWorkspace] = useState<WorkspaceRecord | null>(null);
-  const closeNotes = useCallback(() => setNotesWorkspace(null), []);
-  const WorkspaceNotes = useDeferredPanel(!!notesWorkspace, loadWorkspaceNotes, closeNotes);
   const [historyOpen, setHistoryOpen] = useState(false);
   const RemoteHistoryModal = useDeferredPanel(historyOpen, loadRemoteHistory, setHistoryOpen);
   const [historyTarget, setHistoryTarget] = useState<{ nodeId?: string; agent?: AgentType }>({});
@@ -124,13 +121,31 @@ export function App() {
   const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
   const [removeWithNotes, setRemoveWithNotes] = useState<{ workspace: WorkspaceRecord; count: number } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [themeTransition, setThemeTransition] = useState<ThemeMode | null>(null);
-  const triggerThemeToggle = useCallback(() => {
-    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
-    setThemeTransition(next);
-    toggleTheme();
-    window.setTimeout(() => setThemeTransition(null), 720);
-  }, [theme, toggleTheme]);
+  const switchingTheme = useRef(false);
+  const ThemeSymbol = theme === 'light' ? Sun : Moon;
+  const triggerThemeToggle = useCallback(async () => {
+    if (switchingTheme.current) return;
+    if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      toggleTheme();
+      return;
+    }
+
+    switchingTheme.current = true;
+    const root = document.documentElement;
+    try {
+      const transition = document.startViewTransition(() => {
+        // Capture the old page first, then commit the new palette and symbol together.
+        root.classList.add('theme-reveal');
+        flushSync(toggleTheme);
+      });
+      // A skipped capture rejects ready, but the browser still runs the update.
+      await transition.ready.catch(() => {});
+      await transition.finished;
+    } finally {
+      root.classList.remove('theme-reveal');
+      switchingTheme.current = false;
+    }
+  }, [toggleTheme]);
   const openConnect = useCallback(() => setConnectOpen(true), []);
   const openMobileMenu = useCallback(() => setMobileMenuOpen(true), []);
   const [chatSearch, setChatSearch] = useState('');
@@ -385,7 +400,7 @@ export function App() {
 
       {/* Collapsible Frosted Left Rail (slide-over drawer on <768px mobile) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col border-r border-white/[0.06] bg-[#0c0c0f] transition-[transform,width] duration-200 ease-out select-none caret-transparent md:relative md:z-10 md:translate-x-0 md:bg-[#0c0c0f]/95 ${
+        className={`ovis-rail fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col border-r border-white/[0.06] transition-[transform,width] duration-200 ease-out select-none caret-transparent md:relative md:z-10 md:translate-x-0 ${
           mobileMenuOpen ? 'visible translate-x-0 shadow-[12px_0_40px_rgba(0,0,0,0.45)]' : 'invisible -translate-x-full md:visible'
         } ${
           sidebarCollapsed ? 'w-[276px] px-3 py-4 md:w-[64px] md:items-center md:px-2' : 'w-[276px] px-3 py-4'
@@ -412,7 +427,7 @@ export function App() {
                 title="新建对话"
                 className="ovis-pill-surface flex h-9 w-9 items-center justify-center rounded-xl text-zinc-300 hover:text-white cursor-pointer"
               >
-                <Plus className="h-4 w-4" />
+                <SquarePen className="h-4 w-4" />
               </button>
 
               <button
@@ -435,6 +450,7 @@ export function App() {
                     key={item.key}
                     type="button"
                     aria-label={item.label}
+                    aria-pressed={active}
                     onClick={() => setTab(item.key)}
                     title={item.label}
                     className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-colors cursor-pointer ${
@@ -473,7 +489,7 @@ export function App() {
         ) : (
           <>
             {/* Brand + Minimal Window Controls (De-crowded) */}
-            <div className="mb-3.5 flex items-center justify-between px-1.5">
+            <div className="mb-4 flex items-center justify-between px-1.5">
               <div className="flex items-center gap-2">
                 <SheepLogo className="h-7 w-7 shrink-0 text-zinc-100" />
                 <span className="text-[15.5px] font-semibold tracking-[-0.025em] text-zinc-100">Ovis</span>
@@ -495,9 +511,9 @@ export function App() {
                   aria-label={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
                   onClick={triggerThemeToggle}
                   title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+                  className="flex size-8 shrink-0 items-center justify-center whitespace-nowrap rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
                 >
-                  {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                  {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
                 </button>
                 <button
                   type="button"
@@ -507,15 +523,15 @@ export function App() {
                     else toggleSidebar();
                   }}
                   title="收起侧边栏"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+                  className="flex size-8 shrink-0 items-center justify-center whitespace-nowrap rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
                 >
-                  <PanelLeftClose className="h-3.5 w-3.5" />
+                  <PanelLeftClose className="size-4" />
                 </button>
               </div>
             </div>
 
         {/* Segmented Top Navigation (2 Tabs: 对话 / 设备管理) */}
-        <div className="ovis-tonal-well mb-2.5 grid grid-cols-2 gap-1 rounded-xl p-1">
+        <div className="ovis-tonal-well mb-3 grid grid-cols-2 gap-1 rounded-xl p-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = tab === item.key;
@@ -523,11 +539,12 @@ export function App() {
               <button
                 key={item.key}
                 type="button"
+                aria-pressed={active}
                 onClick={() => {
                   setTab(item.key);
                   closeMobileMenu();
                 }}
-                className={`relative flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                className={`relative flex h-8 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg text-[13px] font-medium transition-colors cursor-pointer ${
                   active ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
@@ -538,7 +555,7 @@ export function App() {
                     className="ovis-seg-pill absolute inset-0 rounded-lg"
                   />
                 )}
-                <Icon className="relative z-10 h-3.5 w-3.5" />
+                <Icon className="relative z-10 size-4" />
                 <span className="relative z-10">{item.label}</span>
               </button>
             );
@@ -546,16 +563,16 @@ export function App() {
         </div>
 
         {/* Quick Primary Actions: New Chat + Remote History */}
-        <div className="mb-2.5 flex items-center gap-1.5">
+        <div className="mb-2 flex items-center gap-2">
           <button
             type="button"
             onClick={() => {
               void createNewChat();
               closeMobileMenu();
             }}
-            className="ovis-pill-surface flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-zinc-100 cursor-pointer"
+            className="flex h-9 flex-1 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-zinc-100 px-3 text-[13px] font-medium text-zinc-950 transition-colors hover:bg-white cursor-pointer"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <SquarePen className="size-4" />
             <span>新建对话</span>
           </button>
           <button
@@ -565,23 +582,23 @@ export function App() {
               closeMobileMenu();
             }}
             title="历史对话"
-            className="ovis-pill-surface inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 cursor-pointer"
+            className="ovis-pill-surface inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-[13px] text-zinc-300 hover:text-zinc-100 cursor-pointer"
           >
-            <History className="h-3.5 w-3.5" />
+            <History className="size-4" />
             <span>历史</span>
           </button>
         </div>
 
         {/* Sidebar Conversation Search */}
-        <div className="ovis-tonal-well mb-3.5 flex items-center gap-1.5 rounded-xl px-2.5 py-1.5">
+        <div className="ovis-search mb-4 flex h-9 shrink-0 items-center gap-2 rounded-xl px-3">
           <Search className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
           <input
             type="text"
             value={chatSearch}
             onChange={(e) => setChatSearch(e.target.value)}
-            placeholder="搜索对话..."
+            placeholder="搜索对话"
             aria-label="搜索对话"
-            className="w-full bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 outline-none select-text caret-auto"
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-zinc-100 placeholder:text-zinc-500 outline-none select-text caret-auto"
           />
           {chatSearch && (
             <button
@@ -607,7 +624,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setPinnedCollapsed((v) => !v)}
-                className="mb-1.5 flex w-full items-center gap-1.5 px-2 text-left text-[11.5px] font-medium text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                className="mb-1.5 flex w-full items-center gap-1.5 px-2 text-left text-xs font-medium text-zinc-500 hover:text-zinc-300 cursor-pointer"
               >
                 {pinnedCollapsed ? (
                   <ChevronRight className="h-3 w-3 shrink-0" />
@@ -626,17 +643,19 @@ export function App() {
           {/* Workspaces Section */}
           <div>
             <div className="mb-1.5 flex items-center justify-between px-2">
-              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-zinc-500">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500">
                 <span>工作区</span>
                 {workspaces.length > 0 && <span className="tabular-nums">{workspaces.length}</span>}
               </span>
-              <button
-                type="button"
-                onClick={() => setWorkspaceModalOpen(true)}
-                className="text-[11.5px] text-zinc-400 hover:text-zinc-100 cursor-pointer"
-              >
-                + 添加
-              </button>
+              {workspaces.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceModalOpen(true)}
+                  className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100 cursor-pointer"
+                >
+                  <Plus className="size-3.5" />添加
+                </button>
+              )}
             </div>
 
             {workspaces.length === 0 ? (
@@ -696,7 +715,7 @@ export function App() {
                             <ChevronDown className="h-3 w-3 shrink-0 text-zinc-500" />
                           )}
                           {ws.learning ? <GraduationCap className="h-4 w-4 shrink-0 text-sky-400" /> :
-                            <Folder className="h-3.5 w-3.5 shrink-0 text-sky-400/80" />}
+                            <Folder className="size-4 shrink-0 text-sky-400" />}
                           <span className="truncate font-medium">{ws.name}</span>
                           {wsChats.length > 0 && !isDropOver && (
                             <span className="shrink-0 text-[11px] text-zinc-500 tabular-nums">{wsChats.length}</span>
@@ -708,18 +727,6 @@ export function App() {
                           )}
                         </button>
                         <div className="flex shrink-0 items-center gap-0.5">
-                          <button
-                            type="button"
-                            aria-label={`${ws.name} 的工作区笔记`}
-                            title="工作区笔记"
-                            className="shrink-0 whitespace-nowrap rounded p-1 text-zinc-400 transition-colors hover:bg-white/[0.1] hover:text-zinc-100 cursor-pointer"
-                            onClick={() => {
-                              setNotesWorkspace(ws);
-                              closeMobileMenu();
-                            }}
-                          >
-                            <NotebookPen className="h-3.5 w-3.5" />
-                          </button>
                           {ws.nodeId !== LOCAL_STUDY_NODE && (
                             <button
                               type="button"
@@ -827,7 +834,7 @@ export function App() {
               dragOverTarget === '__ungrouped__' ? 'ovis-drop-active p-1.5 -mx-1.5' : ''
             }`}
           >
-            <div className="mb-1.5 flex items-center justify-between px-2 text-[11.5px] font-medium text-zinc-500">
+            <div className="mb-1.5 flex items-center justify-between px-2 text-xs font-medium text-zinc-500">
               <span className="inline-flex items-center gap-1.5">
                 <span>对话</span>
                 {ungroupedChats.length > 0 && <span className="tabular-nums">{ungroupedChats.length}</span>}
@@ -849,7 +856,7 @@ export function App() {
         </div>
 
         {/* Bottom Fleet Summary & Quick Connect Action */}
-        <div className="mt-3 space-y-2 border-t border-white/[0.06] pt-3">
+        <div className="mt-3 flex shrink-0 items-center gap-2 border-t border-white/[0.06] pt-3">
           {nodes.length > 0 && (
             <button
               type="button"
@@ -860,7 +867,7 @@ export function App() {
                 setTab('fleet');
                 closeMobileMenu();
               }}
-              className="flex w-full items-center justify-between rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-200 cursor-pointer"
+              className="flex h-9 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-200 cursor-pointer"
             >
               <span className="inline-flex items-center gap-1.5">
                 <span
@@ -868,14 +875,15 @@ export function App() {
                     nodes.some((n) => n.status === 'online') ? 'bg-emerald-400' : 'bg-zinc-500'
                   }`}
                 />
+                在线
               </span>
               <span className="tabular-nums text-zinc-400">
                 {nodes.filter((n) => n.status === 'online').length} / {nodes.length}
               </span>
             </button>
           )}
-          <Button variant="secondary" size="sm" className="w-full" onClick={() => setConnectOpen(true)} aria-label="连接新设备" title="连接新设备">
-            <PlugZap className="h-3.5 w-3.5 text-sky-400" />
+          <Button variant="secondary" size="sm" className="h-9 flex-1 rounded-xl" onClick={() => setConnectOpen(true)} aria-label="连接新设备" title="连接新设备">
+            <PlugZap className="size-4 text-sky-400" />连接设备
           </Button>
         </div>
           </>
@@ -910,9 +918,6 @@ export function App() {
       </main>
 
       {tab === 'chat' && MeshDrawer && <MeshDrawer />}
-      {notesWorkspace && WorkspaceNotes && (
-        <WorkspaceNotes key={notesWorkspace.id} workspace={notesWorkspace} onClose={closeNotes} />
-      )}
       {removeWithNotes && (
         <Modal open title="移除工作区" onClose={() => setRemoveWithNotes(null)} maxWidth="max-w-sm">
           <p className="break-words text-sm leading-6 text-zinc-300">
@@ -1007,11 +1012,7 @@ export function App() {
           </div>
         );
       })()}
-      {themeTransition && (
-        <div className={`theme-transition theme-transition-${themeTransition}`} aria-hidden="true">
-          {themeTransition === 'light' ? <Sun className="theme-transition-icon" /> : <Moon className="theme-transition-icon" />}
-        </div>
-      )}
+      <ThemeSymbol className="theme-symbol" fill="currentColor" strokeWidth={1.75} aria-hidden="true" />
       <ToastBanner message={toast} />
     </div>
   );

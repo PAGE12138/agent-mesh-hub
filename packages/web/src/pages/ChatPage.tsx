@@ -4,6 +4,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUp,
+  ArrowUpRight,
   AtSign,
   BookOpen,
   ChevronDown,
@@ -14,6 +15,7 @@ import {
   GraduationCap,
   Loader2,
   Network,
+  NotebookPen,
   PanelLeftOpen,
   Paperclip,
   Play,
@@ -32,6 +34,7 @@ import { composeOutgoingContent, dispatchQueueHead, submitChatMessage } from '..
 import { uploadDraftFiles } from '../lib/draft-uploads';
 import { conversationMarkdown } from '../lib/conversation-markdown';
 import { EMPTY_DRAFT, MAX_ATTACHMENTS, restoreQueuedDraft, syncQueues, useAppStore } from '../store';
+import { ChatToolsMenu, type ChatTool } from '../components/ChatToolsMenu';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
 import { ModelPickerPopover } from '../components/ModelPickerPopover';
 import { ReasoningEffortPopover } from '../components/ReasoningEffortPopover';
@@ -47,6 +50,7 @@ import {
 import type { PreviewArtifact } from '../lib/preview-doc';
 
 const loadTerminalPanel = () => import('../components/TerminalPanel').then(m => m.TerminalPanel);
+const loadWorkspaceNotes = () => import('../components/WorkspaceNotes').then(m => m.WorkspaceNotes);
 const AgentPythonPanel = lazy(() => import('../components/AgentPythonPanel').then(m => ({ default: m.AgentPythonPanel })));
 const StudyPanel = lazy(() => import('../components/StudyPanel').then(m => ({ default: m.StudyPanel })));
 const TutorPicker = lazy(() => import('../components/TutorPicker').then(m => ({ default: m.TutorPicker })));
@@ -257,9 +261,13 @@ export const ChatPage = memo(function ChatPage({
   const selectedAgent = activeConv?.agent || draftAgent;
   const selectedModel = activeConv ? activeConv.model : draftModel;
   const selectedCwd = (activeConv ? activeConv.cwd : draftCwd).trim() || '~';
-  const selectedWorkspaceId = activeConv ? activeConv.workspaceId : draftWorkspaceId;
+  const selectedWorkspaceId = activeChatId ? activeConv?.workspaceId ?? null : draftWorkspaceId;
   const study = workspaces.find(w => w.id === selectedWorkspaceId && w.learning);
   const localStudy = study?.nodeId === LOCAL_STUDY_NODE;
+  const [notesId, setNotesId] = useState<string | null>(null);
+  const closeNotes = useCallback(() => setNotesId(null), []);
+  const notesVisible = study?.id === notesId;
+  const WorkspaceNotes = useDeferredPanel(notesVisible, loadWorkspaceNotes, closeNotes);
   const [overview, setOverview] = useState<StudyOverview | null>(null);
   const [progressOpen, setProgressOpen] = useState(false);
   const [tutorOpen, setTutorOpen] = useState(false);
@@ -273,6 +281,8 @@ export const ChatPage = memo(function ChatPage({
   const pythonVisible = !!study && !localStudy && !!activeConv && pythonChat === activeConv.id;
   const panelVisible = !!(panelOpen && localStudy && study && overview && (quizKey || exerciseKey));
   useEffect(() => {
+    setNotesId(null);
+    setPythonChat(null);
     setProgressOpen(false);
     setTutorOpen(false);
     setPanelOpen(false);
@@ -995,6 +1005,9 @@ export const ChatPage = memo(function ChatPage({
     },
   ];
 
+  const showSlashMenu = slashQuery !== null && nodes.length > 0 &&
+    (input.trimStart().startsWith('/') || filteredSlashCommands.length > 0);
+  const showMentionMenu = mentionQuery !== null && nodes.length > 0;
   const runningChatDelegations = chatDelegations.filter((d) => d.status === 'running').length;
   const hasChatDelegation = chatDelegations.length > 0;
   const pendingChatApprovals = chatApprovals.filter((a) => a.status === 'pending');
@@ -1100,9 +1113,45 @@ export const ChatPage = memo(function ChatPage({
   const terminalVisible = !localStudy && terminalOpen;
   const TerminalPanel = useDeferredPanel(terminalVisible, loadTerminalPanel, setTerminalOpen);
 
+  const studyTools: ChatTool[] = [];
+  if (study) {
+    studyTools.push({ label: '工作区笔记', icon: NotebookPen, run: () => setNotesId(study.id) });
+    if (localStudy) {
+      studyTools.push({
+        label: '答题区', icon: BookOpen, active: panelVisible, disabled: !exerciseKey && !quizKey,
+        hint: overview && !exerciseKey && !quizKey ? '暂无题目' : undefined,
+        run: () => setPanelOpen(open => !open),
+      });
+      if (overview) studyTools.push({
+        label: '选择 AI 导师', icon: GraduationCap, disabled: isStreaming || studySending,
+        hint: overview.tutor || '未连接', run: () => setTutorOpen(true),
+      });
+    } else {
+      studyTools.push({
+        label: 'Python 答题区', icon: FileCode2, active: pythonVisible,
+        disabled: !activeConv, hint: activeConv ? undefined : '需新建对话',
+        run: () => setPythonChat(pythonVisible ? null : activeChatId),
+      });
+    }
+  }
+  const tools: ChatTool[] = [];
+  if (!localStudy) {
+    if (selectedNodeId) tools.push({ label: 'Worktree 与 Diff', icon: GitBranch, run: () => setWorktreeOpen(true) });
+    if (canEditProject) tools.push({ label: '项目规则与 Skills', icon: BookOpen, run: () => setProjectConfigOpen(true) });
+    if (nodes.length) tools.push({
+      label: '终端', icon: TerminalSquare, active: terminalOpen, count: runningTerminals,
+      running: runningTerminals, run: () => setTerminalOpen(open => !open),
+    });
+  }
+  if (hasChatDelegation) tools.push({
+    label: '协同脉络', icon: Network, active: meshDrawerOpen, count: runningChatDelegations || chatDelegations.length,
+    running: runningChatDelegations, run: () => setMeshDrawerOpen(!meshDrawerOpen),
+  });
+  tools.push({ label: '复制当前对话', icon: Copy, disabled: !activeConv || !messages.length, run: copyConversationMarkdown });
+
   return (
     <div
-      className="relative flex h-full flex-col"
+      className="@container/chat relative flex h-full flex-col"
       onDragEnter={(e) => {
         if (!e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
@@ -1143,8 +1192,8 @@ export const ChatPage = memo(function ChatPage({
       </AnimatePresence>
 
       {/* Minimalist Top Context Bar: Device/Agent + Folder on left, Workspace Drawers on right */}
-      <div className="ovis-header relative z-20 flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-white/[0.06] px-2.5 py-1.5 sm:px-5">
-        <div className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5">
+      <div className="ovis-header relative z-20 flex min-h-14 shrink-0 flex-wrap items-center gap-1.5 border-b border-white/[0.06] px-3 py-2 @min-[35rem]/chat:px-5">
+        <div className="flex min-w-0 max-w-full items-center gap-1.5 @max-[35rem]/chat:flex-1 @min-[35rem]/chat:max-w-[52%]">
           {onOpenMobileMenu && (
             <button
               type="button"
@@ -1156,118 +1205,27 @@ export const ChatPage = memo(function ChatPage({
             </button>
           )}
           {localStudy ? (
-            <button type="button" className="ovis-pill-surface flex min-w-0 shrink-0 whitespace-nowrap items-center gap-2 rounded-xl px-2 py-1.5 text-xs text-zinc-300 cursor-pointer"
+            <button type="button" className="ovis-pill-surface flex min-w-0 max-w-[calc(100%-2.5rem)] shrink-0 whitespace-nowrap items-center gap-2 rounded-xl px-2 py-1.5 text-xs text-zinc-300 cursor-pointer md:max-w-full"
               title={study.path} aria-label="学习进度" disabled={!overview} onClick={() => setProgressOpen(true)}>
               <GraduationCap className="h-5 w-5 shrink-0 text-sky-400" />
               <span className="hidden max-w-36 truncate font-medium sm:inline">{study.name}</span>
-              {overview && <span className="shrink-0 whitespace-nowrap tabular-nums text-sky-400"
+              {overview && <span className="min-w-0 truncate tabular-nums text-sky-400"
                 title={overview.pending.join('\n')}>W{overview.week} · D{overview.day} · {overview.phase === 'QUIZZING' ? '测评中' : overview.pending.length + ' 项待办'}</span>}
               <ChevronDown className="h-3 w-3 shrink-0" />
             </button>
-          ) : <>
+          ) : (
             <AgentPickerPopover
               nodes={nodes}
               selectedNodeId={selectedNodeId}
               selectedAgent={selectedAgent}
               onSelect={(nid, ag) => void handleSelectAgent(nid, ag)}
             />
-            <FolderPickerPopover {...folderPicker} />
-          </>}
+          )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-          {localStudy && overview && (
-            <Button size="sm" variant={overview.tutor ? 'ghost' : 'secondary'} aria-label="选择 AI 导师"
-              disabled={isStreaming || studySending} title={overview.tutor || '未连接 AI，选择导师模型'}
-              onClick={() => setTutorOpen(true)}>
-              <span className="max-w-20 truncate text-sky-400 sm:max-w-40">{overview.tutor || '连接 AI'}</span>
-              <ChevronDown className="h-3 w-3" />
-            </Button>
-          )}
-          {localStudy && overview && (exerciseKey || quizKey) && (
-            <Button size="sm" variant={panelVisible ? 'primary' : 'secondary'} aria-expanded={panelVisible}
-              onClick={() => setPanelOpen(open => !open)}>
-              <BookOpen className="h-3.5 w-3.5" /> {panelVisible ? '收起' : '答题区'}
-            </Button>
-          )}
-          {!localStudy && selectedNodeId && (
-            <button
-              type="button"
-              aria-label="Worktree 与 Diff"
-              onClick={() => setWorktreeOpen(true)}
-              title="管理 Git Worktree 并行分支与查看 Diff"
-              className="ovis-pill-surface inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-300 hover:text-zinc-100 cursor-pointer"
-            >
-              <GitBranch className="h-3.5 w-3.5 text-sky-400" />
-            </button>
-          )}
-
-          {!localStudy && canEditProject && (
-            <button
-              type="button"
-              aria-label="项目规则与 Skills"
-              onClick={() => setProjectConfigOpen(true)}
-              title={`项目规则与 Skills · ${selectedCwd}`}
-              className="ovis-pill-surface inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-300 hover:text-zinc-100 cursor-pointer"
-            >
-              <BookOpen className="h-3.5 w-3.5 text-sky-400" />
-            </button>
-          )}
-
-          {!localStudy && nodes.length > 0 && (
-            <button
-              type="button"
-              aria-label="终端"
-              onClick={() => setTerminalOpen((v) => !v)}
-              title="切换远程终端面板 (Ctrl + `)"
-              className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs transition-colors cursor-pointer active:scale-[0.97] ${
-                terminalOpen
-                  ? 'bg-sky-400/15 text-sky-300'
-                  : 'ovis-pill-surface text-zinc-300 hover:text-zinc-100'
-              }`}
-            >
-              <TerminalSquare className={`h-3.5 w-3.5 ${terminalOpen || runningTerminals > 0 ? 'text-sky-400' : 'text-zinc-400'}`} />
-              {runningTerminals > 0 && (
-                <span className="absolute -right-1 -top-1 inline-flex min-w-3.5 items-center justify-center rounded-full bg-emerald-400 px-1 font-mono-code text-[9px] font-semibold leading-3 text-black tabular-nums">
-                  {runningTerminals}
-                </span>
-              )}
-            </button>
-          )}
-
-          <button
-            type="button"
-            aria-label="复制当前对话"
-            onClick={() => void copyConversationMarkdown()}
-            disabled={!activeConv || messages.length === 0}
-            title="复制当前对话为 Markdown"
-            className="ovis-pill-surface inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-300 transition-colors hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <Copy className="h-3.5 w-3.5 text-sky-400" />
-          </button>
-
-          {hasChatDelegation && (
-            <button
-              type="button"
-              aria-label="协同脉络"
-              onClick={() => setMeshDrawerOpen(!meshDrawerOpen)}
-              title="打开协同脉络"
-              className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs transition-colors cursor-pointer active:scale-[0.97] ${
-                meshDrawerOpen
-                  ? 'bg-sky-400/15 text-sky-200'
-                  : 'ovis-pill-surface text-zinc-300 hover:text-zinc-100'
-              }`}
-            >
-              <Network className={`h-3.5 w-3.5 ${runningChatDelegations > 0 ? 'text-sky-400' : 'text-zinc-400'}`} />
-              {runningChatDelegations > 0 ? (
-                <span className="ovis-mesh-count absolute -right-1 -top-1 inline-flex min-w-3.5 items-center justify-center rounded-full bg-sky-400 px-1 font-mono-code text-[9px] font-semibold leading-3 text-black tabular-nums">
-                  {runningChatDelegations}
-                </span>
-              ) : (
-                <span className="ovis-mesh-count absolute -right-1 -top-1 inline-flex min-w-3.5 items-center justify-center rounded-full border border-white/10 bg-zinc-800 px-1 font-mono-code text-[9px] leading-3 text-zinc-400 tabular-nums">{chatDelegations.length}</span>
-              )}
-            </button>
-          )}
+        <div className="flex min-w-0 items-center gap-2 @min-[35rem]/chat:flex-1">
+          {!localStudy && <FolderPickerPopover {...folderPicker} />}
+          <ChatToolsMenu key={JSON.stringify([activeChatId, selectedWorkspaceId, !!study])} studyTools={studyTools} tools={tools} />
         </div>
       </div>
 
@@ -1324,8 +1282,8 @@ export const ChatPage = memo(function ChatPage({
             />
           </Suspense>
         ) : (
-          <div className="flex-1 overflow-y-auto px-3.5 pt-6 pb-8 sm:px-6 sm:pt-8 sm:pb-10">
-            <div className="mx-auto max-w-[780px]">
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-5 sm:px-6 @min-[38rem]/chat:py-8">
+            <div className="@container/welcome mx-auto my-auto w-full max-w-[780px] shrink-0">
               {loadFailed ? null : isLoadingInitialView ? (
                 <ChatLoading />
               ) : (
@@ -1333,20 +1291,21 @@ export const ChatPage = memo(function ChatPage({
                   initial={{ opacity: 0, y: 12 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-                  className="flex flex-col items-center pt-14 pb-8 text-center"
+                  className="flex flex-col items-center pb-6 text-center @min-[36rem]/welcome:pb-10"
                 >
-                  <div className="ovis-welcome-crest mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border border-white/[0.1] bg-white/[0.04]">
+                  <div className="ovis-welcome-crest mb-3 flex size-12 items-center justify-center rounded-2xl @min-[36rem]/welcome:size-14 border border-white/[0.1] bg-white/[0.04]">
                     {study ? <GraduationCap className="h-9 w-9 text-sky-400" /> : <SheepLogo className="h-9 w-9 text-zinc-100" />}
                   </div>
-                  <h1 className="text-[28px] font-semibold tracking-[-0.035em] text-zinc-100">
+                  <h1 className="text-2xl leading-tight font-semibold tracking-[-0.035em] @min-[36rem]/welcome:text-[28px] text-zinc-100">
                     {study ? overview?.tutor ? 'AI 导师' : '学习陪练' : 'Ovis'}
                   </h1>
                   {!study && nodes.length > 0 && (
-                    <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
+                    <div className="mt-3 flex max-w-full flex-wrap items-center justify-center gap-x-3.5 gap-y-1.5">
                       {nodes.map((n) => (
                         <span
                           key={n.id}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-zinc-400"
+                          title={n.name}
+                          className="inline-flex items-center gap-1.5 text-xs text-zinc-400"
                         >
                           <span
                             className={`h-1.5 w-1.5 rounded-full ${
@@ -1357,13 +1316,13 @@ export const ChatPage = memo(function ChatPage({
                                   : 'bg-zinc-500'
                             }`}
                           />
-                          <span className="max-w-[130px] truncate">{n.name}</span>
+                          <span className="max-w-28 truncate">{n.name}</span>
                         </span>
                       ))}
                     </div>
                   )}
 
-                  <div className="mt-10 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-3">
+                  <div className="mt-6 grid w-full grid-cols-1 gap-2 text-left @min-[36rem]/welcome:mt-8 @min-[36rem]/welcome:grid-cols-3 @min-[36rem]/welcome:gap-3">
                     {(localStudy && overview?.quiz ? starterCards.slice(0, 1) : starterCards).map((card, i) => {
                       const Icon = card.icon;
                       return (
@@ -1380,19 +1339,20 @@ export const ChatPage = memo(function ChatPage({
                             setInput(card.prompt);
                             textareaRef.current?.focus();
                           }}
-                          className="ovis-surface-card ovis-surface-card-interactive group flex shrink-0 whitespace-nowrap flex-col gap-3 overflow-hidden rounded-2xl p-4 text-left cursor-pointer"
+                          className="ovis-surface-card ovis-surface-card-interactive group relative flex min-w-0 shrink-0 cursor-pointer items-center gap-3 rounded-2xl p-3 text-left whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 @min-[36rem]/welcome:flex-col @min-[36rem]/welcome:items-start @min-[36rem]/welcome:p-4 @min-[36rem]/welcome:only:col-span-3 @min-[36rem]/welcome:only:mx-auto @min-[36rem]/welcome:only:w-80"
                         >
-                          <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.035] text-sky-400 transition-transform duration-150 group-hover:scale-105">
-                            <Icon className="h-4 w-4" />
+                          <div className="ovis-starter-icon flex size-9 shrink-0 items-center justify-center rounded-xl">
+                            <Icon className="size-[18px]" strokeWidth={1.8} />
                           </div>
-                          <div className="max-w-full whitespace-normal">
-                            <div className="text-[13px] font-semibold tracking-tight text-zinc-100">
+                          <div className="min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere]">
+                            <div className="text-sm font-semibold tracking-tight text-zinc-100">
                               {card.title}
                             </div>
-                            <p className="mt-1 text-[11.5px] leading-relaxed text-zinc-500">
+                            <p className="mt-1 text-xs leading-relaxed text-zinc-500">
                               {card.desc}
                             </p>
                           </div>
+                          <ArrowUpRight className="ml-auto size-4 shrink-0 text-zinc-500 transition-colors group-hover:text-zinc-200 @min-[36rem]/welcome:absolute @min-[36rem]/welcome:top-4 @min-[36rem]/welcome:right-4" />
                         </motion.button>
                       );
                     })}
@@ -1406,7 +1366,7 @@ export const ChatPage = memo(function ChatPage({
 
       {/* Bottom Floating Glass Composer */}
       <div className="relative shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-3.5">
-        <div className="ovis-scroll-fade pointer-events-none absolute -top-14 left-0 right-0 h-14" aria-hidden="true" />
+        <div className="ovis-scroll-fade pointer-events-none absolute -top-6 left-0 right-0 h-6 sm:-top-10 sm:h-10" aria-hidden="true" />
         <AnimatePresence>
           {showScrollDown && messages.length > 0 && (
             <motion.button
@@ -1426,9 +1386,7 @@ export const ChatPage = memo(function ChatPage({
         </AnimatePresence>
         <div className="relative mx-auto max-w-[780px]">
           <AnimatePresence>
-            {slashQuery !== null &&
-              nodes.length > 0 &&
-              (input.trimStart().startsWith('/') || filteredSlashCommands.length > 0) && (
+            {showSlashMenu && (
               <SlashCommandMenu
                 agent={selectedAgent}
                 commands={filteredSlashCommands}
@@ -1445,7 +1403,7 @@ export const ChatPage = memo(function ChatPage({
                 toggleButtonRef={slashToggleBtnRef}
               />
             )}
-            {mentionQuery !== null && nodes.length > 0 && (
+            {showMentionMenu && (
               <MentionCascadeMenu
                 nodes={nodes}
                 query={mentionQuery}
@@ -1456,7 +1414,7 @@ export const ChatPage = memo(function ChatPage({
           </AnimatePresence>
 
           <div
-            className={`ovis-composer rounded-[22px] p-3.5 ${
+            className={`ovis-composer rounded-[20px] p-2.5 sm:p-3 ${
               dragActive ? 'border-sky-400/60 ring-2 ring-sky-400/25' : ''
             }`}
           >
@@ -1641,6 +1599,7 @@ export const ChatPage = memo(function ChatPage({
             <textarea
               ref={textareaRef}
               rows={2}
+              aria-label="消息输入框"
               value={input}
               onChange={(e) => {
                 handleInputChange(e.target.value);
@@ -1695,11 +1654,11 @@ export const ChatPage = memo(function ChatPage({
               }}
               onKeyDown={handleKeyDown}
               placeholder={isStreaming ? '继续输入，发送后自动排队...' : study ? '告诉老师你想学什么，代码、题目和文件都可以交给他…' : '输入消息，/ 命令，@ 协同派发，支持拖拽文件...'}
-              className="max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[16px] md:text-[14.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
+              className="block max-h-56 w-full resize-none bg-transparent px-1.5 py-1 text-[16px] md:text-[14.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
 
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
-              <div className="flex items-center gap-0.5">
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-0.5">
                 {localStudy ? (overview?.phase === 'QUIZZING' ? ['继续测评'] :
                   ['继续学习', resumePractice ? '继续练习' : '布置练习', ...(overview?.phase === 'DAILY_REPORT' && overview.difficulties.length ? ['针对卡点复练'] : []), overview?.phase === 'DAILY_REPORT' ? '再测一次' : '当日测评']).map(action => (
                   <button key={action} type="button" disabled={studySending || isStreaming || !canDispatch}
@@ -1708,41 +1667,38 @@ export const ChatPage = memo(function ChatPage({
                     {action}
                   </button>
                 )) : <>
-                {study && activeConv && (
-                  <Button size="sm" aria-expanded={pythonVisible} onClick={() => setPythonChat(pythonVisible ? null : activeConv.id)}>
-                    <FileCode2 className="h-4 w-4 text-sky-400" />Python 答题区
-                  </Button>
-                )}
                 <button
                   ref={slashToggleBtnRef}
                   type="button"
                   onClick={triggerSlashButton}
+                  aria-expanded={showSlashMenu}
                   title="斜杠命令与 Skill (/)"
-                  className="ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                  className="ovis-ghost-pill inline-flex size-8 shrink-0 whitespace-nowrap items-center justify-center rounded-lg text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer"
                 >
-                  <Slash className="h-3.5 w-3.5" />
+                  <Slash className="size-4" />
                 </button>
                 <button
                   type="button"
                   onClick={triggerAtButton}
+                  aria-expanded={showMentionMenu}
                   title="跨设备协同派发 (@)"
-                  className="ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                  className="ovis-ghost-pill inline-flex size-8 shrink-0 whitespace-nowrap items-center justify-center rounded-lg text-xs text-zinc-400 hover:text-zinc-100 cursor-pointer"
                 >
-                  <AtSign className="h-3.5 w-3.5" />
+                  <AtSign className="size-4" />
                 </button>
                 <button
                   type="button"
                   disabled={uploadingFiles}
                   onClick={() => fileInputRef.current?.click()}
                   title="上传文件或图片（支持拖拽，单个最大 50 MB）"
-                  className="ovis-ghost-pill inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-40 cursor-pointer"
+                  className="ovis-ghost-pill inline-flex size-8 shrink-0 whitespace-nowrap items-center justify-center rounded-lg text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-40 cursor-pointer"
                 >
-                  <Paperclip className="h-3.5 w-3.5" />
+                  <Paperclip className="size-4" />
                 </button>
                 </>}
               </div>
 
-              <div className="flex min-h-8 flex-wrap items-center gap-1">
+              <div className="ml-auto flex min-h-8 min-w-0 flex-wrap items-center justify-end gap-0.5">
                 {!localStudy && <>
                 {selectedNodeId && (
                   <ModelPickerPopover
@@ -1780,16 +1736,16 @@ export const ChatPage = memo(function ChatPage({
                       ? '当前为审批确认模式：点击切换回自动执行'
                       : '当前为自动执行模式：点击开启网页端权限审批'
                   }
-                  className={`inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 text-xs transition-colors cursor-pointer ${
+                  className={`inline-flex h-8 min-w-8 shrink-0 whitespace-nowrap items-center justify-center gap-1 rounded-lg px-1 text-xs transition-colors cursor-pointer ${
                     selectedPermissionMode === 'ask'
                       ? 'bg-amber-400/15 text-amber-300'
                       : 'ovis-ghost-pill text-zinc-400 hover:text-zinc-100'
                   }`}
                 >
                   {selectedPermissionMode === 'ask' ? (
-                    <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
+                    <ShieldCheck className="size-4 text-amber-400" />
                   ) : (
-                    <Shield className="h-3.5 w-3.5" />
+                    <Shield className="size-4" />
                   )}
                   {pendingChatApprovals.length > 0 && (
                     <span className="font-mono-code rounded-full bg-amber-400/20 px-1.5 text-[11px] font-semibold text-amber-300 tabular-nums animate-pulse">
@@ -1814,7 +1770,7 @@ export const ChatPage = memo(function ChatPage({
                       title="追加到队列，当前回复完成后自动发送"
                       className="inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-zinc-100 px-2.5 text-xs font-medium text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
                     >
-                      <ArrowUp className="h-3.5 w-3.5" />
+                      <ArrowUp className="size-4" />
                     </button>
                   </div>
                 ) : (
@@ -1823,9 +1779,9 @@ export const ChatPage = memo(function ChatPage({
                     aria-label="发送消息"
                     disabled={!hasOutgoingContent || uploadingFiles || loadingChat || loadFailed || !bootstrapped}
                     onClick={() => void handleSend()}
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
+                    className="inline-flex size-8 shrink-0 whitespace-nowrap items-center justify-center rounded-full bg-zinc-100 text-zinc-950 transition-all hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer active:scale-95"
                   >
-                    <ArrowUp className="h-4 w-4" />
+                    <ArrowUp className="size-[18px]" strokeWidth={2.2} />
                   </button>
                 )}
               </div>
@@ -1868,6 +1824,9 @@ export const ChatPage = memo(function ChatPage({
       </Suspense>}
       </div>
 
+      {notesVisible && WorkspaceNotes && (
+        <WorkspaceNotes key={study.id} workspace={study} onClose={closeNotes} />
+      )}
       {TerminalPanel && (
         <TerminalPanel
           open={terminalVisible}

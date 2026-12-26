@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef } from 'react';
 
 type Edges = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
+type Placement = 'top' | 'bottom' | 'bottom-end';
 
-export function popoverPosition(anchor: Edges, bounds: Edges, width: number, placement: 'top' | 'bottom') {
+export function popoverPosition(anchor: Edges, bounds: Edges, width: number, placement: Placement) {
   const above = placement === 'top';
-  const preferred = above ? anchor.right - width : anchor.left;
+  const preferred = placement === 'bottom' ? anchor.left : anchor.right - width;
   const left = Math.max(bounds.left, Math.min(preferred, bounds.right - width));
   // Keep the panel visible even when the software keyboard covers its trigger.
   const shift = above ? Math.max(0, anchor.top - bounds.bottom) : Math.max(0, bounds.top - anchor.bottom);
@@ -14,7 +15,7 @@ export function popoverPosition(anchor: Edges, bounds: Edges, width: number, pla
 
 // The sidebar and the on-screen keyboard can both reduce the visible part of
 // <main>. Measure the untransformed anchor, not the animated popover bounds.
-export function usePopoverBounds(open: boolean, placement: 'top' | 'bottom') {
+export function usePopoverBounds(open: boolean, placement: Placement) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const panel = ref.current;

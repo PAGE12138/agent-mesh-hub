@@ -50,7 +50,10 @@ export function WorkspaceNotes({ workspace, onClose }: { workspace: WorkspaceRec
     const el = dialog.current!;
     el.showModal();
     void editor.load();
-    return () => el.close();
+    return () => {
+      editor.suspend();
+      el.close();
+    };
   }, [editor]);
 
   useEffect(() => {

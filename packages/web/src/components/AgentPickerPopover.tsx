@@ -47,7 +47,7 @@ export function AgentPickerPopover({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        title={currentNode?.name}
+        title={[currentNode?.name, AGENT_LABELS[selectedAgent] || selectedAgent].filter(Boolean).join(' · ')}
         className="ovis-pill-surface inline-flex h-8 max-w-full shrink-0 whitespace-nowrap items-center gap-2 rounded-xl px-2.5 sm:px-3 text-left cursor-pointer"
       >
         <span
@@ -57,11 +57,11 @@ export function AgentPickerPopover({
         />
         <div className="flex min-w-0 items-center gap-1.5 text-xs">
           <span className="truncate font-medium text-zinc-100">{currentNode?.name || '选择设备'}</span>
-          <span className="text-zinc-600">/</span>
-          <AgentIcon agent={selectedAgent} className="h-3.5 w-3.5" />
-          <span className="shrink-0 font-medium text-sky-400">{AGENT_LABELS[selectedAgent] || selectedAgent}</span>
+          <span className="text-zinc-600 @max-[24rem]/chat:hidden">/</span>
+          <AgentIcon agent={selectedAgent} className="size-4" />
+          <span className="shrink-0 font-medium text-sky-400 @max-[24rem]/chat:sr-only">{AGENT_LABELS[selectedAgent] || selectedAgent}</span>
         </div>
-        <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown className={`size-3.5 shrink-0 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
 
       <AnimatePresence>

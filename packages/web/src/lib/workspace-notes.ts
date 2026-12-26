@@ -29,6 +29,10 @@ export function searchNotes(notes: WorkspaceNote[], query: string) {
   return q ? notes.filter(n => n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q)) : notes;
 }
 
+// Another tab can disable learning before the editor gets to flush its changes.
+// Retain only the unsaved note, in this page, until the same workspace reopens.
+const interruptedDrafts = new Map<string, WorkspaceNote>();
+
 // One instance per open workspace. Only the editor subscribes to keystrokes.
 export function createWorkspaceNotes(workspaceId: string) {
   const store = createStore<NoteState>(() => ({
@@ -36,6 +40,13 @@ export function createWorkspaceNotes(workspaceId: string) {
   }));
   const { getState: read, setState: set } = store;
   let pending: Promise<boolean> | null = null;
+
+  function suspend() {
+    const state = read();
+    if (!state.draft) return;
+    if (hasChanges(state)) interruptedDrafts.set(workspaceId, state.draft);
+    else interruptedDrafts.delete(workspaceId);
+  }
 
   function failed(err: unknown) {
     const e = err as Error & { status?: number };
@@ -49,7 +60,12 @@ export function createWorkspaceNotes(workspaceId: string) {
     set({ locked: true, error: '' });
     try {
       const { notes } = await api.listWorkspaceNotes(workspaceId);
-      set({ notes, draft: notes.find(n => n.id === read().draft?.id) ?? notes[0] ?? blankNote(), conflict: false });
+      const current = read().draft;
+      const interrupted = current ? undefined : interruptedDrafts.get(workspaceId);
+      const saved = notes.find(n => n.id === (current ?? interrupted)?.id);
+      // An in-flight save may already have committed. Use its new version if it did.
+      const resume = interrupted && (interrupted.title !== saved?.title || interrupted.content !== saved?.content);
+      set({ notes, draft: resume ? interrupted : saved ?? notes[0] ?? blankNote(), conflict: false });
     } catch (err) {
       failed(err);
     } finally {
@@ -143,5 +159,5 @@ export function createWorkspaceNotes(workspaceId: string) {
     }
   }
 
-  return { store, load, edit, save, flush, select, saveCopy, discard, remove };
+  return { store, load, edit, save, flush, select, saveCopy, discard, remove, suspend };
 }

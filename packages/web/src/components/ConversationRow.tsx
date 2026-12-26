@@ -42,6 +42,7 @@ export const ConversationRow = memo(function ConversationRow({
   return (
     <div
       role="button"
+      aria-current={active || undefined}
       tabIndex={isRenaming ? -1 : 0}
       draggable={!isRenaming}
       title={nodeName ? `${title} · ${nodeName}` : title}
@@ -67,16 +68,16 @@ export const ConversationRow = memo(function ConversationRow({
         actions.select(id);
       }}
       onKeyDown={(e) => {
-        if (isRenaming) return;
+        if (isRenaming || e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           actions.select(id);
         }
       }}
-      onDoubleClick={() => {
-        actions.rename(id, title);
+      onDoubleClick={(e) => {
+        if (!isRenaming && !(e.target as HTMLElement).closest('button')) actions.rename(id, title);
       }}
-      className={`group flex cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 transition-all duration-150 ${
+      className={`ovis-chat-row group relative flex min-h-10 cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 transition-colors duration-150 ${
         isDragging ? 'opacity-45' : ''
       } ${
         isUnread
@@ -89,11 +90,11 @@ export const ConversationRow = memo(function ConversationRow({
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
         <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-white/[0.05]">
           {waitLabel ? (
-            <Hourglass className="h-3.5 w-3.5 text-amber-400" />
+            <Hourglass className="size-4 text-amber-400" />
           ) : isRunning ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+            <Loader2 className="size-4 animate-spin text-sky-400" />
           ) : (
-            <AgentIcon agent={agent} className="h-3.5 w-3.5" />
+            <AgentIcon agent={agent} className="size-4" />
           )}
         </span>
         <div className="min-w-0 flex-1">
@@ -144,7 +145,7 @@ const RowButtons = memo(function RowButtons({
   id, title, pinned, canAssignWorkspace, confirming, actions,
 }: Pick<RowProps, 'id' | 'title' | 'pinned' | 'canAssignWorkspace' | 'confirming' | 'actions'>) {
   return (
-    <div className="ovis-hover-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
+    <div className="ovis-row-actions flex shrink-0 items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
       <button
         type="button"
         aria-label={pinned ? '取消置顶' : '置顶对话'}
@@ -152,12 +153,12 @@ const RowButtons = memo(function RowButtons({
           e.stopPropagation();
           actions.pin(id);
         }}
-        className={`shrink-0 whitespace-nowrap rounded p-1 transition-colors hover:bg-white/[0.08] cursor-pointer ${
+        className={`shrink-0 whitespace-nowrap rounded-md p-1.5 transition-colors hover:bg-white/[0.08] cursor-pointer ${
           pinned ? 'text-sky-400 hover:text-sky-300' : 'text-zinc-500 hover:text-zinc-200'
         }`}
         title={pinned ? '取消置顶' : '置顶对话'}
       >
-        {pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+        {pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
       </button>
       {canAssignWorkspace && (
         <button
@@ -168,10 +169,10 @@ const RowButtons = memo(function RowButtons({
             const rect = e.currentTarget.getBoundingClientRect();
             actions.menu(id, rect.right + 6, rect.top);
           }}
-          className="shrink-0 whitespace-nowrap rounded p-1 text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
+          className="shrink-0 whitespace-nowrap rounded-md p-1.5 text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
           title="移入工作区"
         >
-          <FolderInput className="h-3 w-3" />
+          <FolderInput className="size-3.5" />
         </button>
       )}
       <button
@@ -181,10 +182,10 @@ const RowButtons = memo(function RowButtons({
           e.stopPropagation();
           actions.rename(id, title);
         }}
-        className="shrink-0 whitespace-nowrap rounded p-1 text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
+        className="shrink-0 whitespace-nowrap rounded-md p-1.5 text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-zinc-200 cursor-pointer"
         title="重命名对话"
       >
-        <Pencil className="h-3 w-3" />
+        <Pencil className="size-3.5" />
       </button>
       <button
         type="button"
@@ -193,14 +194,14 @@ const RowButtons = memo(function RowButtons({
           e.stopPropagation();
           actions.remove(id, confirming);
         }}
-        className={`shrink-0 whitespace-nowrap rounded p-1 transition-colors cursor-pointer ${
+        className={`shrink-0 whitespace-nowrap rounded-md p-1.5 transition-colors cursor-pointer ${
           confirming
             ? 'bg-red-500/18 text-red-300 text-[11px] font-medium px-1.5 whitespace-nowrap'
             : 'text-zinc-500 hover:bg-white/[0.08] hover:text-red-400'
         }`}
         title={confirming ? '再次点击确认删除' : '删除对话'}
       >
-        {confirming ? '确认' : <Trash2 className="h-3 w-3" />}
+        {confirming ? '确认' : <Trash2 className="size-3.5" />}
       </button>
     </div>
   );
