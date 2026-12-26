@@ -628,3 +628,11 @@ agent-mesh-hub/
 
 ### 2026-12-26 | Codex (GPT-6) | Publish workspace-root change
 - Prepared the nine files listed above for GitHub main from verified base 16e82e7. Rechecked whitespace and tutor tests (12 passed, one Python skip). Hub deployment remains pending.
+
+### 2026-12-26 | Codex (GPT-6) | Index attachment references and preserve queued uploads
+- Updated server `src/{db/schema.sql,db/store.ts,upload-cleanup.ts,routes/api.ts}`, `test/{db-optimization,upload-stream}.test.mjs`, web `src/{store.ts,pages/ChatPage.tsx}`, `test/chat-queues.test.mjs` and HANDOFF. Backfilled exact message references, rechecked leases and references in batches of 128, limited rollback candidates, validated attachments before destructive reruns and paused queue withdrawals exceeding ten files.
+- Node 22.24.0 passed three source-mapped no-emit checks. Serial source tests on `461dc8e` with only this change passed 77 with one Python skip. The concurrent workspace passed 80 with two Python skips and zero failures. Chromium dark/light verified all 11 leases, overflow protection, withdrawal at ten files, reload and zero dispatches. Git whitespace checks passed.
+- Nine local sweeps over 1,024 old files and 10,000 attachment messages removed 384 orphans each. Median time fell from 380.0 to 19.6 ms at about 1 MB extra SQLite space. First startup backfills the index. Lease duration stays 30 days. No Hub build, runtime data access, deployment or push. Next inspect frontend chunks. Parallel tutor work also touches the API and chat page.
+
+### 2026-12-26 | Codex (GPT-6) | Prepare attachment fixes for GitHub main
+- Selected the nine source and test files in the previous entry and both handoff documents from the verified attachment-only snapshot. Confirmed GitHub main at 461dc8e. Parallel tutor changes remain separate. No deployment.

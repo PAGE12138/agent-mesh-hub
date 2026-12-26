@@ -170,6 +170,15 @@ CREATE TABLE IF NOT EXISTS upload_leases (
   expires_at INTEGER NOT NULL
 );
 
+-- Exact upload references. HubStore installs triggers and indexes legacy messages
+-- together after the attachments_json column migration.
+CREATE TABLE IF NOT EXISTS message_uploads (
+  message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  PRIMARY KEY (message_id, url)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_message_uploads_url ON message_uploads(url);
+
 -- Core indexes (migrated-column indexes are ensured after ALTER TABLE in HubStore)
 CREATE INDEX IF NOT EXISTS idx_messages_conv_time ON chat_messages(conversation_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_streaming_conv ON chat_messages(conversation_id) WHERE status = 'streaming';

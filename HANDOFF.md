@@ -2,11 +2,17 @@
 
 ## 1. 当前总目标与验收标准
 
-2026-12-26 用户优先安排本地学习陪练。已在隔离容器完成代码和可运行的回归，Hub 验收仍需真 Python、模型和标准构建。此前附件生命周期任务保留在后面。
+2026-12-26 已完成隔离容器中的附件生命周期优化，下一项是前端分块检查。本地学习陪练的 Hub 验收仍需真 Python、模型和标准构建。
 
 逐项处理 `7141eb4` 前后端检查报告的 12 组问题，以历史和草稿无损、运行与回传可控、设备并发受限、连接及时回收、长对话切换无位移且有性能复测、构建与回归通过并推送 GitHub 为验收标准。
 
 ## 2. 已完成改动清单
+
+**第二轮第 5 项，附件生命周期，基于 `461dc8e`。**
+
+- `packages/server/src/db/{schema.sql,store.ts}` 的 `message_uploads` 和 `ensureUploadReferences` 通过事务回填旧消息并安装触发器。按 URL 精确查询消息和有效租约。回滚候选按时间戳和 rowid 从目标开始取。
+- `packages/server/src/{upload-cleanup.ts,routes/api.ts}` 的 `cleanupDetachedUploads` 和 `cleanupOrphanUploads` 每批最多 128 个文件，逐批复核引用。发送、编辑重跑和重新生成在更改历史或停止运行之前校验附件。
+- `packages/web/src/{store.ts,pages/ChatPage.tsx}` 的 `restoreQueuedDraft` 先复核队列。合并后超过 10 个附件时暂停并保留草稿与队列。测试见 `packages/server/test/{db-optimization,upload-stream}.test.mjs` 与 `packages/web/test/chat-queues.test.mjs`。同步更新本文件和 `PROJECT_STATUS.md`。工作区内学习陪练有并行改动，其中 `routes/api.ts`、`ChatPage.tsx` 两个文件同时包含两项工作，提交前按差异核对。
 
 **本地学习陪练，基于 5a07381，已纳入本轮提交。** 详见 [功能文档和完整文件清单](docs/learning.md)。新增 `packages/server/src/learning/{types,workspace,runner,progress,assessment,model,tools,engine,chat}.ts` 与 `packages/server/test/learning.test.mjs`。通过 `studyRoot`、`tutorTurn`、`startStudyTurn`、`recordDailyAssessment` 将目录边界、会话、真实运行、评分和档案回写接入既有聊天。同步修改共享契约、存储、事件、路由、侧栏、添加工作区弹窗、聊天页、消息组件和使用文档。
 
@@ -80,6 +86,9 @@
 
 ## 3. 已运行验证与真实结果
 
+- 附件生命周期在 Node 22.24.0 使用源码映射做三包 `tsc --noEmit` 和前后端串行测试。基于 `461dc8e` 单独验证本批，77 通过、1 跳过。含并行学习陪练改动时 80 通过、2 跳过，两次均无失败，跳过项依赖 Python 3。Chromium 深浅主题均通过 11 个附件续期、超限撤回后刷新保留、减到 10 个后完整撤回并刷新、无自动发送。临时目录和内存 SQLite 验证分批删除时新增消息与续期保护，临时旧库验证迁移、重开、分支和回滚。未访问运行库、构建、部署或推送。
+- 临时基准用 10,000 条带附件的消息、1,024 个超过 24 小时的文件，9 轮每轮删除 384 个，保留 512 个消息引用及 128 个有效租约。清理中位数 379.99 → 19.63 ms。内存 SQLite 占用 3,260,416 → 4,251,648 字节。首次升级需回填，后续写入也需维护索引。租约仍从续期算起保护 30 天。
+
 - 学习陪练在 Node 22.24.0 上通过三包源码映射 tsc --noEmit。全量串行源码回归 71 项中 70 通过，0 失败，1 跳过。容器没有 python3，Python 与 seccomp 联合用例未运行。子进程超时用真实 Node 进程验证，批改证据及模型用受控测试替身。Chromium 通过无设备本地入口、进度面板、拒绝代写、刷新后续答、报告、已有工作区切换和深浅主题桌面及移动端检查。没有实际课程目录或模型联调。
 
 - 第 4 项在隔离容器通过三包源码映射 tsc --noEmit、串行源码回归 58/58、内存 SQLite 导入失效检查和 git diff --check。首次与浏览器脚本并发时 Vite 报 WebSocket server error: Port 24678 is already in use，分开复跑后没有端口错误。Chromium 双标签页分别启用和禁用 Web Locks，各 6/6 通过。无锁可重复请求，实际一条用户消息且只执行一次。
@@ -120,7 +129,7 @@
 
 先执行 `git status -sb`，工作区折叠修复已随本次文档一起提交，无需重复处理。此前前后端至 `95e028c` 均已推送并核对。折叠偏好仅适用于当前浏览器和站点，禁用存储时只在本页有效。
 
-1. **在隔离容器执行 `git status -sb && git log -3 --oneline`**，第 4 项已在本地提交。下一项检查附件生命周期，先读 `packages/server/src/upload-cleanup.ts`、`routes/api.ts` 中的续期与删除路径及 `packages/server/test/upload-stream.test.mjs`，使用临时目录、内存库验证续期、过期和删除期间并发引用。之后检查前端分块。双标签队列已复测。
+1. **在隔离容器执行 `git status -sb && git log -3 --oneline`**。下一项检查前端分块，先读 `packages/web/vite.config.ts`、`packages/web/src/App.tsx` 和 `packages/web/src/pages/ChatPage.tsx` 的懒加载路径。检查首屏依赖与历史终端分块告警，保留 xterm 的兼容别名。容器只做源码检查，产物大小在 Hub 上复测。附件生命周期与双标签队列已复测。
 2. 在 Hub 独立工作目录使用 Node >=22.13 执行 `npm run build && node --test packages/{server,web}/test/*.test.mjs && git diff 88a70c2..HEAD --check`。标准构建必须先更新 shared，再构建 server、web。确认生产产物通过全部回归。不要部署、重启或操作运行库。
 3. 将 Hub 构建及回归结果追加到 `PROJECT_STATUS.md`，更新交接状态。
 

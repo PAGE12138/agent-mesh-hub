@@ -67,6 +67,7 @@ export interface ChatDraft {
 }
 
 export const EMPTY_DRAFT: ChatDraft = { text: '', attachments: [], pastedBlocks: [] };
+export const MAX_ATTACHMENTS = 10;
 
 const ERROR_COOLDOWN_MS = 30_000;
 const CHAT_PAGE_SIZE = 120;
@@ -220,6 +221,24 @@ export function syncQueues() {
     useAppStore.setState({ queuedByChat, queuePausedByChat });
   }
   return useAppStore.getState();
+}
+
+export function restoreQueuedDraft(chatId: string, itemId: string) {
+  const state = syncQueues();
+  const item = state.queuedByChat[chatId]?.find(entry => entry.id === itemId);
+  if (!item) return 'missing';
+  const draft = state.draftsByChat[chatId] ?? EMPTY_DRAFT;
+  if (draft.attachments.length + item.attachments.length > MAX_ATTACHMENTS) {
+    state.setQueuePaused(chatId, true);
+    return 'overflow';
+  }
+  state.setChatDraft(chatId, {
+    text: [draft.text, item.content].filter(Boolean).join('\n'),
+    attachments: [...draft.attachments, ...item.attachments],
+    pastedBlocks: [...draft.pastedBlocks, ...(item.pastedBlocks ?? [])],
+  });
+  state.removeQueuedMessage(chatId, itemId);
+  return 'restored';
 }
 
 export function watchQueues() {

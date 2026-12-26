@@ -28,7 +28,7 @@ import type { AgentType, ApprovalRecord, ChatAttachment, ChatMessageRecord, Dele
 import { api } from '../api';
 import type { StudyOverview } from '@agenthub/shared';
 import { conversationMarkdown } from '../lib/conversation-markdown';
-import { EMPTY_DRAFT, syncQueues, useAppStore } from '../store';
+import { EMPTY_DRAFT, MAX_ATTACHMENTS, restoreQueuedDraft, syncQueues, useAppStore } from '../store';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
 import { ModelPickerPopover } from '../components/ModelPickerPopover';
 import { ReasoningEffortPopover } from '../components/ReasoningEffortPopover';
@@ -64,7 +64,6 @@ import { copyToClipboard } from '../lib/clipboard';
 
 const PASTE_CHIP_MIN_CHARS = 600;
 const PASTE_CHIP_MIN_LINES = 12;
-const MAX_ATTACHMENTS = 10;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const EMPTY_DELEGATIONS: DelegationRecord[] = [];
 const EMPTY_APPROVALS: ApprovalRecord[] = [];
@@ -1660,16 +1659,11 @@ export function ChatPage({
                     >
                       <button
                         type="button"
+                        disabled={uploadingFiles && attCount > 0}
                         onClick={() => {
-                          removeQueuedMessage(activeChatId, item.id);
-                          setInput((prev) => (prev ? `${prev}\n${item.content}` : item.content));
-                          if (item.pastedBlocks && item.pastedBlocks.length > 0) {
-                            setPastedBlocks((prev) => [...prev, ...item.pastedBlocks!]);
-                          }
-                          if (attCount > 0) {
-                            setPendingAttachments((prev) => [...prev, ...item.attachments].slice(0, MAX_ATTACHMENTS));
-                          }
-                          textareaRef.current?.focus();
+                          const result = restoreQueuedDraft(activeChatId, item.id);
+                          if (result === 'overflow') showToast(`合并后超过 ${MAX_ATTACHMENTS} 个附件，已暂停队列`);
+                          if (result === 'restored') textareaRef.current?.focus();
                         }}
                         title="点击撤回至输入框编辑"
                         className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"

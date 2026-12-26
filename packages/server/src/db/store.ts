@@ -237,6 +237,7 @@ export class HubStore {
     // Backfill legacy message_requests rows so maintenance can prune them after the retention window
     this.db.prepare('UPDATE message_requests SET created_at = ? WHERE created_at = 0').run(Date.now());
     this.ensureIndexes();
+    this.ensureUploadReferences();
 
     // Drop obsolete v0.1 tables strictly when completely empty (child tables before parent FK targets)
     for (const legacyTable of [
@@ -282,6 +283,34 @@ export class HubStore {
     ]) {
       this.db.exec(ddl);
     }
+  }
+
+  private ensureUploadReferences() {
+    // Both triggers and the backfill commit together. A restart after an
+    // interrupted upgrade will retry before any cleanup can run.
+    if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'message_uploads_insert'").get()) return;
+    const indexRows = `
+      INSERT OR IGNORE INTO message_uploads (message_id, url)
+      SELECT m.id, json_extract(a.value, '$.url')
+      FROM chat_messages m, json_each(CASE WHEN json_valid(m.attachments_json) THEN m.attachments_json ELSE '[]' END) a
+      WHERE m.attachments_json <> '[]' AND m.attachments_json <> ''
+        AND a.type = 'object' AND json_extract(a.value, '$.url') GLOB '/api/uploads/*'`;
+    this.runInTx(() => {
+      this.db.exec(`
+        CREATE TRIGGER IF NOT EXISTS message_uploads_insert AFTER INSERT ON chat_messages
+        WHEN NEW.attachments_json <> '[]' AND NEW.attachments_json <> ''
+        BEGIN
+          ${indexRows} AND m.id = NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS message_uploads_update AFTER UPDATE OF attachments_json ON chat_messages
+        WHEN OLD.attachments_json IS NOT NEW.attachments_json
+        BEGIN
+          DELETE FROM message_uploads WHERE message_id = OLD.id;
+          ${indexRows} AND m.id = NEW.id;
+        END;
+        ${indexRows};
+      `);
+    });
   }
 
   private stmt(sql: string): PreparedStmt {
@@ -1054,20 +1083,18 @@ export class HubStore {
     return row ? rowToMsg(row) : null;
   }
 
-  listConversationUploadUrls(conversationId: string): Set<string> {
-    const urls = new Set<string>();
+  listConversationUploadUrls(conversationId: string, fromMessageId?: string): Set<string> {
+    // A rollback can detach only the target and its suffix. The final reference
+    // check covers kept or re-created targets, including same-timestamp turns.
+    const suffix = fromMessageId
+      ? 'AND (m.created_at, m.rowid) >= (SELECT created_at, rowid FROM chat_messages WHERE id = ?)'
+      : '';
     const rows = this.stmt(
-      `SELECT attachments_json FROM chat_messages
-       WHERE conversation_id = ? AND attachments_json <> '[]' AND attachments_json <> ''`,
-    ).iterate(conversationId) as Iterable<{ attachments_json?: string }>;
-    for (const row of rows) {
-      const attachments = parseJson<ChatAttachment[]>(row.attachments_json, []);
-      for (const att of attachments) {
-        if (att && typeof att.url === 'string' && att.url.startsWith('/api/uploads/')) {
-          urls.add(att.url);
-        }
-      }
-    }
+      `SELECT u.url FROM chat_messages m JOIN message_uploads u ON u.message_id = m.id
+       WHERE m.conversation_id = ? AND m.attachments_json <> '[]' AND m.attachments_json <> '' ${suffix}`,
+    ).iterate(conversationId, ...(fromMessageId ? [fromMessageId] : []));
+    const urls = new Set<string>();
+    for (const row of rows) urls.add(String(row.url));
     return urls;
   }
 
@@ -1782,11 +1809,7 @@ export class HubStore {
   }
 
   countAttachmentRefs(url: string): number {
-    const row = this.stmt(
-      `SELECT COUNT(*) as cnt FROM chat_messages
-       WHERE attachments_json <> '[]' AND attachments_json <> '' AND attachments_json LIKE ?`,
-    ).get(`%${url}%`) as { cnt?: number } | undefined;
-    return Number(row?.cnt || 0);
+    return Number(this.stmt('SELECT COUNT(*) AS cnt FROM message_uploads WHERE url = ?').get(url)?.cnt);
   }
 
   renewUploadLeases(urls: string[]) {
@@ -1805,28 +1828,16 @@ export class HubStore {
   }
 
   referencedAttachmentUrls(urls: Iterable<string>): Set<string> {
-    const wanted = new Set(Array.from(urls).filter((url) => url.startsWith('/api/uploads/')));
-    if (wanted.size === 0) return new Set();
+    const wanted = Array.from(urls);
     const found = new Set<string>();
-    const leased = this.stmt(
-      'SELECT url FROM upload_leases WHERE url IN (SELECT value FROM json_each(?)) AND expires_at > ?',
-    );
-    for (const row of leased.iterate(JSON.stringify([...wanted]), Date.now())) found.add(String(row.url));
-    if (found.size === wanted.size) return found;
-    // Predicate matches partial index idx_messages_has_attachments (only rows with attachments)
+    if (wanted.length === 0) return found;
+    // Probe the two indexes for each candidate, even if one URL has many branches.
     const rows = this.stmt(
-      `SELECT attachments_json FROM chat_messages
-       WHERE attachments_json <> '[]' AND attachments_json <> '' AND attachments_json LIKE '%/api/uploads/%'`,
-    ).iterate() as Iterable<{ attachments_json?: string }>;
-    for (const row of rows) {
-      try {
-        const attachments = JSON.parse(String(row.attachments_json || '[]')) as Array<{ url?: unknown }>;
-        for (const attachment of attachments) {
-          if (typeof attachment?.url === 'string' && wanted.has(attachment.url)) found.add(attachment.url);
-        }
-      } catch {}
-      if (found.size === wanted.size) break;
-    }
+      `SELECT candidate.value AS url FROM json_each(?) candidate
+       WHERE EXISTS (SELECT 1 FROM upload_leases WHERE url = candidate.value AND expires_at > ?)
+          OR EXISTS (SELECT 1 FROM message_uploads WHERE url = candidate.value)`,
+    ).iterate(JSON.stringify(wanted), Date.now());
+    for (const row of rows) found.add(String(row.url));
     return found;
   }
 

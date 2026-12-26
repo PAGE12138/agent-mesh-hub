@@ -91,9 +91,22 @@ test('SQLite PRAGMAs and query plans avoid full scans and temp sorts on growing 
 
   const attachPlan = explainDetails(
     raw,
-    "SELECT attachments_json FROM chat_messages WHERE attachments_json <> '[]' AND attachments_json <> '' AND attachments_json LIKE '%/api/uploads/%'",
+    `SELECT u.url FROM chat_messages m JOIN message_uploads u ON u.message_id = m.id
+     WHERE m.conversation_id = ? AND m.attachments_json <> '[]' AND m.attachments_json <> ''`,
+    conv.id,
   );
   assert.match(attachPlan, /idx_messages_has_attachments/);
+  assert.match(attachPlan, /SEARCH u USING PRIMARY KEY/);
+
+  const uploadPlan = explainDetails(
+    raw,
+    `SELECT candidate.value AS url FROM json_each(?) candidate
+     WHERE EXISTS (SELECT 1 FROM upload_leases WHERE url = candidate.value AND expires_at > ?)
+        OR EXISTS (SELECT 1 FROM message_uploads WHERE url = candidate.value)`,
+    '["/api/uploads/x.png"]', Date.now(),
+  );
+  assert.match(uploadPlan, /SEARCH upload_leases USING/);
+  assert.match(uploadPlan, /SEARCH message_uploads USING COVERING INDEX idx_message_uploads_url/);
 
   const delConvPlan = explainDetails(
     raw,

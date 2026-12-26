@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import type { ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
 import { randomBytes } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { AgentType, AgyQuotaGroup, AgyQuotaReport, ChatAttachment, DelegationRecord, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, SlashCommandOption } from '@agenthub/shared';
@@ -33,6 +33,7 @@ import { startPeerDelegation } from '../chat/delegation-runner.js';
 import { runRegistry } from '../chat/run-registry.js';
 import { approvalRegistry, type ApprovalDecision } from '../chat/approval-registry.js';
 import { config } from '../config.js';
+import { cleanupDetachedUploads } from '../upload-cleanup.js';
 import { registerStudyRoutes, startStudyTurn, studyWorkspace, workspaceRunning } from '../learning/chat.js';
 import { hubEvents, type HubBroadcastEvent } from '../events.js';
 
@@ -743,9 +744,17 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
   // ---------- Image & Generic File Uploads for Multimodal Chat ----------
   const uploadsDir = path.join(config.dataDir, 'uploads');
+  const MAX_GENERIC_UPLOAD_BYTES = 50 * 1024 * 1024;
   function uploadExists(url: unknown): url is string {
     if (typeof url !== 'string' || url.length > 255 || !/^\/api\/uploads\/[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+$/.test(url)) return false;
-    return statSync(path.join(uploadsDir, path.basename(url)), { throwIfNoEntry: false })?.isFile() === true;
+    const st = lstatSync(path.join(uploadsDir, path.basename(url)), { throwIfNoEntry: false });
+    return !!st?.isFile() && st.size > 0 && st.size <= MAX_GENERIC_UPLOAD_BYTES;
+  }
+  function attachmentError(attachments: ChatAttachment[] = []) {
+    if (!Array.isArray(attachments)) return '附件列表无效';
+    if (attachments.length > 10) return '单条消息最多附带 10 个附件';
+    if (attachments.some(a => !uploadExists(a?.url))) return '附件已失效，请重新上传';
+    return null;
   }
   app.post('/api/uploads/renew', async (request, reply) => {
     const urls = (request.body as { urls?: unknown } | null)?.urls;
@@ -755,21 +764,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     return { renewed: existing.length };
   });
 
-  const cleanupDetachedUploadUrls = (candidateUrls: Iterable<string>) => {
-    const candidates = Array.from(candidateUrls);
-    const referenced = store.referencedAttachmentUrls(candidates);
-    for (const url of candidates) {
-      if (referenced.has(url)) continue;
-      const fname = path.basename(url);
-      if (url === '/api/uploads/' + fname && /^[a-zA-Z0-9._-]+$/.test(fname) && !fname.includes('..')) {
-        try {
-          const p = path.join(uploadsDir, fname);
-          if (existsSync(p)) unlinkSync(p);
-        } catch {}
-      }
-    }
-  };
-  const MAX_GENERIC_UPLOAD_BYTES = 50 * 1024 * 1024;
+  const cleanupDetachedUploadUrls = (urls: Set<string>) =>
+    cleanupDetachedUploads(store, uploadsDir, urls, error => app.log.warn({ error }, 'Detached upload cleanup failed'));
   const MIME_TO_EXT: Record<string, string> = {
     'image/png': 'png',
     'image/jpeg': 'jpg',
@@ -903,11 +899,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       return reply.code(400).send({ error: 'Invalid filename' });
     }
     const fullPath = path.join(uploadsDir, filename);
-    if (!existsSync(fullPath)) {
-      return reply.code(404).send({ error: 'File not found' });
-    }
-    const st = statSync(fullPath);
-    if (!st.isFile()) {
+    const st = lstatSync(fullPath, { throwIfNoEntry: false });
+    if (!st?.isFile()) {
       return reply.code(404).send({ error: 'File not found' });
     }
     const ext = path.extname(filename).slice(1).toLowerCase();
@@ -1222,7 +1215,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const candidateUrls = store.listConversationUploadUrls(id);
     stopConversationRuns(id, '对话已删除');
     store.deleteConversation(id);
-    cleanupDetachedUploadUrls(candidateUrls);
+    await cleanupDetachedUploadUrls(candidateUrls);
     return { ok: true, id };
   });
 
@@ -1548,11 +1541,11 @@ Start-Sleep -Milliseconds 600
       return reply.code(404).send({ error: '回滚目标已失效' });
     }
     stopConversationRuns(id, '已回滚对话');
-    const priorUrls = store.listConversationUploadUrls(id);
+    const priorUrls = store.listConversationUploadUrls(id, b.messageId);
     const messages = store.rollbackToMessage(id, b.messageId, b.keepTarget !== false);
-    cleanupDetachedUploadUrls(priorUrls);
     const updatedConv = store.getConversation(id)!;
     hubEvents.broadcast('conversation.updated', updatedConv);
+    await cleanupDetachedUploadUrls(priorUrls);
     return { conversation: updatedConv, messages };
   });
 
@@ -1584,9 +1577,11 @@ Start-Sleep -Milliseconds 600
       return reply.code(404).send({ error: `目标设备 ${conv.nodeId} 不存在` });
     }
 
-    stopConversationRuns(id, '已编辑并重新运行');
-    const priorUrls = store.listConversationUploadUrls(id);
+    const error = attachmentError(target.attachments);
+    if (error) return reply.code(400).send({ error });
     const preservedAttachments = target.attachments || [];
+    stopConversationRuns(id, '已编辑并重新运行');
+    const priorUrls = store.listConversationUploadUrls(id, msgId);
     store.rollbackToMessage(id, msgId, false);
     const mentions = parseMentions(promptText);
     const freshConv = store.getConversation(id)!;
@@ -1601,9 +1596,9 @@ Start-Sleep -Milliseconds 600
       agent: freshConv.agent,
       model: freshConv.model,
     });
-    cleanupDetachedUploadUrls(priorUrls);
     hubEvents.broadcast('message.updated', userMsg);
     const assistantMsg = startAssistantTurn(freshConv, userMsg.id, promptText, mentions, preservedAttachments);
+    await cleanupDetachedUploadUrls(priorUrls);
     return { conversation: freshConv, messages: store.listMessages(id), userMessage: userMsg, assistantMessage: assistantMsg };
   });
 
@@ -1621,13 +1616,15 @@ Start-Sleep -Milliseconds 600
     }
     const userMsg = store.findPrecedingUserMessage(id, msgId);
     if (!userMsg) return reply.code(400).send({ error: '未找到对应的用户提问' });
+    const error = attachmentError(userMsg.attachments);
+    if (error) return reply.code(400).send({ error });
 
     stopConversationRuns(id, '已重新生成');
-    const priorUrls = store.listConversationUploadUrls(id);
+    const priorUrls = store.listConversationUploadUrls(id, userMsg.id);
     store.rollbackToMessage(id, userMsg.id, true);
-    cleanupDetachedUploadUrls(priorUrls);
     const freshConv = store.getConversation(id)!;
     const assistantMsg = startAssistantTurn(freshConv, userMsg.id, userMsg.content, userMsg.mentions, userMsg.attachments);
+    await cleanupDetachedUploadUrls(priorUrls);
     return { conversation: freshConv, messages: store.listMessages(id), assistantMessage: assistantMsg };
   });
 
@@ -1659,14 +1656,9 @@ Start-Sleep -Milliseconds 600
     if (b.learning !== undefined && b.learning !== Boolean(study)) {
       return reply.code(409).send({ error: '工作区模式已变化，请重新确认消息' });
     }
-    const attachments = Array.isArray(b.attachments)
-      ? b.attachments
-          .filter((a) => a && typeof a.url === 'string' && a.url.startsWith('/api/uploads/'))
-          .slice(0, 10)
-      : [];
-    if (attachments.some(a => !uploadExists(a.url))) {
-      return reply.code(400).send({ error: '附件已失效，请重新上传' });
-    }
+    const attachments = b.attachments ?? [];
+    const error = attachmentError(attachments);
+    if (error) return reply.code(400).send({ error });
     const hasGenericFiles = attachments.some((a) => a.kind === 'file');
     const defaultAttPrompt =
       attachments.length > 0

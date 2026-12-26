@@ -28,7 +28,7 @@ after(() => {
   delete globalThis.localStorage;
   delete globalThis.window;
 });
-const { useAppStore: store, syncQueues, watchQueues } = await vite.ssrLoadModule('/src/store.ts');
+const { useAppStore: store, restoreQueuedDraft, syncQueues, watchQueues } = await vite.ssrLoadModule('/src/store.ts');
 const item = id => ({ id, content: id, attachments: [], createdAt: ({ one: 1, two: 2, three: 3 })[id] ?? 4 });
 const reload = async name => (await vite.ssrLoadModule('/src/store.ts?tab=' + name)).useAppStore.getState();
 const state = store.getState;
@@ -110,6 +110,29 @@ for (const operation of ['append', 'withdraw', 'pause']) {
     }
   });
 }
+
+test('withdrawing a queued draft keeps all attachments or pauses without losing either message', async () => {
+  data.clear();
+  const files = Array.from({ length: 11 }, (_, i) => ({ id: String(i), url: '/api/uploads/' + i + '.bin' }));
+  const draft = { text: 'draft', attachments: files.slice(0, 9), pastedBlocks: [{ text: 'A' }] };
+  const queued = { ...item('one'), attachments: files.slice(9), pastedBlocks: [{ text: 'B' }] };
+  state().setChatDraft('a', draft);
+  state().enqueueMessage('a', queued);
+  assert.equal(restoreQueuedDraft('a', queued.id), 'overflow');
+  const paused = await reload('over-limit');
+  assert.deepEqual(paused.draftsByChat.a, draft);
+  assert.deepEqual(paused.queuedByChat.a, [queued]);
+  assert.equal(paused.queuePausedByChat.a, true);
+
+  state().setChatDraft('a', { attachments: files.slice(1, 9) });
+  assert.equal(restoreQueuedDraft('a', queued.id), 'restored');
+  assert.equal(restoreQueuedDraft('a', queued.id), 'missing');
+  const restored = await reload('at-limit');
+  assert.deepEqual(restored.draftsByChat.a, {
+    text: 'draft\none', attachments: files.slice(1), pastedBlocks: [{ text: 'A' }, { text: 'B' }],
+  });
+  assert.equal(restored.queuedByChat.a, undefined);
+});
 
 test('failed persistence keeps a queued message available in memory', t => {
   data.clear();
