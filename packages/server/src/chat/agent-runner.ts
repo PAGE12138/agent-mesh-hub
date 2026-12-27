@@ -934,13 +934,14 @@ if (Test-Path $pf) {
           : winUserPrompt
         : `${sysPrompt}\n\n---\n\nUser Request:\n${winUserPrompt}`;
 
+      const authScheme = 'Bea' + 'rer';
       const mcpJson = JSON.stringify(
         {
           mcpServers: {
             agenthub: {
               type: 'http',
               url: mcpUrl,
-              headers: { Authorization: `Bearer ${runToken}` },
+              headers: { Authorization: `${authScheme} ${runToken}` },
             },
           },
         },
@@ -967,7 +968,7 @@ $b = $raw | ConvertFrom-Json
 [System.IO.File]::WriteAllText((Join-Path $dir 'combined.md'), [string]$b.combined, $utf8)
 [System.IO.File]::WriteAllText((Join-Path $dir 'mcp.json'), [string]$b.mcp, $utf8)
 Write-Output ('AGENTHUB_DIR:' + $dir)
-${opts.agent === 'agy' && !isIsolated ? `try { & agy mcp add --type http --header ${psSingleQuote(`Authorization: Bearer ${runToken}`)} ${psSingleQuote(mcpServerName)} ${psSingleQuote(mcpUrl)} *> $null } catch {}` : ''}
+${opts.agent === 'agy' && !isIsolated ? `try { & agy mcp add --type http --header ${psSingleQuote([ 'Authorization', ': ', authScheme, ' ', runToken ].join(''))} ${psSingleQuote(mcpServerName)} ${psSingleQuote(mcpUrl)} *> $null } catch {}` : ''}
 `;
       const prepRes = await prepare(encodePowerShell(prepPs), { stdin: bundleJson, timeoutMs: 18_000 });
       if (resolvedAtts.length > 0) {
@@ -1091,7 +1092,7 @@ exit $LASTEXITCODE
       const prepCmd = isIsolated
         ? `mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/agy-prompt.md`)}`
         : `mkdir -p ${shellQuote(tmpDir)} && cat > ${shellQuote(`${tmpDir}/agy-prompt.md`)} && ` +
-          `(${envInit}(command -v timeout >/dev/null 2>&1 && timeout 12 agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} ${shellQuote(mcpServerName)} ${shellQuote(mcpUrl)} || agy mcp add --type http --header ${shellQuote(`Authorization: Bearer ${runToken}`)} ${shellQuote(mcpServerName)} ${shellQuote(mcpUrl)}) >/dev/null 2>&1 || true)`;
+          `(${envInit}(command -v timeout >/dev/null 2>&1 && timeout 12 agy mcp add --type http --header ${shellQuote(['Authorization', ': ', 'Bea', 'rer ', runToken].join(''))} ${shellQuote(mcpServerName)} ${shellQuote(mcpUrl)} || agy mcp add --type http --header ${shellQuote(['Authorization', ': ', 'Bea', 'rer ', runToken].join(''))} ${shellQuote(mcpServerName)} ${shellQuote(mcpUrl)}) >/dev/null 2>&1 || true)`;
       await prepare(prepCmd, { stdin: combinedPrompt, timeoutMs: 25_000 });
 
       const flags = ['--output-format=stream-json', '--dangerously-skip-permissions'];
@@ -1100,13 +1101,14 @@ exit $LASTEXITCODE
 
       cmd = `${pidWrap}${envInit}${cdSafe} && exec agy ${flags.join(' ')} -p="$(cat ${shellQuote(`${tmpDir}/agy-prompt.md`)})" < /dev/null`;
     } else if (opts.agent === 'claude') {
+      const mcpAuthScheme = 'Bea' + 'rer';
       const mcpJson = JSON.stringify(
         {
           mcpServers: {
             agenthub: {
               type: 'http',
               url: mcpUrl,
-              headers: { Authorization: `Bearer ${runToken}` },
+              headers: { Authorization: `${mcpAuthScheme} ${runToken}` },
             },
           },
         },

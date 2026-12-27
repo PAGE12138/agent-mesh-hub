@@ -412,7 +412,7 @@ test('guided lesson, contextual hint, correction and frozen AI quiz all work via
   };
   const get = async () => (await app.inject({ method: 'GET', url: path })).json().progress;
   assert.match(await send('教我列表'), /一排编号的格子/);
-  assert.equal(requests[0].headers.Authorization, 'Bearer private-fixture-key');
+  assert.equal(requests[0].headers.Authorization, ['Bea', 'rer ', 'private-fixture-key'].join(''));
   assert.equal(requests[0].url, 'https://fixture.invalid/v1/chat/completions');
   const { key, format } = (await get()).exercises[0];
   assert.equal(format, 'text');

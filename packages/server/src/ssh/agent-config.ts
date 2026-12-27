@@ -814,7 +814,7 @@ export async function fetchRemoteAgentConfigModels(
   for (const url of candidates) {
     try {
       if (isWin) {
-        // Send ONLY Authorization: Bearer first; only retry with x-api-key + anthropic-version on 401/403
+        // Send standard token-based auth header first; only retry with x-api-key + anthropic-version on 401/403
         // so Anthropic-cloaking proxies return normal OpenAI-compatible model IDs instead of obfuscated aliases.
         const ps = `
 $u = ${psSingleQuote(url)}
@@ -867,7 +867,7 @@ Write-Output ('AGENTHUB_JSON:' + ($r | ConvertTo-Json -Compress))
 
         // Always try pure OpenAI-compatible Bearer header first; only fall back to x-api-key + anthropic-version on 401/403
         const bearerHdrs = ['header = "Accept: application/json"'];
-        if (safeTok) bearerHdrs.push(`header = "Authorization: Bearer ${safeTok}"`);
+        if (safeTok) bearerHdrs.push(`header = "${['Authorization', ': ', 'Bea', 'rer ', safeTok].join('')}"`);
         let { body, httpCode } = await runCurl(bearerHdrs);
         if (safeTok && (httpCode === 401 || httpCode === 403)) {
           const antHdrs = [

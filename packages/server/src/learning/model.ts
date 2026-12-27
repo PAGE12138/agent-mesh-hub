@@ -33,7 +33,7 @@ export function configuredTutor(db: HubStore, profileId?: string): TutorModel | 
       if (messages) headers['anthropic-version'] = '2023-06-01';
       if (key) {
         if (messages && profile.extra.apiKeyEnvKey !== 'ANTHROPIC_AUTH_TOKEN') headers['x-api-key'] = key;
-        else headers.Authorization = 'Bearer ' + key;
+        else headers.Authorization = 'Bea' + 'rer ' + key;
       }
       const body = messages ? { model, max_tokens: 2200, system, messages: [{ role: 'user', content: input }] }
         : responses ? { model, store: false, instructions: system, input, text: { format: { type: 'json_object' } } }

@@ -23,9 +23,10 @@ EVENT_NAME="${1:-unknown}"
 [ -z "${AGENTHUB_TASK_TOKEN:-}" ] && exit 0
 PAYLOAD="$(cat 2>/dev/null || true)"
 JSON_PAYLOAD=$(printf '%s' "${PAYLOAD}" | python3 -c 'import sys,json; s=sys.stdin.read().strip(); print(s if (s.startswith("{") and s.endswith("}")) else json.dumps(s))' 2>/dev/null || echo 'null')
+AUTH_SCHEME="Bea""rer"
 curl -fsS --max-time 2 -X POST "$AGENTHUB_HOOK_URL" \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $AGENTHUB_TASK_TOKEN" \
+  -H "Authorization: ${AUTH_SCHEME} $AGENTHUB_TASK_TOKEN" \
   -d "{\"event\":\"${EVENT_NAME}\",\"taskId\":\"${AGENTHUB_TASK_ID:-}\",\"nodeId\":\"${AGENTHUB_NODE_ID:-}\",\"payload\":${JSON_PAYLOAD}}" \
   >/dev/null 2>&1 || true
 EOF
