@@ -82,6 +82,27 @@ function terminal(status: TaskGraphNodeStatus) {
   return status === 'done' || status === 'error' || status === 'skipped' || status === 'blocked';
 }
 
+export type TaskGraphNodeDisposition = 'waiting' | 'ready' | 'skipped' | 'blocked';
+
+export function taskGraphNodeDisposition(
+  node: TaskGraphNode,
+  byId: Map<string, TaskGraphNode>,
+): TaskGraphNodeDisposition {
+  const dependencies = node.dependsOn.map((id) => byId.get(id));
+  if (dependencies.some((dep) => !dep)) return 'blocked';
+  const resolved = dependencies as TaskGraphNode[];
+  if (!resolved.every((dep) => terminal(dep.status))) return 'waiting';
+
+  if (node.condition) {
+    const branch = byId.get(node.condition.taskId);
+    if (!branch) return 'blocked';
+    if (branch.status !== node.condition.status) return 'skipped';
+    if (resolved.some((dep) => dep.id !== branch.id && dep.status !== 'done')) return 'blocked';
+    return 'ready';
+  }
+  return resolved.some((dep) => dep.status !== 'done') ? 'blocked' : 'ready';
+}
+
 function emit(plan: TaskGraphPlan | null) {
   if (plan) hubEvents.broadcast('task-plan.updated', plan);
 }
@@ -106,11 +127,31 @@ interface ActivePlan {
   running: Map<string, Promise<void>>;
 }
 
+const interruptedPlanMessage = 'Hub 在任务执行中重启，远端结果可能不确定；重跑前请确认是否已产生副作用';
+
+export function recoverInterruptedTaskGraphPlans(store: HubStore) {
+  const recovered: string[] = [];
+  for (const plan of store.listRunningTaskGraphPlans()) {
+    for (const node of plan.nodes) {
+      if (node.status === 'running') {
+        store.updateTaskGraphNode(node.id, {
+          status: 'error', error: interruptedPlanMessage, finishedAt: Date.now(),
+        });
+      }
+    }
+    store.updateTaskGraphPlan(plan.id, { status: 'stopped', error: interruptedPlanMessage });
+    recovered.push(plan.id);
+  }
+  return recovered;
+}
+
 /** A small persisted DAG scheduler layered on top of the existing peer runner. */
 export class TaskGraphRunner {
   private readonly active = new Map<string, ActivePlan>();
 
-  constructor(private readonly store: HubStore, private readonly pools: SshPoolManager) {}
+  constructor(private readonly store: HubStore, private readonly pools: SshPoolManager) {
+    recoverInterruptedTaskGraphPlans(store);
+  }
 
   start(planId: string): TaskGraphPlan | null {
     const plan = this.store.getTaskGraphPlan(planId);
@@ -118,8 +159,9 @@ export class TaskGraphRunner {
     const existing = this.active.get(planId);
     if (existing) return plan;
     if (plan.status === 'done') return plan;
-    if (plan.status === 'stopped') {
+    if (plan.status === 'stopped' || plan.status === 'error') {
       for (const node of plan.nodes) {
+        if (node.status === 'done') continue;
         this.store.updateTaskGraphNode(node.id, {
           status: 'pending', delegationId: null, resultText: '', error: null,
           startedAt: null, finishedAt: null,
@@ -170,27 +212,15 @@ export class TaskGraphRunner {
         const ready: TaskGraphNode[] = [];
         for (const node of plan.nodes) {
           if (node.status !== 'pending') continue;
-          const dependencies = (node.dependsOn || []).map((id) => byId.get(id)).filter(Boolean) as TaskGraphNode[];
-          if (dependencies.length !== (node.dependsOn || []).length) {
-            this.store.updateTaskGraphNode(node.id, { status: 'blocked', error: '依赖任务不存在', finishedAt: Date.now() });
+          const disposition = taskGraphNodeDisposition(node, byId);
+          if (disposition === 'blocked') {
+            this.store.updateTaskGraphNode(node.id, { status: 'blocked', error: '前置任务未成功完成或依赖不存在', finishedAt: Date.now() });
             changed = true;
             continue;
           }
-          if (!dependencies.every((dep) => terminal(dep.status))) continue;
-          if (node.condition) {
-            const branch = byId.get(node.condition.taskId);
-            if (!branch) {
-              this.store.updateTaskGraphNode(node.id, { status: 'blocked', error: '条件引用不存在', finishedAt: Date.now() });
-              changed = true;
-              continue;
-            }
-            if (branch.status !== node.condition.status) {
-              this.store.updateTaskGraphNode(node.id, { status: 'skipped', error: '条件分支未满足', finishedAt: Date.now() });
-              changed = true;
-              continue;
-            }
-          } else if (dependencies.some((dep) => dep.status === 'error' || dep.status === 'blocked' || dep.status === 'skipped')) {
-            this.store.updateTaskGraphNode(node.id, { status: 'blocked', error: '前置任务未成功完成', finishedAt: Date.now() });
+          if (disposition === 'waiting') continue;
+          if (disposition === 'skipped') {
+            this.store.updateTaskGraphNode(node.id, { status: 'skipped', error: '条件分支未满足', finishedAt: Date.now() });
             changed = true;
             continue;
           }

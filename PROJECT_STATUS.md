@@ -900,3 +900,13 @@ agent-mesh-hub/
 - **Changes**: 更新 `HANDOFF.md`，补充隔离容器编排工具、任务清单命令、测试结果、平台会话边界和下一步接手指令。保留原有五段式结构，并将 `npm run test:orchestrate` 纳入第一条验证命令。
 - **Verification**: `npm run orchestrate -- validate` 通过，`git diff --check` 通过。
 - **Notes / Next**: 新会话可直接阅读 `HANDOFF.md`，先运行更新后的第一条指令，再使用 `.orchestration/tasks.json` 继续主控任务清单。
+
+### 2026-12-27 | Codex | 容器最近两小时改动审查
+- **Changes**: 审查今天约 15:23–17:23（UTC+8）的任务编排、能力调度、主题切换与脚本提交；应用代码未改动。
+- **Verification**: `npm run build` 通过；`npm run test:orchestrate` 7/7 通过；任务图和能力调度测试 5/5 通过。`git diff --check ecadb8d^ ecadb8d` 通过。
+- **Notes / Next**: 发现 fallback 可能因传输错误重复执行、allowedCwds 词法校验允许 `..` 穿越、条件任务可忽略其他失败依赖、异常重启后 running 任务图无恢复入口，以及主题切换未尊重减少动态效果偏好。上述执行边界尚无专项回归测试。
+
+### 2026-12-27 | Codex | 修复任务调度与恢复边界
+- **Changes**: 更新 `packages/server/src/chat/{delegation-runner,task-graph,capability-scheduler}.ts`、`packages/server/src/db/store.ts` 和 `packages/web/src/components/TaskGraphPanel.tsx`。fallback 仅允许在执行回调前重试；工作目录校验先规范化路径；条件任务检查除分支依赖外的全部前置项；启动时恢复崩溃遗留计划并保留已完成节点。新增三组服务端回归测试。
+- **Verification**: `npm run build` 通过；任务图、调度与 fallback 测试 9/9 通过；`npm run test:orchestrate` 7/7 通过；`git diff --check` 通过。
+- **Notes / Next**: 按用户要求未修改减少动态效果/主题动画行为。崩溃时远端执行结果仍可能不确定，恢复界面会明确提示，需人工确认后重跑。

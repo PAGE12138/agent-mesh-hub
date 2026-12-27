@@ -4,6 +4,7 @@ import type {
   SchedulingCandidate,
   SchedulingRequirements,
 } from '@agenthub/shared';
+import path from 'node:path';
 import type { HubStore } from '../db/store.js';
 import { capacitySnapshot } from './node-scheduler.js';
 
@@ -16,20 +17,26 @@ function cleanList(values?: string[]) {
 }
 
 function normalizedPath(input: string) {
-  const value = String(input || '~').trim().replaceAll('\\', '/').replace(/\/+/g, '/');
+  const value = String(input || '~').trim().replaceAll('\\', '/');
   if (!value || value === '.') return '~';
-  return value.length > 1 ? value.replace(/\/$/, '') : value;
+  const windows = /^[A-Za-z]:\//.test(value) || value.startsWith('//');
+  const normalized = windows
+    ? path.win32.normalize(value).replaceAll('\\', '/')
+    : path.posix.normalize(value);
+  return normalized.length > 1 ? normalized.replace(/\/$/, '') : normalized;
 }
 
-function pathAllowed(cwd: string | undefined, roots: string[]) {
+export function pathAllowed(cwd: string | undefined, roots: string[]) {
   if (!cwd || roots.length === 0) return true;
   const target = normalizedPath(cwd);
-  const windows = /^[A-Za-z]:\//.test(target);
+  const targetWindows = /^[A-Za-z]:\//.test(target) || target.startsWith('//');
   return roots.some((root) => {
     const base = normalizedPath(root);
-    const a = windows || /^[A-Za-z]:\//.test(base) ? target.toLowerCase() : target;
-    const b = windows || /^[A-Za-z]:\//.test(base) ? base.toLowerCase() : base;
-    return a === b || a.startsWith(`${b}/`);
+    const baseWindows = /^[A-Za-z]:\//.test(base) || base.startsWith('//');
+    if (targetWindows !== baseWindows) return false;
+    const a = targetWindows ? target.toLowerCase() : target;
+    const b = baseWindows ? base.toLowerCase() : base;
+    return a === b || (b === '/' ? a.startsWith('/') : a.startsWith(`${b}/`));
   });
 }
 

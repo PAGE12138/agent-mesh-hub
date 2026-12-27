@@ -32,9 +32,8 @@ export interface PeerDelegationStartInput {
   depth?: number;
 }
 
-function safeFallbackError(error: string, output: string) {
-  if (output.trim()) return false;
-  return /(?:设备已删除|并发上限|offline|ssh|connection|connect|disconnect|timed? out|timeout|econn|enotfound|transport)/i.test(error);
+export function canFallbackBeforeExecution(executionStarted: boolean, aborted: boolean) {
+  return !executionStarted && !aborted;
 }
 
 export interface PeerDelegationCompletion {
@@ -97,11 +96,12 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
       let activeNode = targetNode;
       const candidates = [targetNode, ...fallbackNodes.filter((node) => node.id !== targetNode.id)];
 
-      const runOnNode = async (node: NodeRecord) => {
+      const runOnNode = async (node: NodeRecord, markExecutionStarted: () => void) => {
         // A preceding turn may create or replace the session while this turn waits.
         const lookup = () => newSession ? null : store.getDelegationSession(conversationId, node.id, targetAgent);
         try {
           const result = await withNodeCapacity(store, node.id, subCtrl.signal, nested, async bindSession => {
+          markExecutionStarted();
           subCtrl.signal.throwIfAborted();
           if (newSession) store.clearDelegationSession(conversationId, node.id, targetAgent);
           const saved = lookup();
@@ -183,16 +183,16 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
       let lastError: unknown = null;
       for (const candidate of candidates) {
         activeNode = candidate;
+        let executionStarted = false;
         try {
-          result = await runOnNode(candidate);
+          result = await runOnNode(candidate, () => { executionStarted = true; });
         } catch (error) {
           lastError = error;
           if (subCtrl.signal.aborted || candidate === candidates.at(-1)
-              || !safeFallbackError(error instanceof Error ? error.message : String(error), '')) throw error;
+              || !canFallbackBeforeExecution(executionStarted, subCtrl.signal.aborted)) throw error;
           continue;
         }
-        if (!result.error || subCtrl.signal.aborted || candidate === candidates.at(-1)
-            || !safeFallbackError(result.error, result.content)) break;
+        break;
       }
       if (!result) throw lastError instanceof Error ? lastError : new Error(String(lastError || '任务执行失败'));
 

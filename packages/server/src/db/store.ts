@@ -1996,6 +1996,12 @@ export class HubStore {
       .map((item) => rowToTaskGraphNode(item as Record<string, unknown>))));
   }
 
+  listRunningTaskGraphPlans(): TaskGraphPlan[] {
+    const rows = this.stmt("SELECT id FROM task_graph_plans WHERE status = 'running' ORDER BY updated_at")
+      .all() as Array<{ id: string }>;
+    return rows.map((row) => this.getTaskGraphPlan(String(row.id))).filter(Boolean) as TaskGraphPlan[];
+  }
+
   updateTaskGraphPlan(
     id: string,
     patch: Partial<{

@@ -155,7 +155,7 @@ export function TaskGraphPanel({ chatId, onClose }: { chatId: string; onClose: (
                 <Status value={selected.status} />
                 {selected.status === 'running' && <button type="button" onClick={() => void stop()} disabled={stopping}
                   className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg bg-red-500/15 px-2 text-[11px] text-red-300 disabled:opacity-45"><Square className="h-3 w-3 fill-current" />{stopping ? '停止中' : '停止'}</button>}
-                {(selected.status === 'draft' || selected.status === 'stopped') && <button type="button" onClick={() => void restart()}
+                {(selected.status === 'draft' || selected.status === 'stopped' || selected.status === 'error') && <button type="button" onClick={() => void restart()}
                   className="ovis-ghost-pill inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[11px] text-sky-400"><Play className="h-3 w-3" />启动</button>}
               </div>
               <div className="space-y-2">

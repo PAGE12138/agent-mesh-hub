@@ -8,7 +8,14 @@ const data = mkdtempSync(join(tmpdir(), 'ovis-capability-'));
 after(() => rmSync(data, { recursive: true, force: true }));
 
 const { HubStore } = await import('../dist/db/store.js');
-const { rankCapabilityCandidates, selectCapabilityCandidate } = await import('../dist/chat/capability-scheduler.js');
+const { rankCapabilityCandidates, selectCapabilityCandidate, pathAllowed } = await import('../dist/chat/capability-scheduler.js');
+
+test('allowed working directories normalize traversal before checking roots', () => {
+  assert.equal(pathAllowed('/srv/projects/ovis', ['/srv/projects']), true);
+  assert.equal(pathAllowed('/srv/projects/../../etc', ['/srv/projects']), false);
+  assert.equal(pathAllowed('C:\\Allowed\\repo', ['c:/allowed']), true);
+  assert.equal(pathAllowed('C:\\Allowed\\..\\Windows', ['C:/Allowed']), false);
+});
 
 function node(db, id, extra = {}) {
   return db.upsertNode({

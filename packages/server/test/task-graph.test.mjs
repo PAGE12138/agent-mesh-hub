@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import { after, test } from 'node:test';
 import { HubStore } from '../dist/db/store.js';
-import { validateTaskGraph, TaskGraphValidationError } from '../dist/chat/task-graph.js';
+import {
+  validateTaskGraph,
+  TaskGraphValidationError,
+  taskGraphNodeDisposition,
+  recoverInterruptedTaskGraphPlans,
+} from '../dist/chat/task-graph.js';
 import { registerApiRoutes } from '../dist/routes/api.js';
 
 test('task graph validation rejects duplicate IDs, missing dependencies and cycles', () => {
@@ -47,6 +52,48 @@ test('task graph plans persist node dependencies, conditions and status updates'
   const updated = db.updateTaskGraphPlan(plan.id, { status: 'done', resultText: '汇聚' });
   assert.equal(updated.status, 'done');
   assert.equal(db.getTaskGraphPlan(plan.id).nodes[0].status, 'done');
+  db.close();
+});
+
+test('conditional nodes still require every other dependency to succeed', () => {
+  const branch = { id: 'branch', status: 'error' };
+  const healthy = { id: 'healthy', status: 'done' };
+  const failed = { id: 'failed', status: 'error' };
+  const node = {
+    id: 'fallback', dependsOn: ['branch', 'healthy'],
+    condition: { taskId: 'branch', status: 'error' },
+  };
+  assert.equal(taskGraphNodeDisposition(node, new Map([
+    ['branch', branch], ['healthy', healthy],
+  ])), 'ready');
+  assert.equal(taskGraphNodeDisposition(node, new Map([
+    ['branch', branch], ['healthy', failed],
+  ])), 'blocked');
+});
+
+test('interrupted plans become manually restartable without clearing completed nodes', () => {
+  const db = new HubStore(':memory:');
+  const node = db.upsertNode({ id: 'node-recovery', host: 'fixture.invalid', name: 'Recovery', username: 'fixture', agents: ['agy'] });
+  const chat = db.createConversation({ nodeId: node.id, agent: 'agy', cwd: '/tmp' });
+  const plan = db.createTaskGraphPlan({
+    conversationId: chat.id,
+    title: '恢复测试',
+    nodes: [
+      { id: 'finished', title: '已完成', prompt: 'first', targetNodeId: node.id, targetAgent: 'agy' },
+      { id: 'interrupted', title: '中断', prompt: 'second', targetNodeId: node.id, targetAgent: 'agy' },
+    ],
+  });
+  db.updateTaskGraphNode('finished', { status: 'done', resultText: 'kept', finishedAt: 1 });
+  db.updateTaskGraphNode('interrupted', { status: 'running', startedAt: 2 });
+  db.updateTaskGraphPlan(plan.id, { status: 'running' });
+
+  assert.deepEqual(recoverInterruptedTaskGraphPlans(db), [plan.id]);
+  const recovered = db.getTaskGraphPlan(plan.id);
+  assert.equal(recovered.status, 'stopped');
+  assert.equal(recovered.nodes[0].status, 'done');
+  assert.equal(recovered.nodes[0].resultText, 'kept');
+  assert.equal(recovered.nodes[1].status, 'error');
+  assert.match(recovered.nodes[1].error, /结果可能不确定/);
   db.close();
 });
 
