@@ -108,6 +108,16 @@ export interface PastedTextBlock {
   createdAt: number;
 }
 
+export interface CodexChildSession {
+  threadId: string;
+  parentThreadId: string;
+  path?: string;
+  model?: string;
+  prompt?: string;
+  result?: string;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'interrupted' | 'closed' | 'unknown';
+}
+
 export interface ChatStep {
   id: string;
   kind: 'thinking' | 'tool' | 'delegation' | 'ssh' | 'info';
@@ -119,6 +129,7 @@ export interface ChatStep {
   durationMs?: number;
   status: 'running' | 'done' | 'error';
   delegationId?: string;
+  codexChild?: CodexChildSession;
   targetNodeId?: string;
   ts: number;
 }

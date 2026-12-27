@@ -85,6 +85,11 @@ git status -sb && git log -3 --oneline && npm run build && npm run test:orchestr
 
 ### 子会话能力可行性与开发路径
 
+**Codex 原生子 Agent（与外部宿主会话分开）**
+
+- Web 主对话支持 `/parallel <目标>` 和显式 `--commit` 指令。「协同脉络 → 子对话」已替换人工弹窗，主回复旁也可直达。`packages/server/src/chat/codex-children.ts` 处理 Codex app-server 的两类协作事件，通过现有消息步骤、SSE 和历史记录显示状态与结果。此功能依赖工作区已有的 `codex-app-server.ts`、`agent-runner.ts` 和 `node-pool.ts` 接入，交付时不要遗漏。
+- `npm run build`、编排测试 11/11、全仓串行回归 190/192 通过，缺 Python 跳过 2 项。模拟流验证并发事件、主子隔离和请求去重。下一步在授权测试节点执行 `docs/session-orchestration.md` 的只读示例，确认实际 CLI 是否上报结果；交接、worktree 和提交仍是对主控的指令，不是 Hub 强制调度。下方宿主平台 API 计划仅针对外部会话。
+
 **本轮已交付（2026-12-27）**
 
 - `scripts/ovis-orchestrator.mjs` 对任务清单的写入加了单写者目录锁、3 秒等待上限、同目录唯一临时文件和原子 rename；锁超时不会覆盖并发写入。

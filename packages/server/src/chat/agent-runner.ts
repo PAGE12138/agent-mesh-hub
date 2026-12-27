@@ -16,6 +16,7 @@ import {
 } from '../skills/hub-skills.js';
 import { config } from '../config.js';
 import { withNodeCapacity } from './node-scheduler.js';
+import { runCodexAppServer } from './codex-app-server.js';
 
 export interface HeadlessRunCallbacks {
   onSessionId?: (sid: string) => void;
@@ -940,6 +941,85 @@ if (Test-Path $pf) {
       await prepare(`mkdir -p ${shellQuote(tmpDir)}`, { timeoutMs: 8000 });
       await uploadAttachmentsViaSftp(conn, tmpDir, false, resolvedAtts, opts.signal);
       effectiveUserPrompt = `${opts.prompt}${buildAttHint(tmpDir, '/')}`;
+    }
+
+    // Prefer official Codex app-server (JSON-RPC over stdio) so interactive-only providers
+    // work natively inside the Ovis chat box; automatically falls back to codex exec when unsupported.
+    if (opts.agent === 'codex' && process.env.OVIS_CODEX_EXEC_ONLY !== '1' && conn.supportsBidirectionalStream) {
+      const attHint = winNode
+        ? (resolvedAtts.length > 0 ? buildAttHint(`%TEMP%\\agenthub-chat\\${runId}`, '\\') : '')
+        : buildAttHint(tmpDir, '/');
+      const userPromptWithAtts = attHint ? `${attHint}\n\n${opts.prompt}` : opts.prompt;
+      const combinedPrompt = opts.remoteSessionId
+        ? opts.mentions.length > 0
+          ? `${sysPrompt}\n\n---\n\n${userPromptWithAtts}`
+          : userPromptWithAtts
+        : `${sysPrompt}\n\n---\n\nUser Request:\n${userPromptWithAtts}`;
+      let appImagePaths: string[] = [];
+      if (!opts.remoteSessionId && imageAtts.length > 0) {
+        if (!winNode) {
+          const sftp = await conn.openSftp().catch(() => null);
+          if (sftp) {
+            try {
+              await conn.exec(`mkdir -p ${shellQuote(tmpDir)}`, { timeoutMs: 5000 }).catch(() => {});
+              for (const img of imageAtts) {
+                const remoteP = `${tmpDir}/${img.remoteName}`;
+                await new Promise<void>((resolve, reject) => {
+                  const rs = createReadStream(img.localPath);
+                  const ws = sftp.sftp.createWriteStream(remoteP);
+                  rs.on('error', reject);
+                  ws.on('error', reject);
+                  ws.on('close', () => resolve());
+                  rs.pipe(ws);
+                });
+                appImagePaths.push(remoteP);
+              }
+            } catch {
+              appImagePaths = [];
+            } finally {
+              sftp.release();
+            }
+          }
+        }
+      }
+      const asRes = await runCodexAppServer({
+        conn,
+        winNode,
+        envInit,
+        cdSafe,
+        pidWrap,
+        memPrefix,
+        tmpDir,
+        cwd: opts.cwd,
+        prompt: combinedPrompt,
+        model,
+        effort: codexEffort,
+        remoteSessionId: opts.remoteSessionId || null,
+        imagePaths: appImagePaths,
+        isIsolated,
+        mcpUrl,
+        runToken,
+        startedAt,
+        signal: internalAbort.signal,
+        onSessionId: (sid) => {
+          sessionId = sid;
+          opts.callbacks.onSessionId?.(sid);
+        },
+        onUpdate: opts.callbacks.onUpdate,
+      });
+      if (!asRes.unsupported) {
+        if (opts.isCompactCmd && !asRes.error && asRes.content.trim()) {
+          opts.callbacks.onCompactComplete?.();
+        }
+        return {
+          content: asRes.content,
+          steps: asRes.steps,
+          usage: asRes.usage,
+          sessionId: asRes.sessionId,
+          durationMs: asRes.durationMs,
+          error: asRes.error,
+        };
+      }
     }
 
     if (winNode) {

@@ -27,6 +27,48 @@ function fixture(t, stream = async () => ({ code: 0, stderr: '' })) {
   return { db, app, node, props, chat, conn, post, message };
 }
 
+test('parallel requests use the primary queue, persist child reports and deduplicate retries', async t => {
+  const prompts = [];
+  const { conn, app, db, chat, post } = fixture(t, async (command, options) => {
+    const emit = message => options.onStdoutLine(JSON.stringify(message));
+    options.onStdinReady({
+      write(line) {
+        const request = JSON.parse(line);
+        if (request.method === 'initialize') emit({ id: request.id, result: {} });
+        if (request.method === 'thread/start') emit({ id: request.id, result: { thread: { id: 'primary' } } });
+        if (request.method !== 'turn/start') return;
+        prompts.push(request.params.input.at(-1).text);
+        emit({ id: request.id, result: { turn: { id: 'turn' } } });
+        emit({ method: 'item/completed', params: { threadId: 'primary', turnId: 'turn', item: {
+          id: 'wait', type: 'collabAgentToolCall', tool: 'wait', status: 'completed',
+          senderThreadId: 'primary', receiverThreadIds: ['left', 'right'], agentsStates: {
+            left: { status: 'completed', message: 'tests passed' },
+            right: { status: 'completed', message: 'reviewed' },
+          },
+        } } });
+        emit({ method: 'item/agentMessage/delta', params: { threadId: 'primary', delta: 'summary' } });
+        emit({ method: 'turn/completed', params: { threadId: 'primary', turn: { id: 'turn', status: 'completed' } } });
+      },
+      end() {},
+    });
+    return { code: 0, stderr: '' };
+  });
+  conn.supportsBidirectionalStream = true;
+  const body = { requestId: 'parallel-check', content: '/parallel 测试与复查' };
+  const response = await post('messages', body);
+  assert.equal(response.statusCode, 200);
+  for (let attempt = 0; attempt < 100 && db.hasStreamingMessage(chat.id); attempt++) await delay(10);
+  await post('messages', body);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /AGENTS.md[\s\S]+测试与复查/);
+  const history = (await app.inject(`/api/chats/${chat.id}/messages?limit=10`)).json().messages;
+  assert.equal(history.length, 2);
+  assert.equal(history[0].content, body.content);
+  assert.equal(history[1].content, 'summary');
+  assert.deepEqual(history[1].steps.flatMap(step => step.codexChild ? [step.codexChild.result] : []), ['tests passed', 'reviewed']);
+  assert.equal(db.getConversation(chat.id).remoteSessionId, 'primary');
+});
+
 test('bounded history sync keeps message IDs, metadata, workspace and prior turns', t => {
   const { db, props, chat, message } = fixture(t);
   const remoteSessionId = 'test-session';

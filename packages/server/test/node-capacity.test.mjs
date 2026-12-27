@@ -13,6 +13,7 @@ import { SshPoolManager } from '../dist/ssh/node-pool.js';
 
 const data = mkdtempSync(join(tmpdir(), 'ovis-capacity-'));
 process.env.HUB_DATA_DIR = data;
+process.env.OVIS_CODEX_EXEC_ONLY = '1';
 after(() => rmSync(data, { recursive: true, force: true }));
 const { registerApiRoutes } = await import('../dist/routes/api.js');
 

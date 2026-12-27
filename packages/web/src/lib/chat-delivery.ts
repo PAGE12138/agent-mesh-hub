@@ -2,10 +2,11 @@ import type { PastedTextBlock } from '@agenthub/shared';
 import { api } from '../api';
 import { syncQueues, useAppStore, type ChatDraft, type QueuedMessage } from '../store';
 
-export function composeOutgoingContent(text: string, blocks?: PastedTextBlock[]) {
+export function composeOutgoingContent(text: string, blocks?: PastedTextBlock[], agent?: string) {
   const parts = (blocks ?? []).map(block => block.text).filter(Boolean);
   const typed = text.trim().replace(/^\/goal\s+/i, 'Goal: ');
-  if (typed) parts.push(typed);
+  if (agent === 'codex' && /^\/parallel\s/i.test(typed)) parts.unshift(typed);
+  else if (typed) parts.push(typed);
   return parts.join('\n\n');
 }
 
@@ -19,7 +20,7 @@ async function sendItem(chatId: string, item: QueuedMessage, draft?: ChatDraft) 
   if (!item.awaitingConfirmation) state.enqueueMessage(chatId, { ...item, awaitingConfirmation: true });
   try {
     const turn = await api.sendMessage(chatId, {
-      requestId: id, content: composeOutgoingContent(content, pastedBlocks), learning: !!item.learning,
+      requestId: id, content: composeOutgoingContent(content, pastedBlocks, agent), learning: !!item.learning,
       nodeId, agent, model, cwd, reasoningEffort, attachments, mentions,
     });
     if (useAppStore.getState().sendingByChat[chatId] !== id) return false;

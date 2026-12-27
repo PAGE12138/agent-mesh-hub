@@ -66,6 +66,7 @@ function resolvePrivateKey(explicitPath: string): Buffer {
 }
 
 export class SshNodeConnection {
+  public readonly supportsBidirectionalStream = true;
   private controlClient: Client | null = null;
   private controlConnecting: Promise<Client> | null = null;
   private configGen = 0;
@@ -419,6 +420,7 @@ export class SshNodeConnection {
       signal?: AbortSignal;
       onStdoutLine: (line: string) => void;
       onStderrChunk?: (chunk: string) => void;
+      onStdinReady?: (io: { write: (data: string) => void; end: () => void }) => void;
     },
     attempt = 0,
   ): Promise<{ code: number; stderr: string }> {
@@ -543,7 +545,23 @@ export class SshNodeConnection {
             resolve({ code: code ?? -1, stderr });
           });
 
-          if (opts.stdin !== undefined) {
+          if (opts.onStdinReady && typeof stream.write === 'function') {
+            const safeWrite = (data: string) => {
+              if (finished || generation !== this.configGen || stream.destroyed || !stream.writable) return;
+              try {
+                stream.write(data);
+              } catch {}
+            };
+            const safeEnd = () => {
+              if (finished || stream.destroyed || !stream.writable) return;
+              try {
+                stream.end();
+              } catch {}
+            };
+            try {
+              opts.onStdinReady({ write: safeWrite, end: safeEnd });
+            } catch {}
+          } else if (opts.stdin !== undefined) {
             try {
               stream.end(opts.stdin);
             } catch {}

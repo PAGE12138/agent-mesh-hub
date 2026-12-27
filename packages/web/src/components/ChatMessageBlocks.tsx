@@ -285,6 +285,7 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
   const [copied, setCopied] = useState(false);
   const node = nodes.find((n) => n.id === msg.nodeId);
   const study = msg.steps.some(step => step.id === 'study');
+  const childCount = msg.steps.filter(step => step.codexChild).length;
   const waiting = useAppStore(s => {
     const task = s.waitingChats[msg.conversationId];
     return msg.status === 'streaming' && task?.messageId === msg.id ? task.reason : undefined;
@@ -319,6 +320,12 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
           <span className="inline-flex items-center gap-1 text-[11.5px] text-sky-400">
             <Loader2 className="h-3 w-3 animate-spin" /> 执行中
           </span>
+        )}
+        {childCount > 0 && (
+          <button type="button" onClick={() => useAppStore.getState().setMeshDrawerOpen(true, 'children')}
+            className="ovis-pill-surface inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-300">
+            <GitFork className="h-3.5 w-3.5" />子对话 {childCount}<ChevronRight className="h-3 w-3" />
+          </button>
         )}
       </div>
 

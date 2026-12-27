@@ -22,6 +22,7 @@ export const AGENT_NATIVE_COMMANDS: Record<AgentType, SlashCommandOption[]> = {
     { name: '/cost', label: '总结当前任务进度与开销', category: 'native' },
   ],
   codex: [
+    { name: '/parallel', label: '让 Codex 分派并行子对话', category: 'ovis', argsHint: '[--commit] <目标>', insertOnly: true },
     { name: '/review', label: '审查当前工作区改动与风险', category: 'native' },
     { name: '/diff', label: '查看并总结当前 Git Diff', category: 'native' },
     { name: '/status', label: '检查仓库分支与环境状态', category: 'native' },
@@ -218,6 +219,20 @@ export function expandSlashCommandPrompt(
   const cmd = match[1].toLowerCase();
   const extra = (match[2] || '').trim();
   const extraSuffix = extra ? `\n\n补充要求：\n${extra}` : '';
+
+  if (agent === 'codex' && cmd === '/parallel') {
+    const commit = /^--commit(?:\s|$)/.test(extra);
+    const goal = extra.replace(/^--commit(?:\s+|$)/, '').trim();
+    if (!goal) return '请让用户补充并行任务目标，不要执行任务。';
+    return [
+      '请使用 Codex 原生子 Agent 工具并行完成下方目标。先读仓库 AGENTS.md、PROJECT_STATUS.md 和 HANDOFF.md（如存在），再拆分 2–3 个互不依赖的子任务。没有工具或无法拆分时说明原因，不要模拟子会话。',
+      '每个子对话只做一个任务，明确目标、允许改动范围、验证命令和验收标准。只在当前环境执行，不跨设备。并行写入前为每个任务准备独立 Git worktree 与分支并核对路径；无法隔离时仅并行只读工作。不要覆盖已有修改。',
+      '让子对话同样遵循仓库规则。接近交接阈值时，写入本任务独立目录的五段式 HANDOFF.md 后停下并报告 handoff。主控核对交接与工作目录后，为此任务新开子对话读取 HANDOFF.md 继续，最多续接两次，不得与前任同时写入。',
+      commit ? '允许每个已验证的功能在对应独立分支上仅提交本任务文件，报告真实提交号。' : '本次不提交 Git。',
+      '禁止自动合并、推送、部署或重启。等待各子对话返回摘要、分支与目录、改动文件、验证结果、提交号（若有）和未完成项，主对话逐项核对后汇总给我。',
+      `任务目标：\n${goal}`,
+    ].join('\n');
+  }
 
   // Claude Code handles `/compact` natively even in `-p --resume`
   if (agent === 'claude' && cmd === '/compact') {

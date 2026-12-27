@@ -446,6 +446,7 @@ interface AppState {
   approvals: ApprovalRecord[];
   selectedDelegationId: string | null;
   meshDrawerOpen: boolean;
+  meshOpenChildren: boolean;
   modelsCache: Record<string, CachedModelsEntry>;
   commandsCache: Record<string, CachedCommandsEntry>;
   quotaCache: Record<string, CachedQuotaEntry>;
@@ -465,7 +466,7 @@ interface AppState {
   toggleTheme: () => void;
   toggleSidebar: () => void;
   setSseConnected: (connected: boolean) => void;
-  setMeshDrawerOpen: (open: boolean) => void;
+  setMeshDrawerOpen: (open: boolean, initialTab?: 'children') => void;
   setSelectedDelegationId: (id: string | null) => void;
   openDelegationDrawer: (id?: string) => void;
   loadNodeModels: (nodeId: string, agent: AgentType, forceRefresh?: boolean) => Promise<void>;
@@ -744,6 +745,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   approvals: [],
   selectedDelegationId: null,
   meshDrawerOpen: false,
+  meshOpenChildren: false,
   modelsCache: {},
   commandsCache: {},
   quotaCache: {},
@@ -769,13 +771,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setSseConnected: (sseConnected) => set({ sseConnected }),
 
-  setMeshDrawerOpen: (meshDrawerOpen) => set({ meshDrawerOpen, selectedDelegationId: null }),
+  setMeshDrawerOpen: (meshDrawerOpen, initialTab) => set({
+    meshDrawerOpen, selectedDelegationId: null, meshOpenChildren: initialTab === 'children',
+  }),
 
   setSelectedDelegationId: (selectedDelegationId) => set({ selectedDelegationId }),
 
   openDelegationDrawer: (id) =>
     set({
       meshDrawerOpen: true,
+      meshOpenChildren: false,
       selectedDelegationId: id ?? null,
     }),
 

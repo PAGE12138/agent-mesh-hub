@@ -31,6 +31,9 @@ interface ToolMeta {
 }
 
 function classifyStep(st: ChatStep): ToolMeta {
+  if (st.codexChild) {
+    return { label: st.title, icon: Network, accentClass: 'text-sky-400' };
+  }
   const tn = (st.toolName || st.title || '').toLowerCase();
   if (st.kind === 'thinking') {
     return { label: '深度思考', icon: Brain, accentClass: 'text-violet-400' };

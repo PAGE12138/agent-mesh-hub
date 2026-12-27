@@ -213,7 +213,13 @@ test('deleting a chat discards its remaining uploads and ignores a late result',
   assert.equal(state().uploadsByChat.a, undefined);
 });
 
-const { dispatchQueueHead, submitChatMessage } = await vite.ssrLoadModule('/src/lib/chat-delivery.ts');
+const { composeOutgoingContent, dispatchQueueHead, submitChatMessage } = await vite.ssrLoadModule('/src/lib/chat-delivery.ts');
+
+test('parallel command stays ahead of pasted context only for Codex', () => {
+  const blocks = [{ text: 'context' }];
+  assert.equal(composeOutgoingContent('/parallel review', blocks, 'codex'), '/parallel review\n\ncontext');
+  assert.equal(composeOutgoingContent('/parallel review', blocks, 'claude'), 'context\n\n/parallel review');
+});
 const { api } = await vite.ssrLoadModule('/src/api.ts');
 
 function deliveryFixture(t) {

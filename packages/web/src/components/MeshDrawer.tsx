@@ -43,7 +43,7 @@ import { useMeshHistory } from '../lib/use-mesh-history';
 import { MeshIndex, MeshPageButton, MeshStatusLabel, MeshTopology } from './MeshNavigation';
 import { MeshComposer } from './MeshComposer';
 import { TaskGraphPanel } from './TaskGraphPanel';
-import { ManualSubtaskModal } from './ManualSubtaskModal';
+import { CodexChildList, collectCodexChildren } from './CodexChildList';
 
 function RunningElapsed({
   startedAt,
@@ -510,7 +510,11 @@ function MeshDialog({ chatId, selected, draft, edit }: {
   const [mobileIndex, setMobileIndex] = useState(false);
   const [graph, setGraph] = useState(false);
   const [taskGraph, setTaskGraph] = useState(false);
-  const [manualSubtask, setManualSubtask] = useState(false);
+  const messages = useAppStore(state => state.messagesByChat[chatId]);
+  const page = useAppStore(state => state.messagePagesByChat[chatId]);
+  const children = useMemo(() => collectCodexChildren(messages), [messages]);
+  const [showChildren, setShowChildren] = useState(() => useAppStore.getState().meshOpenChildren ||
+    (!selected && children.length > 0 && !rows.length));
   const [expanded, setExpanded] = useState(() => new Set(opening && isSshCommandDelegation(opening) ? [opening.id] : []));
   const [highlight, setHighlight] = useState(opening?.id);
   const [preview, setPreview] = useState<PreviewArtifact | null>(null);
@@ -521,6 +525,17 @@ function MeshDialog({ chatId, selected, draft, edit }: {
   const input = useRef<HTMLTextAreaElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setMeshDrawerOpen(false), [setMeshDrawerOpen]);
+  const prepareParallel = () => {
+    const state = useAppStore.getState();
+    if (state.activeChatId !== chatId) return;
+    const text = state.draftsByChat[chatId]?.text ?? '';
+    if (text.trimStart().startsWith('/') && !/^\/parallel(?:\s|$)/i.test(text.trimStart())) {
+      showToast('请先处理主对话草稿中的其他命令');
+      return;
+    }
+    if (!text.trimStart().startsWith('/')) state.setChatDraft(chatId, { text: `/parallel ${text}` });
+    close();
+  };
   const backdrop = useBackdropClose(close);
   const active = tab === 'chat' ? agents : commands;
   const focus = opening && isSshCommandDelegation(opening) === (tab === 'ssh') ? opening.id : undefined;
@@ -638,6 +653,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
 
   const tabs = [
     { id: 'chat', label: 'Agent 对话', Icon: MessageSquare, count: agents.length },
+    { id: 'children', label: '子对话', Icon: GitBranch, count: children.length },
     { id: 'ssh', label: '跨机命令', Icon: Terminal, count: commands.length },
   ] as const;
 
@@ -666,31 +682,36 @@ function MeshDialog({ chatId, selected, draft, edit }: {
               {running.length > queued && <span className="text-[11px] font-medium text-sky-400">{running.length - queued} 运行中</span>}
               {queued > 0 && <span className="text-[11px] font-medium text-amber-400">排队 {queued}</span>}
             </h2>
-            <div className="order-last flex w-full items-center justify-between gap-2 md:order-none md:w-auto">
-              <div className="ovis-tonal-well inline-flex items-center gap-1 rounded-xl p-1">
+            <div className="order-last flex w-full min-w-0 items-center justify-between gap-1 lg:order-none lg:w-auto">
+              <div className="ovis-tonal-well inline-flex min-w-0 items-center gap-1 overflow-x-auto rounded-xl p-1">
                 {tabs.map(({ id, Icon, label, count }) => (
-                  <button key={id} type="button" aria-pressed={tab === id}
+                  <button key={id} type="button" aria-pressed={(showChildren ? 'children' : tab) === id}
                     onClick={() => {
+                      setShowChildren(id === 'children');
+                      setMobileIndex(false);
+                      setConfirmReset(false);
+                      if (id === 'children') return;
                       if (id === tab) return;
                       setTab(id);
                       applyFilter(emptyFilters);
                     }}
-                    className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs sm:px-2.5 ${
-                      tab === id ? 'ovis-active-chip font-medium' : 'text-zinc-400 hover:text-zinc-100'
+                    className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-1.5 text-xs sm:px-2.5 ${
+                      (showChildren ? 'children' : tab) === id ? 'ovis-active-chip font-medium' : 'text-zinc-400 hover:text-zinc-100'
                     }`}>
                     <Icon className="hidden h-3.5 w-3.5 sm:block" />{label}
-                    <span className="text-[11px] tabular-nums">{count}</span>
+                    <span className="hidden text-[11px] tabular-nums min-[400px]:inline">{count}</span>
                   </button>
                 ))}
               </div>
-              <button type="button" aria-expanded={mobileIndex} onClick={() => setMobileIndex(v => !v)}
+              {!showChildren && <button type="button" aria-expanded={mobileIndex} onClick={() => setMobileIndex(v => !v)}
                 className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs md:hidden ${
                   mobileIndex || filtered ? 'ovis-active-chip' : 'ovis-pill-surface text-zinc-300'
                 }`}>
                 <ListFilter className="h-3.5 w-3.5" />{mobileIndex ? '返回' : '目录'}
-              </button>
+              </button>}
             </div>
             <div className="ml-auto flex shrink-0 items-center gap-1">
+              {!showChildren && <>
               {agents.length > 0 && (
                 <button type="button" disabled={resetting || !!running.length} aria-label="新会话"
                   onClick={() => setConfirmReset(v => !v)}
@@ -710,10 +731,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
                 className="ovis-ghost-pill inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-300">
                 <Workflow className="h-3.5 w-3.5" /><span className="hidden sm:inline">任务图</span>
               </button>
-              <button type="button" aria-label="准备子任务" title="准备子任务启动提示" onClick={() => setManualSubtask(true)}
-                className="ovis-ghost-pill inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-300">
-                <GitBranch className="h-3.5 w-3.5" /><span className="hidden sm:inline">子任务</span>
-              </button>
+              </>}
               <button type="button" aria-label="关闭协同脉络" onClick={close}
                 className="ovis-ghost-pill flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-lg text-zinc-400 hover:text-zinc-100">
                 <X className="h-4 w-4" />
@@ -721,6 +739,11 @@ function MeshDialog({ chatId, selected, draft, edit }: {
             </div>
           </header>
 
+          {showChildren && <CodexChildList rows={children}
+            onPrepare={primary.endsWith(':codex') ? prepareParallel : undefined}
+            onOlder={page?.hasMore ? () => void useAppStore.getState().loadOlderMessages(chatId) : undefined}
+            loading={page?.loading} />}
+          <div className={showChildren ? 'hidden' : 'contents'}>
           {confirmReset && (
             <div className="ovis-tonal-well flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 py-2 text-xs">
               <span className="mr-auto text-zinc-200">重置本对话的所有协同会话？</span>
@@ -801,11 +824,11 @@ function MeshDialog({ chatId, selected, draft, edit }: {
               )}
             </div>
           </div>
+          </div>
           </>}
         </motion.div>
       </motion.div>
       <ArtifactPreviewModal artifact={preview} onClose={() => setPreview(null)} />
-      <ManualSubtaskModal open={manualSubtask} onClose={() => setManualSubtask(false)} />
     </>
   );
 }

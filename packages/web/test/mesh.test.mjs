@@ -16,6 +16,22 @@ const { editMeshDraft, emptyFilters, filterMesh, meshFocus, meshRoutes, meshTarg
 
 const nodes = [{ id: 'a', name: 'Studio' }, { id: 'b', name: 'Edge' }, { id: 'c', name: 'Lab' }];
 const names = new Map(nodes.map(n => [n.id, n.name]));
+
+test('child list groups thread updates by parent, preserves results and flags stale live snapshots', async () => {
+  const { collectCodexChildren, CodexChildList } = await vite.ssrLoadModule('/src/components/CodexChildList.tsx');
+  const turn = (parentThreadId, status, extra = {}, streaming = false) => ({
+    nodeId: 'node', agent: 'codex', role: 'assistant', status: streaming ? 'streaming' : 'done',
+    steps: [{ ts: 1234, codexChild: { threadId: 'child', parentThreadId, status, ...extra } }],
+  });
+  const rows = collectCodexChildren([
+    turn('parent', 'completed', { prompt: 'review', result: '<test> passed' }),
+    turn('parent', 'closed'), turn('other', 'running'), turn('live', 'pending', {}, true),
+  ]);
+  assert.deepEqual(rows.map(row => row.status), ['completed', 'unknown', 'pending']);
+  const html = renderToStaticMarkup(createElement(CodexChildList, { rows, onOlder() {}, onPrepare() {} }));
+  assert.equal(html.match(/<details/g)?.length, 3);
+  for (const label of ['review', '&lt;test&gt; passed', '未确认', '并行任务', '加载更早记录']) assert.ok(html.includes(label));
+});
 const record = (id, attrs = {}) => ({
   id, conversationId: 'one', fromNodeId: 'a', fromAgent: 'codex', toNodeId: 'b', toAgent: 'claude',
   prompt: 'review', resultText: 'ok', cwd: '/project', steps: [], status: 'done', startedAt: 1000,

@@ -920,3 +920,23 @@ agent-mesh-hub/
 - **Changes**: 新增 `packages/web/src/components/ManualSubtaskModal.tsx`，提供任务目标、分支、worktree、修改范围、验证命令、启动提示预览和 HTTP 安全剪贴板复制；在 `packages/web/src/components/MeshDrawer.tsx` 的「协同脉络」加入「子任务」入口。更新 `docs/session-orchestration.md` 说明启用方式。
 - **Verification**: `npm run build -w packages/web` 通过。
 - **Notes / Next**: 当前弹窗仅帮助人工把提示粘贴到宿主新会话，不持久化任务、不自动创建平台会话。需要先有受支持的宿主会话 API 才能实现真正自动启停与结果同步。
+
+### 2026-12-27 | Antigravity (`agy`) | Codex `app-server` JSON-RPC Runner Adapter
+- **Changes**:
+  - `packages/server/src/ssh/node-pool.ts`: added `supportsBidirectionalStream = true` on `SshNodeConnection` and optional `onStdinReady({ write, end })` hook to `execStream` (guarded on writable streams; existing `stdin` callers unchanged).
+  - `packages/server/src/chat/codex-app-server.ts`: implemented official `codex app-server` stdio JSON-RPC runner (`initialize` → `initialized` → `thread/start`/`thread/resume` → `turn/start`, `turn/interrupt` on abort, `env_http_headers` MCP token injection without argv leakage, streaming text/reasoning/command/fileChange/mcpToolCall/webSearch events, exact `thread/tokenUsage/updated`, and automatic `unsupported` fallback when the CLI lacks `app-server`).
+  - `packages/server/src/chat/agent-runner.ts`: wired `runCodexAppServer` as the primary runner for `codex` (with `OVIS_CODEX_EXEC_ONLY=1` opt-out and automatic `codex exec` fallback).
+  - `packages/server/test/codex-app-server.test.mjs` & `packages/server/test/node-capacity.test.mjs`: added 3 unit tests covering lifecycle/streaming/usage, resume+interrupt, and unsupported fallback; pinned legacy `codex exec` scheduler test to `OVIS_CODEX_EXEC_ONLY=1`.
+- **Verification**:
+  - `npm run build -w packages/server` passed cleanly; all server tests passed **118/118 (0 failed)**.
+  - Live smoke test against `https://api.xingchiapi.com/v1` via `codex app-server` (`0.180.0`) on `hll-1`: `content: "APP_SERVER_OK"`, `error: null`, exact token usage (`9918 / 258400`, `cached: 8704`).
+- **Notes / Next**:
+  - Ready to preview on `:8788` and idle-deploy to live `:8787` via「配置 → 预览与发布」.
+
+### 2026-12-27 | Codex | 主对话并行指令与原生子对话列表
+- 在现有未提交的 app-server 适配器上更新 `packages/server/src/{chat/codex-app-server,ssh/remote-commands}.ts`，新增 `chat/codex-children.ts`；更新 `packages/shared/src/index.ts` 和 `packages/web/src/{store,lib/chat-delivery,pages/ChatPage,components/{AgentActivityFeed,ChatMessageBlocks,MeshDrawer,CodexChildList}}`，移除 `ManualSubtaskModal.tsx`。加入 `/parallel`、显式 `--commit` 和按父子线程聚合的列表。更新 README、交接文档和 `docs/session-orchestration.md`。
+- 更新服务端 codex-app-server、chat-lifecycle 与前端 mesh、chat-queues 测试。隔离目录 `npm run build`、编排 11/11 通过，串行回归 190 通过、2 项 Python 跳过、0 失败。模拟流测试主子消息隔离、终态、请求去重和 SQLite 历史回读；本地 Chromium 模拟数据验证深色 1280px、浅色 320px 入口、展开、切换和草稿保留。
+- 仅验证模拟事件，未连接真实设备或运行付费任务，容器无中文字体。待验证节点原生事件、中文布局和主控执行交接、独立 worktree 与提交指令的效果。未部署、提交或推送。
+
+### 2026-12-27 | Codex | 子对话功能提交至 GitHub
+- 将上述 app-server 适配器、子对话列表、测试、README、HANDOFF、编排说明与本日志纳入同一提交；无关图片与对应日志保留在本地。推送前确认远端基线为 `9a2e7ff`，隔离目录串行复测 codex-app-server、chat-lifecycle、node-capacity、chat-queues、mesh 共 74/74 通过。未部署，真实节点验收待办。

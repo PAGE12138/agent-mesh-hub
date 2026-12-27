@@ -818,13 +818,17 @@ export const ChatPage = memo(function ChatPage({
       return;
     }
     const typedText = input.trim();
+    if (selectedAgent === 'codex' && /^\/parallel(?:\s+--commit)?$/i.test(typedText)) {
+      showToast('请在 /parallel 后填写任务目标');
+      return;
+    }
     const goalMatch = typedText.match(/^\/goal(?:\s+([\s\S]*))?$/i);
     const goalText = goalMatch?.[1]?.trim();
     if (goalMatch && !goalText) {
       showToast('请在 /goal 后填写本次任务目标');
       return;
     }
-    const composedText = composeOutgoingContent(typedText, pastedBlocks);
+    const composedText = composeOutgoingContent(typedText, pastedBlocks, selectedAgent);
     if ((!composedText && pendingAttachments.length === 0) || useAppStore.getState().uploadsByChat[draftKey]) return;
     setSlashQuery(null);
     if (!localStudy && typedText.startsWith('/') && !goalText && pendingAttachments.length === 0 && pastedBlocks.length === 0) {
