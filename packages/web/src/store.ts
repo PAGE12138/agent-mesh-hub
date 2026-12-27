@@ -573,7 +573,7 @@ function updateDelegationIndex(index: DelegationSummary[], chatId: string, chang
     if (i >= 0 && (next[i].status === d.status || d.status === 'running')) continue;
     if (next === index) next = index.slice();
     const { steps, resultText, cwd, ...summary } = d;
-    const row = { ...summary, prompt: d.prompt.slice(0, 6), error: d.error?.slice(0, 32) ?? null };
+    const row = { ...summary, prompt: d.prompt.slice(0, d.childId ? 80 : 6), error: d.error?.slice(0, 32) ?? null };
     if (i >= 0) next[i] = row;
     else next.push(row);
   }

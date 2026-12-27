@@ -20,7 +20,7 @@ export function usePopoverBounds(open: boolean, placement: Placement) {
   useLayoutEffect(() => {
     const panel = ref.current;
     const anchor = panel?.parentElement;
-    const stage = panel?.closest('main');
+    const stage = panel?.closest('[role="dialog"], main');
     if (!open || !panel || !anchor || !stage) return;
 
     const viewport = window.visualViewport;

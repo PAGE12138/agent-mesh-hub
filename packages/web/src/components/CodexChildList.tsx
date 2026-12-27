@@ -1,5 +1,7 @@
-import { ChevronRight, GitBranch, Loader2 } from 'lucide-react';
-import type { ChatMessageRecord, CodexChildSession } from '@agenthub/shared';
+import { ChevronRight, GitBranch, Loader2, MessageSquarePlus } from 'lucide-react';
+import type { ChatMessageRecord, CodexChildSession, QueuedRun } from '@agenthub/shared';
+import { meshStatus, type ManualChild } from '../lib/mesh';
+import { MeshStatusLabel } from './MeshNavigation';
 import { AgentIcon } from './AgentIcon';
 
 const labels = {
@@ -28,23 +30,44 @@ export function collectCodexChildren(messages: ChatMessageRecord[] = []) {
   return [...rows.values()].sort((left, right) => right.ts - left.ts);
 }
 
-export function CodexChildList({ rows, onPrepare, onOlder, loading }: {
+export function CodexChildList({ rows, manual = [], waiting, onOpen, onPrepare, onOlder, loading }: {
   rows: ReturnType<typeof collectCodexChildren>;
+  manual?: ManualChild[];
+  waiting?: Record<string, QueuedRun>;
+  onOpen?: (id?: string) => void;
   onPrepare?: () => void;
   onOlder?: () => void;
   loading?: boolean;
 }) {
   return (
-    <section aria-label="Codex 子对话" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-6">
+    <section aria-label="子对话列表" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-6">
       <div className="mx-auto max-w-3xl">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <h3 className="flex items-center gap-2 text-sm font-medium text-zinc-200"><AgentIcon agent="codex" />Codex</h3>
-          {onPrepare && <button type="button" onClick={onPrepare} title="在主对话草稿中插入 /parallel"
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          {onOpen && <button type="button" onClick={() => onOpen()}
             className="ovis-active-chip inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs">
+            <MessageSquarePlus className="h-3.5 w-3.5" />新建子对话
+          </button>}
+          {onPrepare && <button type="button" onClick={onPrepare} title="在主对话草稿中插入 /parallel"
+            className="ovis-pill-surface inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs text-zinc-300">
             <GitBranch className="h-3.5 w-3.5" />并行任务
           </button>}
         </div>
-        {!rows.length && <p className="py-12 text-center text-xs text-zinc-500">暂无子对话记录</p>}
+        {!rows.length && !manual.length && <p className="py-12 text-center text-xs text-zinc-500">暂无子对话记录</p>}
+        {manual.map(({ id, title, latest, count, hasDraft }) => (
+          <button key={id} type="button" onClick={() => onOpen?.(id)}
+            className="flex w-full shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2 py-3 text-left whitespace-nowrap hover:bg-zinc-500/5">
+            <ChevronRight className="h-4 w-4 shrink-0 text-zinc-500" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm text-zinc-100">{title}</span>
+              {latest && <span className="mt-1 block truncate text-xs text-zinc-500">
+                {[latest.toAgent, latest.model, latest.reasoningEffort, `${count} 轮`, new Date(latest.startedAt).toLocaleString()].filter(Boolean).join(' · ')}
+              </span>}
+            </span>
+            {hasDraft && <span className="text-xs text-sky-400">草稿</span>}
+            {latest && <MeshStatusLabel status={meshStatus(latest, waiting)} />}
+          </button>
+        ))}
+        {!!rows.length && <h3 className="mt-5 flex items-center gap-2 text-sm font-medium text-zinc-200"><AgentIcon agent="codex" />Codex 并行记录</h3>}
         {rows.map(child => (
           <details key={child.key} className="group border-b border-zinc-500/15 py-1">
             <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-2 py-3 hover:bg-zinc-500/5">

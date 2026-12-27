@@ -1874,7 +1874,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const { id } = request.params as { id: string };
     const conv = store.getConversation(id);
     if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
-    const cleared = store.clearDelegationSessions(id);
+    const cleared = store.clearDelegationSessions(id, true);
     return { ok: true, cleared };
   });
 
@@ -2045,7 +2045,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     return { ok: true, queued: true };
   };
 
-  // Direct user follow-up to a remote peer Agent from the Collaboration Modal (reuses peer session + optional auto-handoff to Primary)
+  const childIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
   app.post('/api/chats/:id/delegations/message', async (request, reply) => {
     const { id } = request.params as { id: string };
     const conv = store.getConversation(id);
@@ -2058,6 +2058,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       prompt?: string;
       cwd?: string;
       model?: string;
+      childId?: string;
+      reasoningEffort?: string;
       newSession?: boolean;
       notifyPrimary?: boolean;
       requestId?: string;
@@ -2074,9 +2076,20 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
     const requestedNodeId = String(b.targetNodeId || '').trim();
     const autoSchedule = b.schedule === 'auto' || requestedNodeId === 'auto';
-    const notifyPrimary = b.notifyPrimary !== false;
+    const { childId } = b;
+    if (childId !== undefined && !childIdSchema.safeParse(childId).success) {
+      return reply.code(400).send({ error: '无效子对话编号' });
+    }
+    const notifyPrimary = b.notifyPrimary ?? !childId;
+    if ((b.model !== undefined && typeof b.model !== 'string') || (b.cwd !== undefined && typeof b.cwd !== 'string')) {
+      return reply.code(400).send({ error: '无效模型或目录' });
+    }
     const cwd = (b.cwd || '').trim();
     const model = (b.model || '').trim();
+    const reasoningEffort = b.reasoningEffort ?? '';
+    if (!['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(reasoningEffort)) {
+      return reply.code(400).send({ error: '无效思考等级' });
+    }
     let peerRequest: { id: string; hash: string } | undefined;
     if (b.requestId !== undefined) {
       const requestId = typeof b.requestId === 'string' ? b.requestId.trim() : '';
@@ -2085,6 +2098,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       const hash = createHash('sha256').update(JSON.stringify([
         requestedNodeId, b.targetAgent, prompt, cwd, model, Boolean(b.newSession), notifyPrimary,
         b.schedule, b.requiredTags, b.excludedTags, b.minFreeMemMb, b.minCpuCores, b.requireGpu, b.fallbackNodeIds,
+        ...(childId || reasoningEffort || (b.model !== undefined && !model) ? [childId, reasoningEffort, b.model !== undefined] : []),
       ])).digest('hex');
       const previous = store.findDelegationRequest(id, requestId);
       if (previous) {
@@ -2095,6 +2109,15 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       peerRequest = { id: requestId, hash };
     }
     const allowedAgents: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
+    if (childId) {
+      if (autoSchedule || b.newSession || requestedNodeId !== conv.nodeId || b.targetAgent !== conv.agent || (cwd && cwd !== conv.cwd)) {
+        return reply.code(400).send({ error: '子对话只能使用主对话的设备、Agent 和目录' });
+      }
+      const previous = store.getChildTarget(id, childId);
+      if (previous && (previous.nodeId !== conv.nodeId || previous.agent !== conv.agent || previous.cwd !== conv.cwd)) {
+        return reply.code(409).send({ error: '主对话环境已变更，请新建子对话' });
+      }
+    }
     const requestedAgent = b.targetAgent && allowedAgents.includes(b.targetAgent)
       ? b.targetAgent
       : undefined;
@@ -2141,7 +2164,10 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const parentMsgId = store.getLatestMessageId(id, 'assistant') || '';
 
     // Inherit last known cwd for this peer in the same conversation if not explicitly specified
-    let inheritedCwd = cwd;
+    if (reasoningEffort && targetAgent !== 'claude' && targetAgent !== 'codex') {
+      return reply.code(400).send({ error: '该 Agent 不支持设置思考等级' });
+    }
+    let inheritedCwd = childId ? conv.cwd : cwd;
     if (!inheritedCwd) {
       inheritedCwd = store.getLastPeerCwd(id, targetNode.id, targetAgent) || '~';
     }
@@ -2159,7 +2185,9 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       targetAgent,
       prompt,
       cwd: inheritedCwd,
-      model: model || undefined,
+      model: b.model === undefined ? undefined : model,
+      reasoningEffort,
+      childId,
       newSession: Boolean(b.newSession),
       depth: 1,
     });
@@ -2212,6 +2240,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       limit: z.coerce.number().int().min(1).max(200).default(50),
       before: z.string().min(1).optional(), q: z.string().max(512).optional(),
       kind: z.enum(['chat', 'ssh']).optional(), nodeId: z.string().optional(),
+      childId: childIdSchema.optional(),
       status: z.enum(['done', 'error', 'stopped', 'running']).optional(),
       index: z.enum(['0', '1']).optional(), focus: z.string().optional(),
     }).safeParse(request.query);

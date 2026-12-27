@@ -272,6 +272,9 @@ export interface ChatMessageRecord {
 
 export interface DelegationRecord {
   id: string;
+  childId?: string | null;
+  model?: string;
+  reasoningEffort?: string;
   conversationId: string;
   parentMessageId: string;
   fromNodeId: string;

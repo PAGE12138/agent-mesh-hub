@@ -38,6 +38,7 @@ export function useMeshHistory(
   chatId: string, kind: Query['kind'], filter: MeshFilters, focus: string | undefined,
   directory: DelegationSummary[], live: DelegationRecord[], names: Map<string, string>,
   waiting: Record<string, QueuedRun>,
+  childId?: string,
 ) {
   const paged = useAppStore(s => s.activeChatId === chatId && s.delegationIndex !== null);
   const revision = useAppStore(s => s.delegationRevision);
@@ -48,8 +49,8 @@ export function useMeshHistory(
   const { nodeId, status } = filter;
   const q = filter.query.trim();
   const query = useMemo(() => ({
-    kind, nodeId, status, q, focus: !q && !nodeId && status === 'all' ? focus : undefined,
-  }), [kind, nodeId, status, q, focus]);
+    kind, nodeId, status, q, childId, focus: !q && !nodeId && status === 'all' ? focus : undefined,
+  }), [kind, nodeId, status, q, focus, childId]);
   const [history, setHistory] = useState<History>(() => ({
     query, records: new Map(), loading: paged, failed: false,
   }));

@@ -14,6 +14,7 @@ import {
   GitBranch,
   GraduationCap,
   Loader2,
+  MessagesSquare,
   Network,
   NotebookPen,
   PanelLeftOpen,
@@ -1149,6 +1150,9 @@ export const ChatPage = memo(function ChatPage({
   if (activeConv && !study) tools.push({
     label: '协同脉络', icon: Network, active: meshDrawerOpen, count: runningChatDelegations || chatDelegations.length,
     running: runningChatDelegations, run: () => setMeshDrawerOpen(!meshDrawerOpen),
+  });
+  if (activeConv && !study) tools.push({
+    label: '子对话', icon: MessagesSquare, run: () => setMeshDrawerOpen(true, 'children'),
   });
   tools.push({ label: '复制当前对话', icon: Copy, disabled: !activeConv || !messages.length, run: copyConversationMarkdown });
 

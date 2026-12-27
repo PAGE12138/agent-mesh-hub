@@ -940,3 +940,10 @@ agent-mesh-hub/
 
 ### 2026-12-27 | Codex | 子对话功能提交至 GitHub
 - 将上述 app-server 适配器、子对话列表、测试、README、HANDOFF、编排说明与本日志纳入同一提交；无关图片与对应日志保留在本地。推送前确认远端基线为 `9a2e7ff`，隔离目录串行复测 codex-app-server、chat-lifecycle、node-capacity、chat-queues、mesh 共 74/74 通过。未部署，真实节点验收待办。
+
+### 2026-12-27 | Codex | 手动子对话与协同模型、思考等级
+- 更新 `packages/shared/src/index.ts`、`packages/server/src/{db/store,routes/api,chat/delegation-runner}.ts`、`packages/web/src/{api,store,lib/{mesh,mesh-drafts,use-mesh-history,use-popover-bounds}}.ts`、`packages/web/src/{pages/ChatPage,components/{CodexChildList,MeshDrawer,MeshComposer}}.tsx`、README。手动子对话沿用主控设备、Agent 和目录；按 childId 隔离会话、锁、历史和草稿。保留原生并行记录；子对话与远端追问均可切模型，Codex/Claude 可切思考等级。工具菜单保留零记录入口。
+- 补充 `packages/server/test/chat-lifecycle.test.mjs`、`packages/web/test/mesh.test.mjs`。`npm run build` 通过，全量串行回归含编排 205 通过、2 项 Python 跳过、0 失败。模拟 app-server 验证参数、线程续聊与去重；本地 Chromium 模拟深色 1280px、浅色 320px 空历史、分页、两条子对话、草稿和远端切换通过。未连接真实节点，未部署，待真实 CLI 验收；保留工作区并行 UI 改动。
+
+### 2026-12-27 | Codex | 手动子对话功能提交与推送
+- 从 `30501d8` 单独提取手动子对话、远端模型与思考等级相关代码、测试、README 和本日志；保留其他会话的界面与动画改动。待推送快照独立 `npm run build` 通过，chat-lifecycle、codex-app-server、node-capacity、delegation-runner、db-optimization、mesh、chat-queues、chat-pages 串行 103/103 通过。未部署，真实节点验证待办。

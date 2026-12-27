@@ -522,6 +522,72 @@ test('navigation cache evicts least recently read chats and skips oversized hist
   assert.equal(large(), full);
 });
 
+test('manual children keep independent threads, execution settings and paged history apart from peers', async t => {
+  const turns = [];
+  let starts = 0;
+  const { conn, app, db, chat, post } = fixture(t, async (command, options) => {
+    const emit = message => options.onStdoutLine(JSON.stringify(message));
+    options.onStdinReady({
+      write(line) {
+        const { id, method, params } = JSON.parse(line);
+        if (method === 'initialize') emit({ id, result: {} });
+        if (method === 'thread/start' || method === 'thread/resume') {
+          emit({ id, result: { thread: { id: params.threadId ?? `thread-${++starts}` } } });
+        }
+        if (method !== 'turn/start') return;
+        const { threadId, model, effort } = params;
+        turns.push([threadId, model, effort]);
+        emit({ id, result: { turn: { id: 'turn' } } });
+        emit({ method: 'item/agentMessage/delta', params: { threadId, delta: `reply ${threadId}` } });
+        emit({ method: 'turn/completed', params: { threadId, turn: { id: 'turn', status: 'completed' } } });
+      },
+      end() {},
+    });
+    return { code: 0, stderr: '' };
+  });
+  conn.supportsBidirectionalStream = true;
+  db.updateConversation(chat.id, { remoteSessionId: 'primary', model: 'main', reasoningEffort: 'low' });
+  const body = { targetNodeId: 'test', targetAgent: 'codex', prompt: 'first task', model: 'alpha', reasoningEffort: 'high' };
+  const send = async extra => {
+    const response = await post('delegations/message', { ...body, ...extra });
+    assert.equal(response.statusCode, 200);
+    const id = response.json().delegation.id;
+    for (let attempt = 0; attempt < 100 && db.getDelegation(id).status === 'running'; attempt++) await delay(10);
+    const result = db.getDelegation(id);
+    assert.equal(result.status, 'done', result.error);
+    return result;
+  };
+  const original = { childId: 'left', requestId: 'once' };
+  const first = await send(original);
+  assert.equal(first.cwd, chat.cwd);
+  assert.equal((await send(original)).id, first.id);
+  for (const change of [{ childId: 'right' }, { model: 'beta' }, { reasoningEffort: 'medium' }]) {
+    assert.equal((await post('delegations/message', { ...body, ...original, ...change })).statusCode, 409);
+  }
+  for (const change of [{ childId: '' }, { targetNodeId: 'other' }, { targetAgent: 'claude' },
+    { cwd: '/elsewhere' }, { schedule: 'auto' }, { reasoningEffort: 'bogus' }]) {
+    assert.equal((await post('delegations/message', { ...body, childId: 'left', ...change })).statusCode, 400);
+  }
+  await send({ childId: 'right', prompt: '[SSH] plain text' });
+  await send({ prompt: 'peer', notifyPrimary: false, model: 'remote', reasoningEffort: 'medium' });
+  await post('delegations/reset-sessions', {});
+  const next = await send({ childId: 'left', prompt: 'follow-up', model: 'beta', reasoningEffort: 'xhigh' });
+  assert.deepEqual(turns, [['thread-1', 'alpha', 'high'], ['thread-2', 'alpha', 'high'],
+    ['thread-3', 'remote', 'medium'], ['thread-1', 'beta', 'xhigh']]);
+  assert.equal(next.model, 'beta');
+  assert.equal(next.reasoningEffort, 'xhigh');
+  assert.equal(db.getConversation(chat.id).remoteSessionId, 'primary');
+  assert.equal(db.getConversation(chat.id).model, 'main');
+  assert.equal(db.listDelegationIndex(chat.id)[0].prompt, body.prompt);
+  const history = async query => (await app.inject(`/api/chats/${chat.id}/delegations?${query}`)).json().delegations;
+  assert.deepEqual((await history('kind=chat&childId=left')).map(row => row.id), [first.id, next.id]);
+  assert.deepEqual((await history('kind=chat')).map(row => row.prompt), ['peer']);
+  assert.deepEqual(await history('kind=ssh'), []);
+  assert.deepEqual(db.listRecentPeerDelegations(chat.id, 'test', 'codex', '', 4, 'left').map(row => row.prompt),
+    ['first task', 'follow-up']);
+  assert.deepEqual(db.listRecentPeerDelegations(chat.id, 'test', 'codex', '').map(row => row.prompt), ['peer']);
+});
+
 test('peer follow-up retries share a single run, including after completion', async t => {
   const gate = Promise.withResolvers();
   let runs = 0;

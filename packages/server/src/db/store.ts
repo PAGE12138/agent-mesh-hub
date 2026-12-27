@@ -38,6 +38,7 @@ import type {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 type PreparedStmt = ReturnType<DatabaseSync['prepare']>;
+type DelegationSessionKey = AgentType | `${AgentType}:child:${string}`;
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -192,6 +193,9 @@ function rowToMsg(row: Record<string, unknown>): ChatMessageRecord {
 function rowToDelegation(row: Record<string, unknown>): DelegationRecord {
   return {
     id: String(row.id),
+    childId: row.child_id == null ? null : String(row.child_id),
+    model: String(row.model || ''),
+    reasoningEffort: String(row.reasoning_effort || ''),
     conversationId: String(row.conversation_id),
     parentMessageId: String(row.parent_message_id),
     fromNodeId: String(row.from_node_id),
@@ -297,6 +301,9 @@ export class HubStore {
       'ALTER TABLE nodes ADD COLUMN cpu_cores INTEGER',
       'ALTER TABLE delegations ADD COLUMN request_id TEXT',
       'ALTER TABLE delegations ADD COLUMN request_hash TEXT',
+      'ALTER TABLE delegations ADD COLUMN child_id TEXT',
+      "ALTER TABLE delegations ADD COLUMN model TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE delegations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''",
       'ALTER TABLE nodes ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE workspaces ADD COLUMN learning INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE message_requests ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0',
@@ -361,6 +368,7 @@ export class HubStore {
       "CREATE INDEX IF NOT EXISTS idx_messages_has_attachments ON chat_messages(conversation_id) WHERE attachments_json <> '[]' AND attachments_json <> ''",
       'CREATE INDEX IF NOT EXISTS idx_message_requests_created ON message_requests(created_at)',
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_delegations_request ON delegations(conversation_id, request_id) WHERE request_id IS NOT NULL',
+      'CREATE INDEX IF NOT EXISTS idx_delegations_child ON delegations(conversation_id, child_id, started_at) WHERE child_id IS NOT NULL',
       'DROP INDEX IF EXISTS idx_messages_status',
       'DROP INDEX IF EXISTS idx_delegations_conv_status',
       'DROP INDEX IF EXISTS idx_conversations_updated',
@@ -952,7 +960,7 @@ export class HubStore {
   }
 
   hasRunningPeer(id: string): boolean {
-    return !!this.stmt("SELECT 1 FROM delegations WHERE conversation_id = ? AND status = 'running' AND prompt NOT LIKE '[SSH] %' LIMIT 1").get(id);
+    return !!this.stmt("SELECT 1 FROM delegations WHERE conversation_id = ? AND status = 'running' AND (child_id IS NOT NULL OR prompt NOT LIKE '[SSH] %') LIMIT 1").get(id);
   }
 
   listRunningConversationIds(): string[] {
@@ -1476,17 +1484,17 @@ export class HubStore {
   }
 
   listDelegationIndex(conversationId: string): DelegationSummary[] {
-    // Only the command prefix and manual-stop markers are needed by the cards.
     return this.stmt(`SELECT id, conversation_id AS conversationId, parent_message_id AS parentMessageId,
       from_node_id AS fromNodeId, from_agent AS fromAgent, to_node_id AS toNodeId, to_agent AS toAgent,
-      substr(prompt, 1, 6) AS prompt, status, substr(error, 1, 32) AS error,
+      child_id AS childId, model, reasoning_effort AS reasoningEffort,
+      substr(prompt, 1, CASE WHEN child_id IS NULL THEN 6 ELSE 80 END) AS prompt, status, substr(error, 1, 32) AS error,
       started_at AS startedAt, finished_at AS finishedAt, duration_ms AS durationMs
       FROM delegations WHERE conversation_id = ? ORDER BY started_at, rowid`)
       .all(conversationId) as unknown as DelegationSummary[];
   }
 
   listDelegationsPage(conversationId: string, options: {
-    limit: number; before?: string; q?: string; kind?: 'chat' | 'ssh'; nodeId?: string;
+    limit: number; before?: string; q?: string; kind?: 'chat' | 'ssh'; nodeId?: string; childId?: string;
     status?: 'done' | 'error' | 'stopped' | 'running'; index?: boolean;
   }): DelegationPage {
     const { before, kind, nodeId, status } = options;
@@ -1502,7 +1510,12 @@ export class HubStore {
       args.push(Number(cursor.started_at), Number(cursor.rowid));
     }
     const command = "substr(d.prompt, 1, 6) = '[SSH] '";
-    if (kind) where.push(kind === 'ssh' ? command : `NOT (${command})`);
+    if (options.childId) {
+      where.push('d.child_id = ?');
+      args.push(options.childId);
+    } else if (kind) {
+      where.push('d.child_id IS NULL', kind === 'ssh' ? command : `NOT (${command})`);
+    }
     if (nodeId) {
       where.push('(d.from_node_id = ? OR d.to_node_id = ?)');
       args.push(nodeId, nodeId);
@@ -1559,15 +1572,16 @@ export class HubStore {
     toAgent: AgentType,
     excludeId: string,
     limit = 4,
+    childId?: string,
   ): Array<{ prompt: string; resultText: string }> {
     const safeLimit = Math.max(1, Math.min(20, Math.floor(limit) || 4));
     const rows = this.stmt(
       `SELECT prompt, result_text FROM delegations
        WHERE conversation_id = ? AND to_node_id = ? AND to_agent = ? AND id <> ?
-         AND status = 'done' AND prompt NOT LIKE '[SSH] %'
+         AND child_id IS ? AND status = 'done' AND (child_id IS NOT NULL OR prompt NOT LIKE '[SSH] %')
          AND (trim(prompt) <> '' OR trim(result_text) <> '')
        ORDER BY started_at DESC LIMIT ?`,
-    ).all(conversationId, toNodeId, toAgent, excludeId, safeLimit) as Array<{
+    ).all(conversationId, toNodeId, toAgent, excludeId, childId ?? null, safeLimit) as Array<{
       prompt?: string;
       result_text?: string;
     }>;
@@ -1577,10 +1591,15 @@ export class HubStore {
     }));
   }
 
+  getChildTarget(conversationId: string, childId: string) {
+    return this.stmt(`SELECT to_node_id AS nodeId, to_agent AS agent, cwd FROM delegations
+      WHERE conversation_id = ? AND child_id = ? LIMIT 1`).get(conversationId, childId);
+  }
+
   getLastPeerCwd(conversationId: string, toNodeId: string, toAgent: AgentType): string | null {
     const row = this.stmt(
       `SELECT cwd FROM delegations
-       WHERE conversation_id = ? AND to_node_id = ? AND to_agent = ? AND prompt NOT LIKE '[SSH] %'
+       WHERE conversation_id = ? AND to_node_id = ? AND to_agent = ? AND child_id IS NULL AND prompt NOT LIKE '[SSH] %'
        ORDER BY started_at DESC LIMIT 1`,
     ).get(conversationId, toNodeId, toAgent) as { cwd?: string } | undefined;
     return row?.cwd ? String(row.cwd) : null;
@@ -1601,6 +1620,9 @@ export class HubStore {
 
   createDelegation(input: {
     request?: { id: string; hash: string };
+    childId?: string;
+    model?: string;
+    reasoningEffort?: string;
     conversationId: string;
     parentMessageId: string;
     fromNodeId: string;
@@ -1616,8 +1638,9 @@ export class HubStore {
     this.stmt(
       `INSERT INTO delegations (
         id, conversation_id, parent_message_id, from_node_id, from_agent,
-        to_node_id, to_agent, prompt, cwd, status, steps_json, result_text, started_at, request_id, request_hash
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', '[]', '', ?, ?, ?)`,
+        to_node_id, to_agent, prompt, cwd, status, steps_json, result_text, started_at, request_id, request_hash,
+        child_id, model, reasoning_effort
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', '[]', '', ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       input.conversationId,
@@ -1631,9 +1654,15 @@ export class HubStore {
       now,
       input.request?.id ?? null,
       input.request?.hash ?? null,
+      input.childId ?? null,
+      input.model ?? '',
+      input.reasoningEffort ?? '',
     );
     return {
       id,
+      childId: input.childId ?? null,
+      model: input.model ?? '',
+      reasoningEffort: input.reasoningEffort ?? '',
       conversationId: input.conversationId,
       parentMessageId: input.parentMessageId,
       fromNodeId: input.fromNodeId,
@@ -2213,7 +2242,7 @@ export class HubStore {
   getDelegationSession(
     conversationId: string,
     nodeId: string,
-    agent: AgentType,
+    agent: DelegationSessionKey,
   ): { remoteSessionId: string; model: string; cwd: string; updatedAt: number } | null {
     const row = this.stmt(
       `SELECT remote_session_id, model, cwd, updated_at
@@ -2234,7 +2263,7 @@ export class HubStore {
   setDelegationSession(
     conversationId: string,
     nodeId: string,
-    agent: AgentType,
+    agent: DelegationSessionKey,
     remoteSessionId: string,
     model = '',
     cwd = '~',
@@ -2251,14 +2280,14 @@ export class HubStore {
     ).run(conversationId, nodeId, agent, remoteSessionId.trim(), model || '', cwd || '~', Date.now());
   }
 
-  clearDelegationSession(conversationId: string, nodeId: string, agent: AgentType) {
+  clearDelegationSession(conversationId: string, nodeId: string, agent: DelegationSessionKey) {
     this.stmt('DELETE FROM delegation_sessions WHERE conversation_id = ? AND node_id = ? AND agent = ?')
       .run(conversationId, nodeId, agent);
   }
 
-  clearDelegationSessions(conversationId: string): number {
-    const res = this.stmt('DELETE FROM delegation_sessions WHERE conversation_id = ?')
-      .run(conversationId);
+  clearDelegationSessions(conversationId: string, peersOnly = false): number {
+    const res = this.stmt("DELETE FROM delegation_sessions WHERE conversation_id = ? AND (? = 0 OR agent NOT LIKE '%:child:%')")
+      .run(conversationId, Number(peersOnly));
     return Number(res.changes || 0);
   }
 

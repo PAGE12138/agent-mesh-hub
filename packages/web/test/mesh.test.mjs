@@ -84,6 +84,45 @@ test('peer choices retain agents sharing one node and exclude command-only nodes
   ];
   assert.deepEqual(meshTargets(rows, nodes, 'a:codex').map(t => t.key), ['b:codex', 'b:claude']);
   assert.deepEqual(meshTargets([rows[2]], nodes, 'a:codex').map(t => t.key), ['c:claude']);
+  const available = [{ ...nodes[0], agents: ['codex'] }, { ...nodes[1], agents: ['claude', 'codex'] },
+    { ...nodes[2], agents: ['codex'], isolated: true }];
+  assert.deepEqual(meshTargets([], available, 'a:codex', true).map(target => target.key), ['b:claude', 'b:codex']);
+});
+
+test('manual children have distinct drafts, model choices, retry identities and list entries', async t => {
+  const { manualChildren, meshAttempt } = await vite.ssrLoadModule('/src/lib/mesh.ts');
+  const { readMeshDraft, saveMeshDraft } = await vite.ssrLoadModule('/src/lib/mesh-drafts.ts');
+  const storage = new Map();
+  globalThis.sessionStorage = { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) };
+  t.after(() => { delete globalThis.sessionStorage; });
+  const key = 'child:left';
+  const settings = { model: 'custom', reasoningEffort: 'high' };
+  let state = {};
+  const act = action => { state = editMeshDraft(state, { chatId: 'one', key, ...action }); };
+  act({ kind: 'settings', settings });
+  act({ kind: 'childNotify', enabled: true });
+  act({ kind: 'edit', key: 'child:right', text: 'separate draft' });
+  const attempt = meshAttempt('check', true, undefined, settings);
+  act({ kind: 'send', attempt });
+  act({ kind: 'settings', settings: { model: 'new', reasoningEffort: 'low' } });
+  saveMeshDraft('one', state.one);
+  const restored = readMeshDraft('one');
+  assert.deepEqual(restored.peers[key].pending, attempt);
+  assert.equal(restored.peers[key].settings.model, 'new');
+  assert.equal(restored.peers[key].notify, true);
+  assert.equal(restored.notify, undefined);
+  assert.equal(meshAttempt('check', true, attempt, settings), attempt);
+  for (const change of [{ model: '' }, { reasoningEffort: 'medium' }]) {
+    assert.notEqual(meshAttempt('check', true, attempt, { ...settings, ...change }).requestId, attempt.requestId);
+  }
+  act({ kind: 'finish', text: '' });
+  assert.equal(state.one.peers[key].settings.model, 'new');
+  const rows = [record('first', { childId: 'left' }), record('next', { childId: 'left', prompt: 'follow-up' }),
+    record('peer', { toNodeId: 'c', model: 'remote', reasoningEffort: 'max' })];
+  const manual = manualChildren(rows, state.one);
+  assert.deepEqual(manual.map(item => [item.id, item.title, item.count]), [['right', 'separate draft', 0], ['left', 'review', 2]]);
+  const targets = meshTargets(rows, nodes, 'a:codex');
+  assert.deepEqual(targets.map(target => [target.key, target.model, target.reasoningEffort]), [['c:claude', 'remote', 'max']]);
 });
 
 test('a late send result only updates its originating conversation and peer, preserving new typing', () => {

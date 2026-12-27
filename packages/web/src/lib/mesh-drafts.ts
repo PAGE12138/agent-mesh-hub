@@ -1,12 +1,19 @@
-import type { MeshAttempt, MeshDraft } from './mesh';
+import type { MeshAttempt, MeshDraft, MeshSettings } from './mesh';
 
 const prefix = 'ovis_mesh_draft:';
+
+function readSettings(value: MeshSettings) {
+  return {
+    ...(typeof value.model === 'string' && { model: value.model }),
+    ...(typeof value.reasoningEffort === 'string' && { reasoningEffort: value.reasoningEffort }),
+  };
+}
 
 function readAttempt(value?: MeshAttempt): MeshAttempt | undefined {
   if (!value) return;
   const { requestId, prompt, notifyPrimary } = value;
   if (typeof requestId === 'string' && requestId && typeof prompt === 'string' && prompt.trim() &&
-      typeof notifyPrimary === 'boolean') return { requestId, prompt, notifyPrimary };
+      typeof notifyPrimary === 'boolean') return { requestId, prompt, notifyPrimary, ...readSettings(value) };
 }
 
 export function readMeshDraft(chatId: string): MeshDraft | undefined {
@@ -21,7 +28,9 @@ export function readMeshDraft(chatId: string): MeshDraft | undefined {
       // leave the send button waiting forever for the original page.
       const pending = readAttempt(peer.pending);
       const retry = readAttempt(peer.retry);
-      peers[key] = { text: peer.text, sending: false, ...(pending && { pending }), ...(retry && { retry }) };
+      peers[key] = { text: peer.text, sending: false, ...(pending && { pending }), ...(retry && { retry }),
+        ...(peer.settings && { settings: readSettings(peer.settings) }),
+        ...(typeof peer.notify === 'boolean' && { notify: peer.notify }) };
     }
     return {
       peers,

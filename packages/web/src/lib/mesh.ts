@@ -4,7 +4,7 @@ export type MeshStatus = 'running' | 'queued' | 'done' | 'error' | 'stopped';
 type WaitingPeers = Record<string, QueuedRun>;
 
 export function isSshCommandDelegation(d: DelegationSummary) {
-  return d.prompt.startsWith('[SSH] ');
+  return !d.childId && d.prompt.startsWith('[SSH] ');
 }
 
 export function meshStatus(d: DelegationSummary, waiting?: WaitingPeers): MeshStatus {
@@ -23,30 +23,48 @@ export function meshFocus(rows: DelegationSummary[]) {
     ?? rows[0];
 }
 
-export interface MeshTarget {
+export interface MeshSettings {
+  model?: string;
+  reasoningEffort?: string;
+}
+
+export interface MeshTarget extends MeshSettings {
   key: string;
+  childId?: string;
+  fresh?: boolean;
   nodeId: string;
   nodeName: string;
   agent: AgentType;
 }
 
-export function meshTargets(rows: DelegationSummary[], nodes: NodeRecord[], primary: string) {
+export function meshTargets(rows: DelegationSummary[], nodes: NodeRecord[], primary: string, includeAvailable = false) {
   const names = new Map(nodes.map(n => [n.id, n.name]));
   const targets = new Map<string, MeshTarget>();
-  function add(nodeId: string, agent: AgentType) {
+  function add(nodeId: string, agent: AgentType, settings?: MeshSettings, fresh = false) {
     const key = nodeId + ':' + agent;
-    if (nodeId === '__user__' || primary === key || targets.has(key) || !names.has(nodeId)) return;
-    targets.set(key, { key, nodeId, nodeName: names.get(nodeId)!, agent });
+    if (nodeId === '__user__' || primary === key || !names.has(nodeId)) return;
+    const previous = targets.get(key);
+    if (previous && (!settings || previous.model !== undefined)) return;
+    targets.set(key, { key, nodeId, nodeName: names.get(nodeId)!, agent, fresh,
+      model: settings?.model, reasoningEffort: settings?.reasoningEffort });
   }
   for (let i = rows.length - 1; i >= 0; i--) {
     const d = rows[i];
-    if (isSshCommandDelegation(d)) continue;
-    add(d.toNodeId, d.toAgent);
+    if (d.childId || isSshCommandDelegation(d)) continue;
+    add(d.toNodeId, d.toAgent, d);
     add(d.fromNodeId, d.fromAgent);
   }
   // Command-only histories can start a dialogue on the command's destination.
   if (!targets.size) {
-    for (let i = rows.length - 1; i >= 0; i--) add(rows[i].toNodeId, rows[i].toAgent);
+    for (let i = rows.length - 1; i >= 0; i--) if (!rows[i].childId) add(rows[i].toNodeId, rows[i].toAgent);
+  }
+  if (includeAvailable) {
+    for (const node of nodes) {
+      if (node.isolated) continue;
+      for (const agent of node.agents ?? []) {
+        if (agent === 'agy' || agent === 'codex' || agent === 'claude' || agent === 'penguin') add(node.id, agent, undefined, true);
+      }
+    }
   }
   return [...targets.values()];
 }
@@ -101,21 +119,24 @@ export function meshRoutes(rows: DelegationSummary[], waiting: WaitingPeers) {
 
 // Drafts live above the modal so closing it or receiving a late POST response
 // cannot move text between conversations or between agents on the same node.
-export interface MeshAttempt {
+export interface MeshAttempt extends MeshSettings {
   requestId: string;
   prompt: string;
   notifyPrimary: boolean;
 }
 
-export function meshAttempt(text: string, notifyPrimary: boolean, retry?: MeshAttempt): MeshAttempt {
+export function meshAttempt(text: string, notifyPrimary: boolean, retry?: MeshAttempt, settings: MeshSettings = {}): MeshAttempt {
   const prompt = text.trim();
-  if (retry?.prompt === prompt && retry.notifyPrimary === notifyPrimary) return retry;
+  if (retry?.prompt === prompt && retry.notifyPrimary === notifyPrimary && retry.model === settings.model &&
+      retry.reasoningEffort === settings.reasoningEffort) return retry;
   // getRandomValues is also available on LAN HTTP.
   const requestId = 'peer-' + Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-  return { requestId, prompt, notifyPrimary };
+  return { requestId, prompt, notifyPrimary, ...settings };
 }
 
 interface PeerDraft {
+  settings?: MeshSettings;
+  notify?: boolean;
   text: string;
   sending: boolean;
   retry?: MeshAttempt;
@@ -127,7 +148,39 @@ export interface MeshDraft {
   notify?: boolean;
   peers: Record<string, PeerDraft>;
 }
+
+export interface ManualChild {
+  id: string;
+  title: string;
+  count: number;
+  latest?: DelegationSummary;
+  hasDraft?: boolean;
+}
+
+export function manualChildren(rows: DelegationSummary[], draft?: MeshDraft) {
+  const children = new Map<string, ManualChild>();
+  for (const row of rows) {
+    const id = row.childId;
+    if (!id) continue;
+    const child = children.get(id) ?? { id, title: row.prompt, count: 0 };
+    child.count++;
+    child.latest = row;
+    children.set(id, child);
+  }
+  for (const [key, peer] of Object.entries(draft?.peers ?? {})) {
+    if (!key.startsWith('child:') || !(peer.text || peer.pending)) continue;
+    const id = key.slice(6);
+    const child = children.get(id) ?? { id, title: peer.text || peer.pending!.prompt, count: 0 };
+    child.hasDraft = true;
+    children.set(id, child);
+  }
+  return [...children.values()].sort((left, right) =>
+    (right.latest?.startedAt ?? Infinity) - (left.latest?.startedAt ?? Infinity));
+}
+
 export type MeshEdit =
+  | { kind: 'settings'; key: string; settings: MeshSettings }
+  | { kind: 'childNotify'; key: string; enabled: boolean }
   | { kind: 'notify'; enabled: boolean }
   | { kind: 'select'; key: string }
   | { kind: 'edit'; key: string; text: string }
@@ -142,7 +195,11 @@ export function editMeshDraft(state: Record<string, MeshDraft>, action: MeshEdit
   if (action.kind === 'select') return { ...state, [action.chatId]: { ...chat, target: key } };
   const previous = chat.peers[key] ?? { text: '', sending: false };
   let peer: PeerDraft;
-  if (action.kind === 'send') {
+  if (action.kind === 'settings') {
+    peer = { ...previous, settings: action.settings };
+  } else if (action.kind === 'childNotify') {
+    peer = { ...previous, notify: action.enabled };
+  } else if (action.kind === 'send') {
     peer = { sending: true, text: previous.pending ? previous.text : '', pending: action.attempt };
   } else if (action.kind === 'dismiss') {
     peer = { sending: false, text: previous.text };
@@ -156,7 +213,9 @@ export function editMeshDraft(state: Record<string, MeshDraft>, action: MeshEdit
     peer = { sending: false, text: [action.text, previous.text].filter(Boolean).join('\n'),
       ...(action.retry ? { retry: action.retry } : {}) };
   }
+  if (previous.settings && !peer.settings) peer.settings = previous.settings;
+  if (previous.notify !== undefined && peer.notify === undefined) peer.notify = previous.notify;
   const peers = { ...chat.peers, [key]: peer };
-  if (!peer.sending && !peer.text && !peer.pending) delete peers[key];
+  if (!peer.sending && !peer.text && !peer.pending && !peer.settings && peer.notify === undefined) delete peers[key];
   return { ...state, [action.chatId]: { ...chat, peers } };
 }

@@ -459,11 +459,13 @@ export const api = {
 
   listDelegations: () => req<{ delegations: DelegationRecord[] }>('/api/delegations?active=1&limit=200'),
   getChatDelegations: (chatId: string, options: {
+    childId?: string;
     kind: 'chat' | 'ssh'; q: string; nodeId: string | null; before?: string; focus?: string;
     status: 'all' | 'running' | 'queued' | 'done' | 'error' | 'stopped';
   }, signal?: AbortSignal) => {
     const { kind, before, focus, q, nodeId, status } = options;
     const query = new URLSearchParams({ limit: '50', kind });
+    if (options.childId) query.set('childId', options.childId);
     if (before) query.set('before', before);
     if (focus) query.set('focus', focus);
     if (nodeId) query.set('nodeId', nodeId);
@@ -494,6 +496,8 @@ export const api = {
       prompt: string;
       cwd?: string;
       model?: string;
+      reasoningEffort?: string;
+      childId?: string;
       newSession?: boolean;
       notifyPrimary?: boolean;
       requestId: string;
