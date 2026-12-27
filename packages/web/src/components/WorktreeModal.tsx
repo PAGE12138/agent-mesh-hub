@@ -1,3 +1,4 @@
+import { backdropMotion, dialogMotion, popoverMotion } from '../lib/motion';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -109,10 +110,7 @@ function BranchDropdown({
       <AnimatePresence>
         {open && (
           <motion.div
-            initial={{ opacity: 0, y: -4, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -3, scale: 0.98 }}
-            transition={{ duration: 0.12 }}
+            {...popoverMotion()}
             className="ovis-pop-panel absolute left-0 right-0 top-full z-50 mt-1.5 max-h-52 overflow-y-auto rounded-xl p-1"
           >
             {branches.length === 0 ? (
@@ -328,13 +326,10 @@ export function WorktreeModal({
   };
 
   return (
-    <AnimatePresence>
+    <AnimatePresence propagate>
       {open && (
         <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.12 }}
+          {...backdropMotion}
           className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
           {...backdropClose}
         >
@@ -342,10 +337,7 @@ export function WorktreeModal({
             role="dialog"
             aria-modal="true"
             aria-label="Worktree 与 Diff"
-            initial={{ opacity: 0, scale: 0.97, y: 6 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.98, y: 4 }}
-            transition={{ duration: 0.14, ease: [0.2, 0.9, 0.2, 1] }}
+            {...dialogMotion}
             className="ovis-modal-surface flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl"
           >
             {/* Header */}

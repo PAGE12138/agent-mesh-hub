@@ -426,6 +426,34 @@ test('indexed chat selection replays live changes, drops stale switches and prun
   assert.deepEqual(state().delegations.map(d => d.id), ['active']);
 });
 
+test('collapsed groups count each busy chat once, including pinned chats and independent peers', async () => {
+  const { collectActivity, activityLabel } = await vite.ssrLoadModule('/src/lib/activity.ts');
+  const chats = ['active', 'waiting', 'peer', 'queued', 'idle'].map(id => ({ id, workspaceId: 'group', pinned: id === 'peer' }));
+  const result = collectActivity(chats, { active: true, waiting: true, idle: false }, { waiting: { reason: 'session' } }, {
+    one: { conversationId: 'queued' }, two: { conversationId: 'queued' }, three: { conversationId: 'active' },
+  }, ['peer', 'peer', 'active']);
+  assert.deepEqual(result.byWorkspace.get('group'), { running: 2, waiting: 2 });
+  assert.equal(activityLabel(result.total), '2 个会话运行中，2 个会话排队中');
+  assert.equal(activityLabel(result.pinned), '1 个会话运行中');
+  assert.equal(result.byChat.get('waiting'), '等待会话');
+  assert.equal(result.byChat.get('queued'), '协同排队');
+  assert.equal(result.byChat.has('idle'), false);
+  assert.equal(collectActivity(chats, {}, {}, {}, []).byWorkspace.size, 0);
+});
+
+test('header counts child threads separately from mesh tasks, independent of snapshot order', async () => {
+  const { collectToolActivity } = await vite.ssrLoadModule('/src/lib/activity.ts');
+  const rows = [
+    { id: 'live', status: 'running' }, { id: 'old', status: 'done' },
+    { id: 'second', childId: 'one', status: 'running', startedAt: 2 },
+    { id: 'first', childId: 'one', status: 'done', startedAt: 1 },
+    { id: 'other', childId: 'two', status: 'running', startedAt: 3 },
+  ];
+  const expected = { mesh: { count: 2, running: 1, queued: 0 }, children: { count: 2, running: 1, queued: 1 } };
+  assert.deepEqual(collectToolActivity(rows, { second: {} }), expected);
+  assert.deepEqual(collectToolActivity(rows.reverse(), { second: {} }), expected);
+});
+
 test('candidate confirmation is distinct from a normal keyboard shortcut', async () => {
   const { isComposing } = await vite.ssrLoadModule('/src/lib/keyboard.ts');
   assert.equal(isComposing({ isComposing: true, keyCode: 13 }), true);

@@ -945,5 +945,13 @@ agent-mesh-hub/
 - 更新 `packages/shared/src/index.ts`、`packages/server/src/{db/store,routes/api,chat/delegation-runner}.ts`、`packages/web/src/{api,store,lib/{mesh,mesh-drafts,use-mesh-history,use-popover-bounds}}.ts`、`packages/web/src/{pages/ChatPage,components/{CodexChildList,MeshDrawer,MeshComposer}}.tsx`、README。手动子对话沿用主控设备、Agent 和目录；按 childId 隔离会话、锁、历史和草稿。保留原生并行记录；子对话与远端追问均可切模型，Codex/Claude 可切思考等级。工具菜单保留零记录入口。
 - 补充 `packages/server/test/chat-lifecycle.test.mjs`、`packages/web/test/mesh.test.mjs`。`npm run build` 通过，全量串行回归含编排 205 通过、2 项 Python 跳过、0 失败。模拟 app-server 验证参数、线程续聊与去重；本地 Chromium 模拟深色 1280px、浅色 320px 空历史、分页、两条子对话、草稿和远端切换通过。未连接真实节点，未部署，待真实 CLI 验收；保留工作区并行 UI 改动。
 
+### 2026-12-27 | Codex | 对话快捷入口与收起工作区活动提示
+- 更新 `packages/web/src/{App,pages/ChatPage,components/{ChatToolsMenu,ConversationRow,ActivityBadge}}.tsx`、`lib/activity.ts` 与 `packages/web/test/chat-pages.test.mjs`：协同、手动和原生子对话分组统计，提供 Worktree 与 Diff 和终端快捷入口；工作区、置顶组与窄侧栏区分运行、排队，按会话去重。未增加远端轮询。
+- 更新 `packages/web/src/{index.css,lib/motion.ts}`、`components/{ui/primitives,MeshDrawer,WorktreeModal,ProjectConfigModal,RemoteHistoryModal,AgentPickerPopover,FolderPickerPopover,ModelPickerPopover,ReasoningEffortPopover,AgyQuotaPopover}.tsx`，统一展开、弹窗、菜单、提示与状态动效，适配减少动态效果。
+- `npm run build -w packages/web`、前端串行测试 73/73、`git diff --check` 通过。Chromium 本地模拟验证深浅主题、出入场、分组折叠、活动清除、快捷入口与 320–1150px 共 10 种窗口宽度无重叠。容器缺中文字体，待实机复核中文排版；未部署或推送。
+
 ### 2026-12-27 | Codex | 手动子对话功能提交与推送
 - 从 `30501d8` 单独提取手动子对话、远端模型与思考等级相关代码、测试、README 和本日志；保留其他会话的界面与动画改动。待推送快照独立 `npm run build` 通过，chat-lifecycle、codex-app-server、node-capacity、delegation-runner、db-optimization、mesh、chat-queues、chat-pages 串行 103/103 通过。未部署，真实节点验证待办。
+
+### 2026-12-27 | Codex | 对话快捷栏与侧栏动效提交
+- 在 `3d04987` 之上单独提交上述前端组件、动效、活动统计、测试及本日志。复用前端构建、73/73 测试与 Chromium 验证结果，提交前检查差异；保留无关日志，未部署。

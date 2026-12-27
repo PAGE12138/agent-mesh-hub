@@ -1,11 +1,10 @@
 import { createDelegationDecoder, createMessageDecoder, LOCAL_STUDY_NODE, type WorkspaceRecord } from '@agenthub/shared';
 import { useShallow } from 'zustand/react/shallow';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Check,
-  ChevronDown,
   ChevronRight,
   Folder,
   FolderMinus,
@@ -29,6 +28,9 @@ import {
 } from 'lucide-react';
 import type { AgentType, ApprovalRecord, ConversationRecord, NodeCapacity, NodeRecord } from '@agenthub/shared';
 import { api } from './api';
+import { activityLabel, collectActivity } from './lib/activity';
+import { expandMotion } from './lib/motion';
+import { ActivityBadge, ActivitySignal } from './components/ActivityBadge';
 import { createChatEventBuffer } from './lib/chat-events';
 import { useAppStore, watchQueues, type NavTab } from './store';
 import { ConversationRow, type ConversationActions } from './components/ConversationRow';
@@ -49,6 +51,18 @@ const NAV_ITEMS: { key: NavTab; label: string; icon: typeof MessageSquare }[] = 
   { key: 'chat', label: '对话', icon: MessageSquare },
   { key: 'fleet', label: '配置', icon: SlidersHorizontal },
 ];
+
+function GroupRows({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
+  const reduced = useReducedMotion();
+  if (reduced) return collapsed ? null : children;
+  return (
+    <div inert={collapsed}>
+      <AnimatePresence initial={false}>
+        {!collapsed && <motion.div {...expandMotion} className="overflow-hidden">{children}</motion.div>}
+      </AnimatePresence>
+    </div>
+  );
+}
 
 export function App() {
   // Token updates in background chats must not redraw the entire sidebar.
@@ -292,7 +306,11 @@ export function App() {
     upsertApprovalLocal,
   ]);
 
-  const peerWaits = useMemo(() => new Set(Object.values(waitingPeers).map(task => task.conversationId)), [waitingPeers]);
+  const runningPeers = useAppStore(useShallow(state => state.delegations
+    .filter(task => task.status === 'running' && !state.waitingPeers[task.id]).map(task => task.conversationId)));
+  const activity = useMemo(() => collectActivity(conversations, runningChatIds, waitingChats, waitingPeers, runningPeers),
+    [conversations, runningChatIds, waitingChats, waitingPeers, runningPeers]);
+  const railActivity = activityLabel(activity.total);
 
   const rowActions = useMemo<ConversationActions>(() => ({
     select(id) {
@@ -369,10 +387,8 @@ export function App() {
 
   const renderConversationRow = (c: ConversationRecord) => {
     const active = tab === 'chat' && activeChatId === c.id;
-    const waiting = waitingChats[c.id];
-    const peerQueued = !waiting && !runningChatIds[c.id] && peerWaits.has(c.id);
-    const isRunning = Boolean(runningChatIds[c.id] || waiting || peerQueued);
-    const waitLabel = peerQueued ? '协同排队' : waiting?.reason === 'session' ? '等待会话' : waiting ? '排队中' : '';
+    const isRunning = activity.byChat.has(c.id);
+    const waitLabel = activity.byChat.get(c.id) ?? '';
     return (
       <ConversationRow key={c.id} id={c.id} title={c.title} agent={c.agent} nodeName={nodeNames.get(c.nodeId)}
         pinned={!!c.pinned} active={active} isDragging={draggingChatId === c.id}
@@ -417,7 +433,7 @@ export function App() {
 
       {/* Collapsible Frosted Left Rail (slide-over drawer on <768px mobile) */}
       <aside
-        className={`ovis-rail fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col border-r border-white/[0.06] transition-[transform,width] duration-200 ease-out select-none caret-transparent md:relative md:z-10 md:translate-x-0 ${
+        className={`ovis-rail fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col border-r border-white/[0.06] select-none caret-transparent md:relative md:z-10 md:translate-x-0 ${
           mobileMenuOpen ? 'visible translate-x-0 shadow-[12px_0_40px_rgba(0,0,0,0.45)]' : 'invisible -translate-x-full md:visible'
         } ${
           sidebarCollapsed ? 'w-[276px] px-3 py-4 md:w-[64px] md:items-center md:px-2' : 'w-[276px] px-3 py-4'
@@ -431,10 +447,14 @@ export function App() {
                 type="button"
                 aria-label="展开侧边栏"
                 onClick={toggleSidebar}
-                title="展开侧边栏"
-                className="ovis-pill-surface flex h-9 w-9 items-center justify-center rounded-xl text-zinc-200 cursor-pointer"
+                aria-description={railActivity || undefined}
+                title={railActivity || '展开侧边栏'}
+                className="ovis-pill-surface relative flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-xl whitespace-nowrap text-zinc-200"
               >
                 <PanelLeftOpen className="h-4 w-4" />
+                {railActivity && <span className={`ovis-activity absolute -right-1 -bottom-1 flex rounded-md bg-[var(--ovis-rail)] p-0.5 ${activity.total.running ? 'text-sky-400' : 'text-amber-400'}`}>
+                  <ActivitySignal />
+                </span>}
               </button>
 
               <button
@@ -641,19 +661,17 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setPinnedCollapsed((v) => !v)}
-                className="mb-1.5 flex w-full items-center gap-1.5 px-2 text-left text-xs font-medium text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                aria-expanded={!pinnedCollapsed}
+                className="mb-1.5 flex w-full shrink-0 items-center gap-1.5 px-2 text-left text-xs font-medium whitespace-nowrap text-zinc-500 hover:text-zinc-300 cursor-pointer"
               >
-                {pinnedCollapsed ? (
-                  <ChevronRight className="h-3 w-3 shrink-0" />
-                ) : (
-                  <ChevronDown className="h-3 w-3 shrink-0" />
-                )}
+                <ChevronRight className="ovis-disclosure size-3 shrink-0" />
                 <span>已置顶</span>
                 <span className="tabular-nums">{pinnedChats.length}</span>
+                {pinnedCollapsed && <ActivityBadge counts={activity.pinned} />}
               </button>
-              {!pinnedCollapsed && (
+              <GroupRows collapsed={pinnedCollapsed}>
                 <div className="space-y-0.5">{pinnedChats.map(renderConversationRow)}</div>
-              )}
+              </GroupRows>
             </div>
           )}
 
@@ -717,24 +735,22 @@ export function App() {
                       }`}
                     >
                       <div
-                        className="group flex items-center justify-between gap-1 rounded-xl px-2 py-1.5 text-[12.5px] text-zinc-300 hover:bg-white/[0.045]"
+                        className="group flex items-center justify-between gap-1 rounded-xl px-2 py-1.5 text-[12.5px] text-zinc-300 transition-colors hover:bg-white/[0.045]"
                         title={`${wsNode?.name || ws.name}: ${ws.path}`}
                       >
                         <button
                           type="button"
                           onClick={() => setCollapsedWs((s) => ({ ...s, [ws.id]: !s[ws.id] }))}
                           aria-expanded={!collapsed}
-                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
+                          className="flex min-w-0 flex-1 shrink-0 items-center gap-1.5 text-left whitespace-nowrap cursor-pointer"
                         >
-                          {collapsed ? (
-                            <ChevronRight className="h-3 w-3 shrink-0 text-zinc-500" />
-                          ) : (
-                            <ChevronDown className="h-3 w-3 shrink-0 text-zinc-500" />
-                          )}
+                          <ChevronRight className="ovis-disclosure size-3 shrink-0 text-zinc-500" />
                           {ws.learning ? <GraduationCap className="h-4 w-4 shrink-0 text-sky-400" /> :
                             <Folder className="size-4 shrink-0 text-sky-400" />}
                           <span className="truncate font-medium">{ws.name}</span>
-                          {wsChats.length > 0 && !isDropOver && (
+                          {collapsed && !isDropOver && activity.byWorkspace.has(ws.id) ? (
+                            <ActivityBadge counts={activity.byWorkspace.get(ws.id)} />
+                          ) : wsChats.length > 0 && !isDropOver && (
                             <span className="shrink-0 text-[11px] text-zinc-500 tabular-nums">{wsChats.length}</span>
                           )}
                           {isDropOver && (
@@ -800,7 +816,7 @@ export function App() {
                         </div>
                       </div>
 
-                      {!collapsed && (
+                      <GroupRows collapsed={collapsed}>
                         <div className="ml-2.5 space-y-0.5 border-l border-white/[0.06] pl-2">
                           {wsChats.length === 0 ? (
                             <button
@@ -818,7 +834,7 @@ export function App() {
                             wsChats.map(renderConversationRow)
                           )}
                         </div>
-                      )}
+                      </GroupRows>
                     </div>
                   );
                 })}
@@ -949,16 +965,18 @@ export function App() {
         </Modal>
       )}
       <Suspense fallback={null}>
-        {connectOpen && <QuickConnectModal open={connectOpen} onClose={() => setConnectOpen(false)} />}
-        {workspaceModalOpen && <WorkspaceModal open={workspaceModalOpen} onClose={() => setWorkspaceModalOpen(false)} />}
-        {historyOpen && RemoteHistoryModal && (
-          <RemoteHistoryModal
-            open={historyOpen}
-            onClose={() => setHistoryOpen(false)}
-            initialNodeId={historyTarget.nodeId}
-            initialAgent={historyTarget.agent}
-          />
-        )}
+        <AnimatePresence>
+          {connectOpen && <QuickConnectModal key="connect" open={connectOpen} onClose={() => setConnectOpen(false)} />}
+          {workspaceModalOpen && <WorkspaceModal key="workspace" open={workspaceModalOpen} onClose={() => setWorkspaceModalOpen(false)} />}
+          {historyOpen && RemoteHistoryModal && (
+            <RemoteHistoryModal key="history"
+              open={historyOpen}
+              onClose={() => setHistoryOpen(false)}
+              initialNodeId={historyTarget.nodeId}
+              initialAgent={historyTarget.agent}
+            />
+          )}
+        </AnimatePresence>
       </Suspense>
       {moveMenu && (() => {
         const targetChat = conversations.find((x) => x.id === moveMenu.chatId);

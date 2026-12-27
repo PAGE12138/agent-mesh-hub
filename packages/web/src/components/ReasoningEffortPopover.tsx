@@ -1,3 +1,4 @@
+import { popoverMotion } from '../lib/motion';
 import { usePopoverBounds } from '../lib/use-popover-bounds';
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -93,10 +94,7 @@ export function ReasoningEffortPopover({
         {open && (
           <motion.div
             ref={panel}
-            initial={{ opacity: 0, y: opensUp ? 4 : -4, scale: 0.97 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: opensUp ? 3 : -3, scale: 0.98 }}
-            transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
+            {...popoverMotion(opensUp)}
             style={{ transformOrigin: opensUp ? 'bottom right' : 'top left' }}
             className={`ovis-pop-panel absolute z-50 w-44 overflow-y-auto overscroll-contain rounded-2xl p-1.5 ${
               opensUp ? 'bottom-full mb-2' : 'left-0 top-full mt-2'

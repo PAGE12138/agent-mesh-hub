@@ -1,3 +1,4 @@
+import { popoverMotion } from '../lib/motion';
 import { usePopoverBounds } from '../lib/use-popover-bounds';
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -68,10 +69,7 @@ export function AgentPickerPopover({
         {open && (
           <motion.div
             ref={panel}
-            initial={{ opacity: 0, y: -4, scale: 0.97 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -3, scale: 0.98 }}
-            transition={{ duration: 0.12, ease: [0.2, 0.9, 0.2, 1] }}
+            {...popoverMotion()}
             style={{ transformOrigin: 'top left' }}
             className="ovis-pop-panel absolute left-0 top-full z-40 mt-2 w-[376px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-2xl p-2"
           >

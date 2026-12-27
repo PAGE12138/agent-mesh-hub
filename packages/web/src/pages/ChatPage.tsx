@@ -1,4 +1,5 @@
 import { isComposing } from '../lib/keyboard';
+import { collectToolActivity } from '../lib/activity';
 import { useShallow } from 'zustand/react/shallow';
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -36,6 +37,7 @@ import { uploadDraftFiles } from '../lib/draft-uploads';
 import { conversationMarkdown } from '../lib/conversation-markdown';
 import { EMPTY_DRAFT, MAX_ATTACHMENTS, restoreQueuedDraft, syncQueues, useAppStore } from '../store';
 import { ChatToolsMenu, type ChatTool } from '../components/ChatToolsMenu';
+import { collectCodexChildren } from '../components/CodexChildList';
 import { AgentPickerPopover } from '../components/AgentPickerPopover';
 import { ModelPickerPopover } from '../components/ModelPickerPopover';
 import { ReasoningEffortPopover } from '../components/ReasoningEffortPopover';
@@ -1013,7 +1015,11 @@ export const ChatPage = memo(function ChatPage({
   const showSlashMenu = slashQuery !== null && nodes.length > 0 &&
     (input.trimStart().startsWith('/') || filteredSlashCommands.length > 0);
   const showMentionMenu = mentionQuery !== null && nodes.length > 0;
-  const runningChatDelegations = chatDelegations.filter((d) => d.status === 'running').length;
+  const childSessions = useMemo(() => collectCodexChildren(activeMessages), [activeMessages]);
+  const runningChildren = childSessions.filter(child => child.status === 'running' || child.status === 'pending').length;
+  const waitingPeers = useAppStore(state => state.waitingPeers);
+  const { mesh, children } = useMemo(() => collectToolActivity(chatDelegations, waitingPeers), [chatDelegations, waitingPeers]);
+  const childCount = childSessions.length + children.count;
   const pendingChatApprovals = chatApprovals.filter((a) => a.status === 'pending');
 
   const tokenUsage = useMemo(
@@ -1140,20 +1146,26 @@ export const ChatPage = memo(function ChatPage({
   }
   const tools: ChatTool[] = [];
   if (!localStudy) {
-    if (selectedNodeId) tools.push({ label: 'Worktree 与 Diff', icon: GitBranch, run: () => setWorktreeOpen(true) });
+    if (selectedNodeId) tools.push({
+      label: 'Worktree 与 Diff', icon: GitBranch, shortcut: Boolean(activeConv || selectedWorkspaceId || selectedCwd !== '~'),
+      run: () => setWorktreeOpen(true),
+    });
     if (canEditProject) tools.push({ label: '项目规则与 Skills', icon: BookOpen, run: () => setProjectConfigOpen(true) });
     if (nodes.length) tools.push({
       label: '终端', icon: TerminalSquare, active: terminalOpen, count: runningTerminals,
-      running: runningTerminals, run: () => setTerminalOpen(open => !open),
+      shortcut: terminalOpen || runningTerminals > 0, running: runningTerminals, run: () => setTerminalOpen(open => !open),
     });
   }
-  if (activeConv && !study) tools.push({
-    label: '协同脉络', icon: Network, active: meshDrawerOpen, count: runningChatDelegations || chatDelegations.length,
-    running: runningChatDelegations, run: () => setMeshDrawerOpen(!meshDrawerOpen),
-  });
-  if (activeConv && !study) tools.push({
-    label: '子对话', icon: MessagesSquare, run: () => setMeshDrawerOpen(true, 'children'),
-  });
+  if (activeConv && !study) {
+    tools.push({
+      label: '协同脉络', icon: Network, active: meshDrawerOpen, shortcut: mesh.count > 0, ...mesh,
+      run: () => setMeshDrawerOpen(!meshDrawerOpen),
+    });
+    tools.push({
+      label: '子对话', icon: MessagesSquare, shortcut: childCount > 0, count: childCount,
+      running: runningChildren + children.running, queued: children.queued, run: () => setMeshDrawerOpen(true, 'children'),
+    });
+  }
   tools.push({ label: '复制当前对话', icon: Copy, disabled: !activeConv || !messages.length, run: copyConversationMarkdown });
 
   return (
@@ -1200,7 +1212,7 @@ export const ChatPage = memo(function ChatPage({
 
       {/* Minimalist Top Context Bar: Device/Agent + Folder on left, Workspace Drawers on right */}
       <div className="ovis-header relative z-20 flex min-h-14 shrink-0 flex-wrap items-center gap-1.5 border-b border-white/[0.06] px-3 py-2 @min-[35rem]/chat:px-5">
-        <div className="flex min-w-0 max-w-full items-center gap-1.5 @max-[35rem]/chat:flex-1 @min-[35rem]/chat:max-w-[52%]">
+        <div className="flex min-w-0 max-w-full items-center gap-1.5 @max-[35rem]/chat:flex-1 @min-[35rem]/chat:max-w-[38%] @min-[48rem]/chat:max-w-[52%]">
           {onOpenMobileMenu && (
             <button
               type="button"
@@ -1849,48 +1861,50 @@ export const ChatPage = memo(function ChatPage({
         {previewArtifact && (
           <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />
         )}
-        {projectConfigOpen && canEditProject && (
-          <ProjectConfigModal
-            key={JSON.stringify([draftKey, selectedNodeId, selectedCwd])}
-            chatId={draftKey}
-            folderPicker={{
-              ...folderPicker,
-              workspaces: workspaces.filter((ws) => ws.nodeId === selectedNodeId),
-              onSelectWorkspace: (ws) => void handleSaveCwd(ws.path, ws.id),
-            }}
-            onClose={() => setProjectConfigOpen(false)}
-            onOpenSkillLibrary={() => onOpenSkills?.()}
-          />
-        )}
-        {worktreeOpen && (
-          <WorktreeModal
-            open={worktreeOpen}
-            node={nodes.find((n) => n.id === selectedNodeId) || null}
-            cwd={selectedCwd}
-            onClose={() => setWorktreeOpen(false)}
-            onSwitchCwd={(nextCwd) => void handleSaveCwd(nextCwd)}
-            onOpenNewChat={async (targetCwd, branchLabel) => {
-              await createNewChat({
-                nodeId: selectedNodeId,
-                agent: selectedAgent,
-                model: selectedModel,
-                cwd: targetCwd,
-                workspaceId: null,
-                permissionMode: selectedPermissionMode,
-                reasoningEffort: selectedReasoningEffort,
-              });
-              if (branchLabel) {
-                const latest = useAppStore.getState().activeChatId;
-                if (latest) {
-                  try {
-                    const { conversation } = await api.updateChat(latest, { title: `[${branchLabel}] 新对话` });
-                    upsertConversationLocal(conversation);
-                  } catch {}
+        <AnimatePresence>
+          {projectConfigOpen && canEditProject && (
+            <ProjectConfigModal
+              key={JSON.stringify([draftKey, selectedNodeId, selectedCwd])}
+              chatId={draftKey}
+              folderPicker={{
+                ...folderPicker,
+                workspaces: workspaces.filter((ws) => ws.nodeId === selectedNodeId),
+                onSelectWorkspace: (ws) => void handleSaveCwd(ws.path, ws.id),
+              }}
+              onClose={() => setProjectConfigOpen(false)}
+              onOpenSkillLibrary={() => onOpenSkills?.()}
+            />
+          )}
+          {worktreeOpen && (
+            <WorktreeModal key="worktree"
+              open={worktreeOpen}
+              node={nodes.find((n) => n.id === selectedNodeId) || null}
+              cwd={selectedCwd}
+              onClose={() => setWorktreeOpen(false)}
+              onSwitchCwd={(nextCwd) => void handleSaveCwd(nextCwd)}
+              onOpenNewChat={async (targetCwd, branchLabel) => {
+                await createNewChat({
+                  nodeId: selectedNodeId,
+                  agent: selectedAgent,
+                  model: selectedModel,
+                  cwd: targetCwd,
+                  workspaceId: null,
+                  permissionMode: selectedPermissionMode,
+                  reasoningEffort: selectedReasoningEffort,
+                });
+                if (branchLabel) {
+                  const latest = useAppStore.getState().activeChatId;
+                  if (latest) {
+                    try {
+                      const { conversation } = await api.updateChat(latest, { title: `[${branchLabel}] 新对话` });
+                      upsertConversationLocal(conversation);
+                    } catch {}
+                  }
                 }
-              }
-            }}
-          />
-        )}
+              }}
+            />
+          )}
+        </AnimatePresence>
       </Suspense>
 
       {localStudy && study && overview && tutorOpen && <Suspense fallback={null}>

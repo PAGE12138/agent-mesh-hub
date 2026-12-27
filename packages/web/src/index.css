@@ -231,7 +231,52 @@ html[data-theme="light"] .ambient-mesh {
   background-image: none !important;
 }
 
-.ovis-rail { background-color: var(--ovis-rail); }
+.ovis-rail {
+  background-color: var(--ovis-rail);
+  transition: width 320ms var(--ovis-ease-out), translate 300ms var(--ovis-ease-out),
+    padding 260ms var(--ovis-ease-out), visibility 300ms;
+}
+
+.ovis-disclosure {
+  transition: rotate 240ms var(--ovis-ease-out);
+}
+[aria-expanded="true"] > .ovis-disclosure { rotate: 90deg; }
+
+.ovis-signal {
+  display: inline-flex;
+  height: 12px;
+  align-items: center;
+  gap: 2px;
+}
+.ovis-signal i {
+  height: 100%;
+  width: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  transform: scaleY(0.55);
+}
+.ovis-signal i:nth-child(2) { transform: scaleY(1); animation-delay: -980ms; }
+.ovis-signal i:nth-child(3) { transform: scaleY(0.7); animation-delay: -780ms; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ovis-activity { animation: ovis-appear 280ms var(--ovis-ease-out); }
+  .ovis-signal i { animation: ovis-level 1.2s ease-in-out infinite; }
+  .ovis-live-dot { animation: ovis-breathe 1.8s ease-in-out infinite; }
+  .ovis-chat-row[aria-current]::before { animation: ovis-appear 260ms var(--ovis-ease-out); }
+}
+@keyframes ovis-appear {
+  from { opacity: 0; translate: 0 3px; scale: 0.96; }
+  to { opacity: 1; translate: 0; scale: 1; }
+}
+@keyframes ovis-level {
+  0%, 100% { transform: scaleY(0.35); }
+  45% { transform: scaleY(1); }
+  75% { transform: scaleY(0.55); }
+}
+@keyframes ovis-breathe {
+  0%, 100% { opacity: 0.65; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
 
 .ovis-search {
   background-color: var(--ovis-well);
@@ -387,10 +432,13 @@ html[data-theme="light"] .ovis-tonal-card-interactive:hover {
   border: 0;
 }
 
+.ovis-pill-surface, .ovis-ghost-pill {
+  transition: background-color 180ms ease, color 180ms ease, transform 240ms var(--ovis-ease-out);
+}
+.ovis-pill-surface:active, .ovis-ghost-pill:enabled:active { transition-duration: 90ms; }
 .ovis-pill-surface {
   background-color: var(--ovis-tonal);
   border: 0;
-  transition: background-color 0.14s ease, color 0.14s ease, transform 0.1s var(--ovis-ease-out);
 }
 .ovis-pill-surface:hover {
   background-color: var(--ovis-tonal-strong);
@@ -402,8 +450,8 @@ html[data-theme="light"] .ovis-tonal-card-interactive:hover {
 .ovis-ghost-pill {
   background-color: transparent;
   border: 0;
-  transition: background-color 0.14s ease, color 0.14s ease, transform 0.1s var(--ovis-ease-out);
 }
+.ovis-ghost-pill.ovis-tool-live { background-color: var(--ovis-selection-bg); }
 .ovis-ghost-pill[aria-expanded="true"],
 .ovis-ghost-pill:enabled:hover {
   background-color: var(--ovis-tonal);
@@ -587,6 +635,7 @@ html[data-theme="light"] .ovis-turn-flash {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .ovis-rail, .ovis-disclosure { transition: none; }
   .ovis-think-dots i {
     animation: none;
     opacity: 0.7;
@@ -597,6 +646,7 @@ html[data-theme="light"] .ovis-turn-flash {
   .ovis-tonal-card,
   .ovis-surface-card,
   .ovis-surface-card-interactive:enabled:hover,
+  .ovis-ghost-pill,
   .ovis-pill-surface {
     transition: none !important;
     transform: none !important;

@@ -1,3 +1,4 @@
+import { backdropMotion, dialogMotion } from '../../lib/motion';
 import { isComposing } from '../../lib/keyboard';
 import { useEffect, useRef, type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type MouseEvent, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -128,13 +129,10 @@ export function Modal({
   useEscapeKey(open, onClose);
   const backdropClose = useBackdropClose(onClose);
   return (
-    <AnimatePresence>
+    <AnimatePresence propagate={open}>
       {open && (
         <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.12 }}
+          {...backdropMotion}
           className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
           {...backdropClose}
         >
@@ -142,10 +140,7 @@ export function Modal({
             role="dialog"
             aria-modal="true"
             aria-label={title}
-            initial={{ opacity: 0, scale: 0.97, y: 6 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.98, y: 4 }}
-            transition={{ duration: 0.14, ease: [0.2, 0.9, 0.2, 1] }}
+            {...dialogMotion}
             className={cn(
               'ovis-modal-surface w-full max-h-[88vh] overflow-y-auto rounded-2xl p-6',
               maxWidth,
@@ -202,10 +197,7 @@ export function ToastBanner({ message }: { message: string | null }) {
     <AnimatePresence>
       {message && (
         <motion.div
-          initial={{ opacity: 0, y: 12, scale: 0.98 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: 8, scale: 0.98 }}
-          transition={{ duration: 0.18 }}
+          {...dialogMotion}
           className="ovis-pop-panel fixed bottom-6 right-6 z-50 max-w-md rounded-xl px-4 py-2.5 text-xs font-medium text-zinc-100"
         >
           {message}

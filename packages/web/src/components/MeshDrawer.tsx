@@ -1,3 +1,4 @@
+import { backdropMotion, dialogMotion } from '../lib/motion';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { readMeshDraft, saveMeshDraft } from '../lib/mesh-drafts';
 import { useShallow } from 'zustand/react/shallow';
@@ -683,11 +684,10 @@ function MeshDialog({ chatId, selected, draft, edit }: {
 
   return (
     <>
-      <motion.div {...backdrop} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-        transition={{ duration: 0.13 }}
+      <motion.div {...backdrop} {...backdropMotion}
         className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center sm:p-4">
         <motion.div ref={dialog} role="dialog" aria-modal="true" aria-label="协同脉络" tabIndex={-1}
-          initial={{ y: 8 }} animate={{ y: 0 }} exit={{ y: 6 }} transition={{ duration: 0.14, ease: [0.2, 0.9, 0.2, 1] }}
+          {...dialogMotion}
           onKeyDown={e => {
             if (e.key !== 'Tab') return;
             const controls = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input, textarea, a[href], summary'))

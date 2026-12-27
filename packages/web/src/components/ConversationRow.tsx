@@ -1,6 +1,7 @@
 import { isComposing } from '../lib/keyboard';
 import { memo } from 'react';
-import { FolderInput, Hourglass, Loader2, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import { FolderInput, Hourglass, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import { ActivitySignal } from './ActivityBadge';
 import type { AgentType } from '@agenthub/shared';
 import { AgentIcon } from './AgentIcon';
 
@@ -92,7 +93,7 @@ export const ConversationRow = memo(function ConversationRow({
           {waitLabel ? (
             <Hourglass className="size-4 text-amber-400" />
           ) : isRunning ? (
-            <Loader2 className="size-4 animate-spin text-sky-400" />
+            <span className="flex text-sky-400" title="运行中"><ActivitySignal /><span className="sr-only">运行中</span></span>
           ) : (
             <AgentIcon agent={agent} className="size-4" />
           )}

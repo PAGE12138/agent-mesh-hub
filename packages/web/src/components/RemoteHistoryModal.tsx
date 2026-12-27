@@ -1,3 +1,4 @@
+import { backdropMotion, dialogMotion } from '../lib/motion';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -271,13 +272,10 @@ export function RemoteHistoryModal({
   const activeMeta = previewMeta || selectedSession;
 
   return (
-    <AnimatePresence>
+    <AnimatePresence propagate>
       {open && (
         <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.12 }}
+          {...backdropMotion}
           className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4"
           {...backdropClose}
         >
@@ -285,10 +283,7 @@ export function RemoteHistoryModal({
             role="dialog"
             aria-modal="true"
             aria-label="历史对话"
-            initial={{ opacity: 0, scale: 0.97, y: 6 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.98, y: 4 }}
-            transition={{ duration: 0.14, ease: [0.2, 0.9, 0.2, 1] }}
+            {...dialogMotion}
             onClick={(e) => e.stopPropagation()}
             className="ovis-modal-surface flex h-[88vh] sm:h-[80vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl"
           >

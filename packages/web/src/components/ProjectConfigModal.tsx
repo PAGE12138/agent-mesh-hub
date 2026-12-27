@@ -1,3 +1,4 @@
+import { backdropMotion, dialogMotion } from '../lib/motion';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -276,14 +277,11 @@ export function ProjectConfigModal({
   };
 
   return (
-    <AnimatePresence>
+    <AnimatePresence propagate={!!node}>
       {node && (
         <motion.div
           key="project-cfg-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.13, ease: [0.2, 0.9, 0.2, 1] }}
+          {...backdropMotion}
           {...backdropClose}
           className="ovis-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
         >
@@ -292,10 +290,7 @@ export function ProjectConfigModal({
             role="dialog"
             aria-modal="true"
             aria-label="项目规则与 Skills"
-            initial={{ opacity: 0, scale: 0.97, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.98, y: 6 }}
-            transition={{ duration: 0.14, ease: [0.2, 0.9, 0.2, 1] }}
+            {...dialogMotion}
             onClick={(e) => e.stopPropagation()}
             className="ovis-modal-surface flex h-[min(84vh,740px)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl"
           >
