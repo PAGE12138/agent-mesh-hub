@@ -22,12 +22,19 @@ export interface PeerDelegationStartInput {
   fromNodeId: string;
   fromAgent: AgentType;
   targetNode: NodeRecord;
+  /** Ordered alternatives selected by the capability planner. */
+  fallbackNodes?: NodeRecord[];
   targetAgent: AgentType;
   prompt: string;
   cwd?: string;
   model?: string;
   newSession?: boolean;
   depth?: number;
+}
+
+function safeFallbackError(error: string, output: string) {
+  if (output.trim()) return false;
+  return /(?:设备已删除|并发上限|offline|ssh|connection|connect|disconnect|timed? out|timeout|econn|enotfound|transport)/i.test(error);
 }
 
 export interface PeerDelegationCompletion {
@@ -57,6 +64,7 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
     fromAgent,
     targetNode,
     targetAgent,
+    fallbackNodes = [],
     prompt,
     newSession = false,
     depth = 1,
@@ -85,56 +93,40 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
 
   const completion: Promise<PeerDelegationCompletion> = (async () => {
     try {
-      // A preceding turn may create or replace the session while this turn waits.
-      const lookup = () => newSession ? null : store.getDelegationSession(conversationId, targetNode.id, targetAgent);
-      const result = await withNodeCapacity(store, targetNode.id, subCtrl.signal, nested, async bindSession => {
-        subCtrl.signal.throwIfAborted();
-        if (newSession) {
-          store.clearDelegationSession(conversationId, targetNode.id, targetAgent);
-        }
-        const saved = lookup();
+      let liveDelegation = delegation;
+      let activeNode = targetNode;
+      const candidates = [targetNode, ...fallbackNodes.filter((node) => node.id !== targetNode.id)];
 
-        // Penguin binds model & cwd to its session; start fresh only when those explicitly changed
-        const penguinMismatch =
-          targetAgent === 'penguin' &&
-          saved &&
-          ((resolvedModel && saved.model && resolvedModel !== saved.model) ||
-            (resolvedCwd !== '~' && saved.cwd && resolvedCwd !== saved.cwd));
+      const runOnNode = async (node: NodeRecord) => {
+        // A preceding turn may create or replace the session while this turn waits.
+        const lookup = () => newSession ? null : store.getDelegationSession(conversationId, node.id, targetAgent);
+        try {
+          const result = await withNodeCapacity(store, node.id, subCtrl.signal, nested, async bindSession => {
+          subCtrl.signal.throwIfAborted();
+          if (newSession) store.clearDelegationSession(conversationId, node.id, targetAgent);
+          const saved = lookup();
+          const penguinMismatch = targetAgent === 'penguin' && saved &&
+            ((resolvedModel && saved.model && resolvedModel !== saved.model) ||
+              (resolvedCwd !== '~' && saved.cwd && resolvedCwd !== saved.cwd));
+          const resumeSessionId = saved && !penguinMismatch ? saved.remoteSessionId : null;
+          const effectiveCwd = resumeSessionId && resolvedCwd === '~' && saved?.cwd ? saved.cwd : resolvedCwd;
+          const effectiveModel = resolvedModel || (resumeSessionId && saved?.model ? saved.model : undefined);
 
-        const resumeSessionId = saved && !penguinMismatch ? saved.remoteSessionId : null;
-        const effectiveCwd =
-          resumeSessionId && resolvedCwd === '~' && saved?.cwd ? saved.cwd : resolvedCwd;
-        const effectiveModel =
-          resolvedModel || (resumeSessionId && saved?.model ? saved.model : undefined);
-
-        // If no saved remote session exists yet (e.g. legacy pre-v0.6.24 delegations in this chat),
-        // seed the first turn concisely from recent completed exchanges with the same peer agent.
-        let effectivePrompt = prompt;
-        if (!resumeSessionId && !newSession) {
-          const priorPeer = store.listRecentPeerDelegations(
-            conversationId,
-            targetNode.id,
-            targetAgent,
-            delegation.id,
-            4,
-          );
-          if (priorPeer.length > 0) {
-            const transcript = priorPeer
-              .map(
-                (d) =>
-                  `[Request]: ${d.prompt.slice(0, 1000)}\n[Your Previous Reply]: ${d.resultText.slice(0, 1400)}`,
-              )
-              .join('\n\n---\n\n');
-            effectivePrompt = `<prior_collaboration_history>\n${transcript}\n</prior_collaboration_history>\n\nFollow-up Request:\n${prompt}`;
+          let effectivePrompt = prompt;
+          if (!resumeSessionId && !newSession) {
+            const priorPeer = store.listRecentPeerDelegations(conversationId, node.id, targetAgent, delegation.id, 4);
+            if (priorPeer.length > 0) {
+              const transcript = priorPeer
+                .map((d) => `[Request]: ${d.prompt.slice(0, 1000)}\n[Your Previous Reply]: ${d.resultText.slice(0, 1400)}`)
+                .join('\n\n---\n\n');
+              effectivePrompt = `<prior_collaboration_history>\n${transcript}\n</prior_collaboration_history>\n\nFollow-up Request:\n${prompt}`;
+            }
           }
-        }
 
-        let liveDelegation = delegation;
-        const executeOnce = (sid: string | null, runPrompt: string) =>
-          executeHeadlessInSlot({
+          const executeOnce = (sid: string | null, runPrompt: string) => executeHeadlessInSlot({
             store,
             pools,
-            node: targetNode,
+            node,
             agent: targetAgent,
             model: effectiveModel,
             cwd: effectiveCwd,
@@ -149,14 +141,7 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
             callbacks: {
               onSessionId: (remoteSid) => {
                 if (subCtrl.signal.aborted) return;
-                store.setDelegationSession(
-                  conversationId,
-                  targetNode.id,
-                  targetAgent,
-                  remoteSid,
-                  effectiveModel || '',
-                  effectiveCwd,
-                );
+                store.setDelegationSession(conversationId, node.id, targetAgent, remoteSid, effectiveModel || '', effectiveCwd);
               },
               onUpdate: ({ content, steps, stepsChanged }) => {
                 if (subCtrl.signal.aborted) return;
@@ -173,32 +158,48 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
             },
           }, bindSession);
 
-        let runRes = await executeOnce(resumeSessionId, effectivePrompt);
-        // If resuming a stale/deleted remote session failed with no output, auto-fallback once to a clean session
-        if (resumeSessionId && !subCtrl.signal.aborted && runRes.error && !runRes.content.trim()
-            && missingSession(runRes.error)) {
-          store.clearDelegationSession(conversationId, targetNode.id, targetAgent);
-          runRes = await executeOnce(null, prompt);
+          let runRes = await executeOnce(resumeSessionId, effectivePrompt);
+          if (resumeSessionId && !subCtrl.signal.aborted && runRes.error && !runRes.content.trim() && missingSession(runRes.error)) {
+            store.clearDelegationSession(conversationId, node.id, targetAgent);
+            runRes = await executeOnce(null, prompt);
+          }
+          if (runRes.sessionId && !subCtrl.signal.aborted) {
+            store.setDelegationSession(conversationId, node.id, targetAgent, runRes.sessionId, effectiveModel || '', effectiveCwd);
+          }
+            return runRes;
+          }, {
+            conversationId, messageId: parentMessageId, delegationId: delegation.id,
+            agent: targetAgent, lock: `peer:${conversationId}:${targetAgent}`, sessionId: () => lookup()?.remoteSessionId,
+          });
+          store.recordNodeSchedulingOutcome(node.id, { success: !result.error, latencyMs: result.durationMs });
+          return result;
+        } catch (error) {
+          store.recordNodeSchedulingOutcome(node.id, { success: false, latencyMs: Date.now() - delegation.startedAt });
+          throw error;
         }
-        if (runRes.sessionId && !subCtrl.signal.aborted) {
-          store.setDelegationSession(
-            conversationId,
-            targetNode.id,
-            targetAgent,
-            runRes.sessionId,
-            effectiveModel || '',
-            effectiveCwd,
-          );
+      };
+
+      let result: Awaited<ReturnType<typeof executeHeadlessInSlot>> | null = null;
+      let lastError: unknown = null;
+      for (const candidate of candidates) {
+        activeNode = candidate;
+        try {
+          result = await runOnNode(candidate);
+        } catch (error) {
+          lastError = error;
+          if (subCtrl.signal.aborted || candidate === candidates.at(-1)
+              || !safeFallbackError(error instanceof Error ? error.message : String(error), '')) throw error;
+          continue;
         }
-        return runRes;
-      }, {
-        conversationId, messageId: parentMessageId, delegationId: delegation.id,
-        agent: targetAgent, lock: `peer:${conversationId}:${targetAgent}`, sessionId: () => lookup()?.remoteSessionId,
-      });
+        if (!result.error || subCtrl.signal.aborted || candidate === candidates.at(-1)
+            || !safeFallbackError(result.error, result.content)) break;
+      }
+      if (!result) throw lastError instanceof Error ? lastError : new Error(String(lastError || '任务执行失败'));
 
       const abortedError = subCtrl.signal.aborted ? '已手动停止该跨机任务' : result.error;
       const finalDelegation =
         store.updateDelegation(delegation.id, {
+          ...(activeNode.id !== delegation.toNodeId ? { toNodeId: activeNode.id } : {}),
           status: abortedError ? 'error' : 'done',
           steps: result.steps,
           resultText: result.content,

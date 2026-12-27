@@ -10,6 +10,7 @@ import { isWindowsNode } from '../ssh/windows-ps.js';
 import { startPeerDelegation } from '../chat/delegation-runner.js';
 import { approvalRegistry } from '../chat/approval-registry.js';
 import { hubEvents } from '../events.js';
+import { rankCapabilityCandidates } from '../chat/capability-scheduler.js';
 
 function inferRiskLevel(toolName: string, detail: string): 'low' | 'medium' | 'high' {
   const d = detail.toLowerCase();
@@ -185,7 +186,7 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
       'dispatch_to_agent',
       'Delegate a task via SSH to an Agent on a target EasyTier server. Automatically reuses the same remote agent session within this conversation to preserve multi-turn context unless new_session=true is explicitly requested.',
       {
-        target_node_id: z.string().describe('Target server node_id from fleet_nodes'),
+        target_node_id: z.string().describe('Target server node_id from fleet_nodes, or "auto" to select by capabilities'),
         target_agent: z.enum(['agy', 'claude', 'codex', 'penguin']).optional(),
         task_prompt: z.string().describe('Clear instructions for the remote agent. Note: the target server has its own filesystem; if the output needs to be saved on your server, ask the remote agent to return the content or call remote_file_write back to your node_id.'),
         cwd: z.string().default('~').describe('Working directory ON THE TARGET SERVER (defaults to "~"; falls back to $HOME if absent)'),
@@ -196,13 +197,26 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
         if (ctx.depth >= 2) {
           return { content: [{ type: 'text', text: 'Denied: max cross-agent delegation depth (2) reached.' }] };
         }
-        const targetNode = store.getNode(target_node_id);
-        if (!targetNode) {
-          return { content: [{ type: 'text', text: `Error: target node "${target_node_id}" not found.` }] };
-        }
-        const resolvedAgent = (target_agent || targetNode.agents[0] || 'agy') as AgentType;
         const resolvedCwd = (cwd || '~').trim() || '~';
         const resolvedModel = (model || '').trim();
+        const autoSchedule = target_node_id === 'auto';
+        const ranked = autoSchedule
+          ? rankCapabilityCandidates(store, {
+              agent: (target_agent || ctx.agent) as AgentType,
+              model: resolvedModel || undefined,
+              cwd: resolvedCwd === '~' ? undefined : resolvedCwd,
+            })
+          : [];
+        const selected = ranked.find((candidate) => candidate.eligible);
+        const targetNode = autoSchedule ? selected?.node : store.getNode(target_node_id);
+        if (!targetNode) {
+          return {
+            content: [{ type: 'text', text: autoSchedule
+              ? 'Error: no capable online node matches this agent/model/directory.'
+              : `Error: target node "${target_node_id}" not found.` }],
+          };
+        }
+        const resolvedAgent = (target_agent || (autoSchedule ? ctx.agent : targetNode.agents[0]) || 'agy') as AgentType;
 
         const approval = await requireApprovalIfAsk(
           'dispatch_to_agent',
@@ -224,6 +238,7 @@ export function registerCoordinationMcp(app: FastifyInstance, store: HubStore, p
           fromNodeId: ctx.nodeId,
           fromAgent: ctx.agent,
           targetNode,
+          fallbackNodes: ranked.filter((candidate) => candidate.eligible && candidate.node.id !== targetNode.id).map((candidate) => candidate.node),
           targetAgent: resolvedAgent,
           prompt: task_prompt,
           cwd: resolvedCwd,

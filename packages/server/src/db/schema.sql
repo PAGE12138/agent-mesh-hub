@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS nodes (
   private_key_path TEXT NOT NULL DEFAULT '',
   tags_json TEXT NOT NULL DEFAULT '[]',
   agents_json TEXT NOT NULL DEFAULT '["agy"]',
+  capabilities_json TEXT NOT NULL DEFAULT '{}',
   max_concurrency INTEGER NOT NULL DEFAULT 1,
   concurrency_auto INTEGER NOT NULL DEFAULT 1,
   cpu_cores INTEGER,
@@ -167,6 +168,18 @@ CREATE TABLE IF NOT EXISTS model_cache (
   updated_at INTEGER NOT NULL
 );
 
+-- Small persistent telemetry used by capability-aware scheduling. The EWMA and
+-- counters survive Hub restarts, while a single bad run cannot permanently
+-- blacklist a node because the score decays as successful work arrives.
+CREATE TABLE IF NOT EXISTS node_schedule_metrics (
+  node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  latency_ewma_ms REAL,
+  success_count INTEGER NOT NULL DEFAULT 0,
+  failure_count INTEGER NOT NULL DEFAULT 0,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS agent_profiles (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -214,3 +227,41 @@ CREATE INDEX IF NOT EXISTS idx_message_requests_user ON message_requests(user_id
 CREATE INDEX IF NOT EXISTS idx_message_requests_assistant ON message_requests(assistant_id);
 CREATE INDEX IF NOT EXISTS idx_upload_leases_expires ON upload_leases(expires_at);
 CREATE INDEX IF NOT EXISTS idx_workspaces_node ON workspaces(node_id);
+
+-- Persisted task dependency graphs. Nodes reference ordinary delegations once
+-- scheduled, so existing stop, SSE and history paths remain the source of truth
+-- for remote execution details.
+CREATE TABLE IF NOT EXISTS task_graph_plans (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  parent_message_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft',
+  result_text TEXT NOT NULL DEFAULT '',
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_graph_nodes (
+  id TEXT PRIMARY KEY,
+  plan_id TEXT NOT NULL REFERENCES task_graph_plans(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  target_node_id TEXT NOT NULL,
+  target_agent TEXT NOT NULL,
+  cwd TEXT NOT NULL DEFAULT '~',
+  model TEXT NOT NULL DEFAULT '',
+  depends_on_json TEXT NOT NULL DEFAULT '[]',
+  condition_json TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  delegation_id TEXT REFERENCES delegations(id) ON DELETE SET NULL,
+  result_text TEXT NOT NULL DEFAULT '',
+  error TEXT,
+  started_at INTEGER,
+  finished_at INTEGER,
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_task_graph_plans_conversation ON task_graph_plans(conversation_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_task_graph_nodes_plan_order ON task_graph_nodes(plan_id, sort_order, id);
+CREATE INDEX IF NOT EXISTS idx_task_graph_nodes_delegation ON task_graph_nodes(delegation_id) WHERE delegation_id IS NOT NULL;

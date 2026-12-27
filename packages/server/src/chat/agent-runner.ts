@@ -465,8 +465,24 @@ interface HeadlessOptions {
 
 export function runHeadlessAgent(opts: HeadlessOptions): Promise<HeadlessRunResult> {
   const { conversationId, messageId, remoteSessionId, agent } = opts;
+  const startedAt = Date.now();
   return withNodeCapacity(opts.store, opts.node.id, opts.signal, false,
-    bindSession => executeHeadlessInSlot(opts, bindSession), {
+    async bindSession => {
+      try {
+        const result = await executeHeadlessInSlot(opts, bindSession);
+        opts.store.recordNodeSchedulingOutcome(opts.node.id, {
+          success: !result.error,
+          latencyMs: result.durationMs ?? Date.now() - startedAt,
+        });
+        return result;
+      } catch (error) {
+        opts.store.recordNodeSchedulingOutcome(opts.node.id, {
+          success: false,
+          latencyMs: Date.now() - startedAt,
+        });
+        throw error;
+      }
+    }, {
       conversationId, messageId, agent, lock: 'chat:' + conversationId, sessionId: () => remoteSessionId,
     });
 }

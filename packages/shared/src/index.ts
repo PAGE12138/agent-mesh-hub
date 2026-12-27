@@ -5,6 +5,38 @@ export type AgentType = 'agy' | 'claude' | 'codex' | 'penguin';
 export type PermissionMode = 'auto' | 'ask';
 export type ApprovalStatus = 'pending' | 'approved' | 'denied';
 
+/** Optional, declarative capabilities used by the automatic task scheduler. */
+export interface NodeCapabilities {
+  os?: 'linux' | 'macos' | 'windows' | string;
+  gpu?: boolean;
+  /** When present, remote working directories must be inside one of these roots. */
+  allowedCwds?: string[];
+}
+
+export interface SchedulingRequirements {
+  agent?: AgentType;
+  model?: string;
+  cwd?: string;
+  requiredTags?: string[];
+  excludedTags?: string[];
+  minFreeMemMb?: number;
+  minCpuCores?: number;
+  requireGpu?: boolean;
+  nodeIds?: string[];
+}
+
+export interface SchedulingCandidate {
+  nodeId: string;
+  agent: AgentType;
+  score: number;
+  eligible: boolean;
+  reasons: string[];
+  rejections: string[];
+  running: number;
+  queued: number;
+  capacity: number;
+}
+
 export interface ModelOption {
   id: string;
   label: string;
@@ -32,6 +64,7 @@ export interface NodeRecord {
   privateKeyPath: string;
   tags: string[];
   agents: string[];
+  capabilities?: NodeCapabilities;
   maxConcurrency: number;
   concurrencyAuto: boolean;
   recommendedConcurrency: number;
@@ -253,6 +286,47 @@ export interface DelegationPage {
   hasMore: boolean;
   nextBefore: string | null;
   matchIds?: string[];
+}
+
+export type TaskGraphNodeStatus = 'pending' | 'running' | 'done' | 'error' | 'skipped' | 'blocked';
+export type TaskGraphPlanStatus = 'draft' | 'running' | 'done' | 'error' | 'stopped';
+
+/** A branch is evaluated only after the referenced dependency reaches a terminal state. */
+export interface TaskGraphCondition {
+  taskId: string;
+  status: 'done' | 'error' | 'skipped' | 'blocked';
+}
+
+export interface TaskGraphNode {
+  id: string;
+  planId: string;
+  title: string;
+  prompt: string;
+  targetNodeId: string;
+  targetAgent: AgentType;
+  cwd: string;
+  model: string;
+  dependsOn: string[];
+  condition: TaskGraphCondition | null;
+  status: TaskGraphNodeStatus;
+  delegationId: string | null;
+  resultText: string;
+  error: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+export interface TaskGraphPlan {
+  id: string;
+  conversationId: string;
+  parentMessageId: string;
+  title: string;
+  status: TaskGraphPlanStatus;
+  resultText: string;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+  nodes: TaskGraphNode[];
 }
 
 export interface RemoteSessionSummary {

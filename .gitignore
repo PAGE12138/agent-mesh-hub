@@ -7,6 +7,7 @@ packages/*/dist/
 
 # Runtime database, PID files & logs (NEVER commit user data)
 data/
+.orchestration/
 *.db
 *.db-wal
 *.db-shm

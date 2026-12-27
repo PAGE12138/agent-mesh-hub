@@ -8,7 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import type { AgentType, AgyQuotaGroup, AgyQuotaReport, ChatAttachment, DelegationRecord, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, SlashCommandOption } from '@agenthub/shared';
+import type { AgentType, AgyQuotaGroup, AgyQuotaReport, ChatAttachment, DelegationRecord, MentionRef, ModelOption, PermissionMode, RemoteDirEntry, SchedulingRequirements, SlashCommandOption } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import type { TerminalManager } from '../terminal/terminal-manager.js';
@@ -33,6 +33,8 @@ import { registerGitRoutes } from './git-routes.js';
 import { registerDeployRoutes } from './deploy-routes.js';
 import { estimateTokens, runHeadlessAgent } from '../chat/agent-runner.js';
 import { startPeerDelegation } from '../chat/delegation-runner.js';
+import { TaskGraphRunner, TaskGraphValidationError, validateTaskGraph, type TaskGraphNodeInput } from '../chat/task-graph.js';
+import { rankCapabilityCandidates, selectCapabilityCandidate } from '../chat/capability-scheduler.js';
 import { runRegistry } from '../chat/run-registry.js';
 import { approvalRegistry, type ApprovalDecision } from '../chat/approval-registry.js';
 import { config } from '../config.js';
@@ -73,6 +75,33 @@ const patchNodeSchema = z.object({
   maxConcurrency: z.number().int().min(1).max(32).nullable().optional(),
   lowMemoryMode: z.boolean().optional(),
   isolated: z.boolean().optional(),
+  capabilities: z.object({
+    os: z.string().trim().min(1).max(30).optional(),
+    gpu: z.boolean().optional(),
+    allowedCwds: z.array(z.string().trim().min(1).max(500)).max(32).optional(),
+  }).optional(),
+});
+
+const taskGraphConditionSchema = z.object({
+  taskId: z.string().trim().min(1).max(64),
+  status: z.enum(['done', 'error', 'skipped', 'blocked']),
+});
+const taskGraphNodeSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  title: z.string().trim().max(120).optional(),
+  prompt: z.string().trim().min(1).max(20_000),
+  targetNodeId: z.string().trim().min(1).max(160),
+  targetAgent: z.enum(['agy', 'claude', 'codex', 'penguin']).optional(),
+  cwd: z.string().trim().max(1000).optional(),
+  model: z.string().trim().max(200).optional(),
+  dependsOn: z.array(z.string().trim().min(1).max(64)).max(64).optional(),
+  condition: taskGraphConditionSchema.nullable().optional(),
+});
+const taskGraphCreateSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  parentMessageId: z.string().trim().max(160).optional(),
+  autoStart: z.boolean().optional(),
+  nodes: z.array(taskGraphNodeSchema).min(1).max(64),
 });
 
 
@@ -84,6 +113,7 @@ export function registerApiRoutes(
   sseResponses?: Set<ServerResponse>,
   terminals?: TerminalManager,
 ) {
+  const taskGraphRunner = new TaskGraphRunner(store, pools);
   const MAX_SLASH_CACHE_ENTRIES = 200;
   const MAX_QUOTA_CACHE_ENTRIES = 100;
   const slashCommandsCache = new Map<string, { commands: SlashCommandOption[]; updatedAt: number }>();
@@ -126,6 +156,7 @@ export function registerApiRoutes(
   };
 
   app.addHook('onClose', async () => {
+    taskGraphRunner.stopAll();
     for (const id of pendingPrimaryHandoffs.keys()) clearPendingHandoffs(id);
     for (const id of handoffGuards.keys()) cancelPrimaryHandoffs(id);
   });
@@ -222,6 +253,53 @@ export function registerApiRoutes(
   });
 
   app.get('/api/nodes', async () => ({ nodes: store.listNodes() }));
+
+  // Capability-aware planning is deliberately read-only. It uses the last
+  // persisted probe/model cache and never opens SSH merely to rank a node.
+  app.get('/api/scheduler/candidates', async (request, reply) => {
+    const q = request.query as {
+      agent?: string;
+      model?: string;
+      cwd?: string;
+      requiredTags?: string;
+      excludedTags?: string;
+      nodeIds?: string;
+      minFreeMemMb?: string;
+      minCpuCores?: string;
+      requireGpu?: string;
+    };
+    const allowedAgents: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
+    const agent = (q.agent || 'agy').trim() as AgentType;
+    if (!allowedAgents.includes(agent)) return reply.code(400).send({ error: '无效 Agent 类型' });
+    const numberQuery = (value: string | undefined, name: string) => {
+      if (value === undefined || value === '') return undefined;
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`${name} 参数无效`);
+      return parsed;
+    };
+    try {
+      const requirements: SchedulingRequirements = {
+        agent,
+        model: String(q.model || '').trim() || undefined,
+        cwd: String(q.cwd || '').trim() || undefined,
+        requiredTags: String(q.requiredTags || '').split(',').map((x) => x.trim()).filter(Boolean),
+        excludedTags: String(q.excludedTags || '').split(',').map((x) => x.trim()).filter(Boolean),
+        nodeIds: String(q.nodeIds || '').split(',').map((x) => x.trim()).filter(Boolean),
+        minFreeMemMb: numberQuery(q.minFreeMemMb, 'minFreeMemMb'),
+        minCpuCores: numberQuery(q.minCpuCores, 'minCpuCores'),
+        requireGpu: q.requireGpu === '1' || q.requireGpu === 'true',
+      };
+      const candidates = rankCapabilityCandidates(store, requirements);
+      const selected = candidates.find((candidate) => candidate.eligible) || null;
+      return {
+        requirements,
+        selected: selected ? { ...selected, node: undefined } : null,
+        candidates: candidates.map(({ node: _node, ...candidate }) => candidate),
+      };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
 
   app.post('/api/nodes/quick-connect', async (request, reply) => {
     const b = (request.body || {}) as {
@@ -1708,7 +1786,19 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const promptText = action ? actionText(action) : String(b.content || '').trim() || defaultAttPrompt;
     if (!promptText) return reply.code(400).send({ error: '消息内容不能为空' });
 
-    const targetNodeId = b.nodeId ?? conv.nodeId;
+    let targetNodeId = b.nodeId ?? conv.nodeId;
+    if (targetNodeId === 'auto') {
+      const autoAgent = b.agent || conv.agent;
+      const selected = selectCapabilityCandidate(store, {
+        agent: autoAgent,
+        model: String(b.model || conv.model || '').trim() || undefined,
+        cwd: String(b.cwd || conv.cwd || '').trim() || undefined,
+      });
+      if (!selected) {
+        return reply.code(409).send({ code: 'NO_CAPABLE_NODE', error: '没有满足任务能力要求的设备' });
+      }
+      targetNodeId = selected.node.id;
+    }
     if (study && (attachments.length || targetNodeId !== conv.nodeId || (b.cwd !== undefined && b.cwd !== conv.cwd))) {
       return reply.code(400).send({ error: '学习模式支持对话和在线作答，请勿附加文件或切换目录' });
     }
@@ -1786,6 +1876,89 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
     const cleared = store.clearDelegationSessions(id);
     return { ok: true, cleared };
+  });
+
+  // ---------- Task dependency graphs ----------
+  app.get('/api/chats/:id/task-plans', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!store.getConversation(id)) return reply.code(404).send({ error: 'Conversation not found' });
+    return { plans: store.listTaskGraphPlans(id) };
+  });
+
+  app.post('/api/chats/:id/task-plans', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const conv = store.getConversation(id);
+    if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
+    if (studyWorkspace(store, conv)) return reply.code(403).send({ error: '学习模式不支持任务依赖图' });
+    const parsed = taskGraphCreateSchema.safeParse(request.body || {});
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message || '任务图参数无效' });
+    const body = parsed.data;
+    const allowedAgents: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
+    const input: TaskGraphNodeInput[] = body.nodes.map((node) => {
+      const target = store.getNode(node.targetNodeId);
+      const targetAgent = node.targetAgent && allowedAgents.includes(node.targetAgent)
+        ? node.targetAgent
+        : ((target?.agents[0] as AgentType) || 'agy');
+      return {
+        id: node.id,
+        title: node.title || node.id,
+        prompt: node.prompt,
+        targetNodeId: node.targetNodeId,
+        targetAgent,
+        cwd: node.cwd || '~',
+        model: node.model || '',
+        dependsOn: node.dependsOn || [],
+        condition: node.condition || null,
+      };
+    });
+    try {
+      const nodes = validateTaskGraph(input);
+      for (const node of nodes) {
+        const target = store.getNode(node.targetNodeId);
+        if (!target) throw new TaskGraphValidationError(`目标设备不存在：${node.targetNodeId}`);
+        if (!target.agents.includes(node.targetAgent)) {
+          throw new TaskGraphValidationError(`设备 ${target.name} 没有 ${node.targetAgent} Agent`);
+        }
+      }
+      const parentMessageId = body.parentMessageId || store.getLatestMessageId(id, 'assistant') || '';
+      if (body.parentMessageId && store.getMessage(body.parentMessageId)?.conversationId !== id) {
+        return reply.code(400).send({ error: 'parentMessageId 不属于当前对话' });
+      }
+      const plan = store.createTaskGraphPlan({
+        conversationId: id,
+        parentMessageId,
+        title: body.title,
+        nodes,
+      });
+      const started = body.autoStart === false ? plan : taskGraphRunner.start(plan.id);
+      return { plan: started || plan };
+    } catch (error) {
+      if (error instanceof TaskGraphValidationError) return reply.code(400).send({ error: error.message });
+      throw error;
+    }
+  });
+
+  app.get('/api/task-plans/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const plan = store.getTaskGraphPlan(id);
+    if (!plan) return reply.code(404).send({ error: '任务图不存在' });
+    return { plan };
+  });
+
+  app.post('/api/task-plans/:id/start', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const plan = store.getTaskGraphPlan(id);
+    if (!plan) return reply.code(404).send({ error: '任务图不存在' });
+    const started = taskGraphRunner.start(id);
+    return { plan: started || plan };
+  });
+
+  app.post('/api/task-plans/:id/stop', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const plan = store.getTaskGraphPlan(id);
+    if (!plan) return reply.code(404).send({ error: '任务图不存在' });
+    const stopped = taskGraphRunner.stop(id);
+    return { plan: stopped || plan };
   });
 
   const dispatchPrimaryHandoffNow = (conversationId: string, batch: DelegationRecord[]) => {
@@ -1888,11 +2061,19 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       newSession?: boolean;
       notifyPrimary?: boolean;
       requestId?: string;
+      schedule?: 'auto';
+      requiredTags?: string[];
+      excludedTags?: string[];
+      minFreeMemMb?: number;
+      minCpuCores?: number;
+      requireGpu?: boolean;
+      fallbackNodeIds?: string[];
     };
     const prompt = String(b.prompt || '').trim();
     if (!prompt) return reply.code(400).send({ error: '消息内容不能为空' });
 
-    const targetNodeId = String(b.targetNodeId || '').trim();
+    const requestedNodeId = String(b.targetNodeId || '').trim();
+    const autoSchedule = b.schedule === 'auto' || requestedNodeId === 'auto';
     const notifyPrimary = b.notifyPrimary !== false;
     const cwd = (b.cwd || '').trim();
     const model = (b.model || '').trim();
@@ -1902,7 +2083,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       if (!requestId || requestId.length > 120) return reply.code(400).send({ error: '无效请求编号' });
       // Compare explicit options before resolving mutable node defaults and inherited cwd.
       const hash = createHash('sha256').update(JSON.stringify([
-        targetNodeId, b.targetAgent, prompt, cwd, model, Boolean(b.newSession), notifyPrimary,
+        requestedNodeId, b.targetAgent, prompt, cwd, model, Boolean(b.newSession), notifyPrimary,
+        b.schedule, b.requiredTags, b.excludedTags, b.minFreeMemMb, b.minCpuCores, b.requireGpu, b.fallbackNodeIds,
       ])).digest('hex');
       const previous = store.findDelegationRequest(id, requestId);
       if (previous) {
@@ -1912,14 +2094,48 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       // No await between lookup and the uniquely indexed insert in startPeerDelegation.
       peerRequest = { id: requestId, hash };
     }
-    const targetNode = store.getNode(targetNodeId);
-    if (!targetNode) return reply.code(404).send({ error: `目标设备 ${targetNodeId} 不存在` });
-
     const allowedAgents: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
-    const targetAgent: AgentType =
-      b.targetAgent && allowedAgents.includes(b.targetAgent)
-        ? b.targetAgent
-        : ((targetNode.agents[0] as AgentType) || 'agy');
+    const requestedAgent = b.targetAgent && allowedAgents.includes(b.targetAgent)
+      ? b.targetAgent
+      : undefined;
+    let targetNode = requestedNodeId && requestedNodeId !== 'auto' ? store.getNode(requestedNodeId) : null;
+    let fallbackNodes = [] as import('@agenthub/shared').NodeRecord[];
+    let targetAgent: AgentType;
+    if (autoSchedule) {
+      const requirements: SchedulingRequirements = {
+        agent: requestedAgent || conv.agent,
+        model: model || undefined,
+        cwd: cwd && cwd !== '~'
+          ? cwd
+          : (() => {
+              const inherited = requestedNodeId && requestedNodeId !== 'auto'
+                ? store.getLastPeerCwd(id, requestedNodeId, requestedAgent || conv.agent)
+                : '';
+              return inherited && inherited !== '~' ? inherited : undefined;
+            })(),
+        requiredTags: Array.isArray(b.requiredTags) ? b.requiredTags : [],
+        excludedTags: Array.isArray(b.excludedTags) ? b.excludedTags : [],
+        minFreeMemMb: Number.isFinite(b.minFreeMemMb) ? b.minFreeMemMb : undefined,
+        minCpuCores: Number.isFinite(b.minCpuCores) ? b.minCpuCores : undefined,
+        requireGpu: Boolean(b.requireGpu),
+        nodeIds: Array.isArray(b.fallbackNodeIds) && b.fallbackNodeIds.length ? b.fallbackNodeIds : undefined,
+      };
+      const ranked = rankCapabilityCandidates(store, requirements);
+      const selected = ranked.find((candidate) => candidate.eligible);
+      if (!selected) {
+        return reply.code(409).send({
+          code: 'NO_CAPABLE_NODE',
+          error: '没有满足任务能力要求的设备',
+          candidates: ranked.map(({ node: _node, ...candidate }) => candidate),
+        });
+      }
+      targetNode = selected.node;
+      targetAgent = selected.agent;
+      fallbackNodes = ranked.filter((candidate) => candidate.eligible && candidate.node.id !== targetNode!.id).map((candidate) => candidate.node);
+    } else {
+      if (!targetNode) return reply.code(404).send({ error: `目标设备 ${requestedNodeId} 不存在` });
+      targetAgent = requestedAgent || ((targetNode.agents[0] as AgentType) || 'agy');
+    }
 
     // Anchor to the latest assistant message (or latest message) in this conversation so main chat card stays synced
     const parentMsgId = store.getLatestMessageId(id, 'assistant') || '';
@@ -1939,6 +2155,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       fromNodeId: '__user__',
       fromAgent: conv.agent,
       targetNode,
+      fallbackNodes,
       targetAgent,
       prompt,
       cwd: inheritedCwd,

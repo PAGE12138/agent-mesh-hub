@@ -1009,7 +1009,6 @@ export const ChatPage = memo(function ChatPage({
     (input.trimStart().startsWith('/') || filteredSlashCommands.length > 0);
   const showMentionMenu = mentionQuery !== null && nodes.length > 0;
   const runningChatDelegations = chatDelegations.filter((d) => d.status === 'running').length;
-  const hasChatDelegation = chatDelegations.length > 0;
   const pendingChatApprovals = chatApprovals.filter((a) => a.status === 'pending');
 
   const tokenUsage = useMemo(
@@ -1143,7 +1142,7 @@ export const ChatPage = memo(function ChatPage({
       running: runningTerminals, run: () => setTerminalOpen(open => !open),
     });
   }
-  if (hasChatDelegation) tools.push({
+  if (activeConv && !study) tools.push({
     label: '协同脉络', icon: Network, active: meshDrawerOpen, count: runningChatDelegations || chatDelegations.length,
     running: runningChatDelegations, run: () => setMeshDrawerOpen(!meshDrawerOpen),
   });

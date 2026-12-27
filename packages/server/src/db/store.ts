@@ -21,10 +21,16 @@ import type {
   MentionRef,
   MessageUsage,
   ModelOption,
+  NodeCapabilities,
   NodeRecord,
   NodeStatus,
   PermissionMode,
   RemoteSessionMessage,
+  TaskGraphCondition,
+  TaskGraphNode,
+  TaskGraphNodeStatus,
+  TaskGraphPlan,
+  TaskGraphPlanStatus,
   WorkspaceNote,
   WorkspaceRecord,
 } from '@agenthub/shared';
@@ -71,6 +77,15 @@ export interface DbMaintenanceReport extends DbStats {
   vacuumed: boolean;
 }
 
+export interface NodeSchedulingMetrics {
+  nodeId: string;
+  latencyEwmaMs: number | null;
+  successCount: number;
+  failureCount: number;
+  consecutiveFailures: number;
+  updatedAt: number;
+}
+
 export interface ReplayMessageLite {
   id: string;
   role: 'user' | 'assistant';
@@ -98,6 +113,7 @@ function rowToNode(row: Record<string, unknown>, live?: LiveNodeTelemetry): Node
     privateKeyPath: String(row.private_key_path || ''),
     tags: parseJson<string[]>(row.tags_json, []),
     agents: parseJson<string[]>(row.agents_json, ['agy']),
+    capabilities: parseJson<NodeCapabilities>(row.capabilities_json, {}),
     maxConcurrency: Number(row.max_concurrency),
     concurrencyAuto: Boolean(row.concurrency_auto),
     recommendedConcurrency: recommendedConcurrency(memTotalMb, cpuCores, Boolean(row.low_memory_mode)),
@@ -194,6 +210,42 @@ function rowToDelegation(row: Record<string, unknown>): DelegationRecord {
   };
 }
 
+function rowToTaskGraphNode(row: Record<string, unknown>): TaskGraphNode {
+  return {
+    id: String(row.id),
+    planId: String(row.plan_id),
+    title: String(row.title),
+    prompt: String(row.prompt),
+    targetNodeId: String(row.target_node_id),
+    targetAgent: String(row.target_agent) as AgentType,
+    cwd: String(row.cwd || '~'),
+    model: String(row.model || ''),
+    dependsOn: parseJson<string[]>(row.depends_on_json, []),
+    condition: parseJson<TaskGraphCondition | null>(row.condition_json, null),
+    status: String(row.status || 'pending') as TaskGraphNodeStatus,
+    delegationId: row.delegation_id == null ? null : String(row.delegation_id),
+    resultText: String(row.result_text || ''),
+    error: row.error == null ? null : String(row.error),
+    startedAt: row.started_at == null ? null : Number(row.started_at),
+    finishedAt: row.finished_at == null ? null : Number(row.finished_at),
+  };
+}
+
+function rowToTaskGraphPlan(row: Record<string, unknown>, nodes: TaskGraphNode[]): TaskGraphPlan {
+  return {
+    id: String(row.id),
+    conversationId: String(row.conversation_id),
+    parentMessageId: String(row.parent_message_id || ''),
+    title: String(row.title),
+    status: String(row.status || 'draft') as TaskGraphPlanStatus,
+    resultText: String(row.result_text || ''),
+    error: row.error == null ? null : String(row.error),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+    nodes,
+  };
+}
+
 export interface RunTokenContext {
   token: string;
   conversationId: string;
@@ -240,6 +292,7 @@ export class HubStore {
       'ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0',
       "ALTER TABLE conversations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''",
       'ALTER TABLE nodes ADD COLUMN max_concurrency INTEGER NOT NULL DEFAULT 1',
+      "ALTER TABLE nodes ADD COLUMN capabilities_json TEXT NOT NULL DEFAULT '{}'",
       'ALTER TABLE nodes ADD COLUMN mem_total_mb INTEGER',
       'ALTER TABLE nodes ADD COLUMN cpu_cores INTEGER',
       'ALTER TABLE delegations ADD COLUMN request_id TEXT',
@@ -596,6 +649,7 @@ export class HubStore {
     privateKeyPath?: string;
     tags?: string[];
     agents?: string[];
+    capabilities?: NodeCapabilities;
     maxConcurrency?: number;
     minFreeMemMb?: number;
     lowMemoryMode?: boolean;
@@ -613,7 +667,7 @@ export class HubStore {
       this.stmt(
         `UPDATE nodes SET
           name = ?, host = ?, port = ?, username = ?, private_key_path = ?,
-          tags_json = ?, agents_json = ?, max_concurrency = ?, concurrency_auto = ?, min_free_mem_mb = ?,
+          tags_json = ?, agents_json = ?, capabilities_json = ?, max_concurrency = ?, concurrency_auto = ?, min_free_mem_mb = ?,
           low_memory_mode = ?, isolated = ?, worktree_root = ?
          WHERE id = ?`,
       ).run(
@@ -624,6 +678,7 @@ export class HubStore {
         input.privateKeyPath ?? existing.privateKeyPath,
         JSON.stringify(input.tags ?? existing.tags),
         JSON.stringify(input.agents ?? existing.agents),
+        JSON.stringify(input.capabilities ?? existing.capabilities ?? {}),
         limit, auto ? 1 : 0,
         input.minFreeMemMb ?? existing.minFreeMemMb,
         (input.lowMemoryMode ?? existing.lowMemoryMode) ? 1 : 0,
@@ -635,8 +690,8 @@ export class HubStore {
       this.stmt(
         `INSERT INTO nodes (
           id, name, host, port, username, private_key_path, tags_json, agents_json,
-          max_concurrency, concurrency_auto, min_free_mem_mb, low_memory_mode, isolated, worktree_root, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          max_concurrency, concurrency_auto, min_free_mem_mb, low_memory_mode, isolated, worktree_root, capabilities_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         input.id,
         input.name,
@@ -651,6 +706,7 @@ export class HubStore {
         input.lowMemoryMode ? 1 : 0,
         input.isolated ? 1 : 0,
         input.worktreeRoot ?? '~/agenthub',
+        JSON.stringify(input.capabilities ?? {}),
         now,
       );
     }
@@ -660,7 +716,7 @@ export class HubStore {
 
   patchNode(
     id: string,
-    patch: Partial<{ name: string; tags: string[]; agents: string[]; maxConcurrency: number | null; lowMemoryMode: boolean; isolated: boolean }>,
+    patch: Partial<{ name: string; tags: string[]; agents: string[]; capabilities: NodeCapabilities; maxConcurrency: number | null; lowMemoryMode: boolean; isolated: boolean }>,
   ): NodeRecord | null {
     const existing = this.getNode(id);
     if (!existing) return null;
@@ -670,11 +726,12 @@ export class HubStore {
       ? recommendedConcurrency(existing.memTotalMb, existing.cpuCores, lowMemory)
       : patch.maxConcurrency ?? existing.maxConcurrency;
     this.stmt(
-      `UPDATE nodes SET name = ?, tags_json = ?, agents_json = ?, max_concurrency = ?, concurrency_auto = ?, low_memory_mode = ?, isolated = ? WHERE id = ?`,
+      `UPDATE nodes SET name = ?, tags_json = ?, agents_json = ?, capabilities_json = ?, max_concurrency = ?, concurrency_auto = ?, low_memory_mode = ?, isolated = ? WHERE id = ?`,
     ).run(
       patch.name ?? existing.name,
       JSON.stringify(patch.tags ?? existing.tags),
       JSON.stringify(patch.agents ?? existing.agents),
+      JSON.stringify(patch.capabilities ?? existing.capabilities ?? {}),
       limit, auto ? 1 : 0,
       lowMemory ? 1 : 0,
       (patch.isolated ?? existing.isolated) ? 1 : 0,
@@ -1598,6 +1655,7 @@ export class HubStore {
   private execDelegationPatch(
     id: string,
     patch: Partial<{
+      toNodeId: string;
       status: 'running' | 'done' | 'error';
       steps: ChatStep[];
       resultText: string;
@@ -1612,6 +1670,7 @@ export class HubStore {
       fields.push(`${column} = ?`);
       values.push(value);
     };
+    if (patch.toNodeId !== undefined) add('to_node_id', patch.toNodeId);
     if (patch.status !== undefined) add('status', patch.status);
     if (patch.steps !== undefined) add('steps_json', JSON.stringify(patch.steps));
     if (patch.resultText !== undefined) add('result_text', patch.resultText);
@@ -1627,6 +1686,7 @@ export class HubStore {
   updateDelegation(
     id: string,
     patch: Partial<{
+      toNodeId: string;
       status: 'running' | 'done' | 'error';
       steps: ChatStep[];
       resultText: string;
@@ -1638,6 +1698,7 @@ export class HubStore {
     const live = this.liveRunningDelegations.get(id);
     const changes = live?.dirty
       ? this.execDelegationPatch(id, {
+          toNodeId: patch.toNodeId !== undefined ? patch.toNodeId : live.record.toNodeId,
           status: patch.status !== undefined ? patch.status : live.record.status,
           steps: patch.steps !== undefined ? patch.steps : live.record.steps,
           resultText: patch.resultText !== undefined ? patch.resultText : live.record.resultText,
@@ -1654,6 +1715,7 @@ export class HubStore {
   updateDelegationLive(
     current: DelegationRecord,
     patch: Partial<{
+      toNodeId: string;
       status: 'running' | 'done' | 'error';
       steps: ChatStep[];
       resultText: string;
@@ -1665,6 +1727,7 @@ export class HubStore {
   ): DelegationRecord | null {
     const next: DelegationRecord = {
       ...current,
+      ...(patch.toNodeId !== undefined ? { toNodeId: patch.toNodeId } : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       ...(patch.steps !== undefined ? { steps: patch.steps } : {}),
       ...(patch.resultText !== undefined ? { resultText: patch.resultText } : {}),
@@ -1870,6 +1933,122 @@ export class HubStore {
       }
       return { conversation: this.getConversation(created.id)!, messages: this.listMessages(created.id) };
     });
+  }
+
+  // ---------- Task dependency graphs ----------
+  createTaskGraphPlan(input: {
+    conversationId: string;
+    parentMessageId?: string;
+    title: string;
+    nodes: Array<{
+      id: string;
+      title: string;
+      prompt: string;
+      targetNodeId: string;
+      targetAgent: AgentType;
+      cwd?: string;
+      model?: string;
+      dependsOn?: string[];
+      condition?: TaskGraphCondition | null;
+    }>;
+  }): TaskGraphPlan {
+    const id = `plan-${randomBytes(5).toString('hex')}`;
+    const now = Date.now();
+    const parentMessageId = input.parentMessageId || '';
+    this.runInTx(() => {
+      this.stmt(`INSERT INTO task_graph_plans
+        (id, conversation_id, parent_message_id, title, status, result_text, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'draft', '', ?, ?)`)
+        .run(id, input.conversationId, parentMessageId, input.title, now, now);
+      const insert = this.stmt(`INSERT INTO task_graph_nodes
+        (id, plan_id, title, prompt, target_node_id, target_agent, cwd, model, depends_on_json, condition_json, status, sort_order)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`);
+      input.nodes.forEach((node, index) => insert.run(
+        node.id,
+        id,
+        node.title,
+        node.prompt,
+        node.targetNodeId,
+        node.targetAgent,
+        node.cwd || '~',
+        node.model || '',
+        JSON.stringify(node.dependsOn || []),
+        node.condition ? JSON.stringify(node.condition) : null,
+        index,
+      ));
+    });
+    return this.getTaskGraphPlan(id)!;
+  }
+
+  getTaskGraphPlan(id: string): TaskGraphPlan | null {
+    const row = this.stmt('SELECT * FROM task_graph_plans WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const nodes = this.stmt('SELECT * FROM task_graph_nodes WHERE plan_id = ? ORDER BY sort_order, id')
+      .all(id).map((item) => rowToTaskGraphNode(item as Record<string, unknown>));
+    return rowToTaskGraphPlan(row, nodes);
+  }
+
+  listTaskGraphPlans(conversationId: string): TaskGraphPlan[] {
+    const rows = this.stmt('SELECT * FROM task_graph_plans WHERE conversation_id = ? ORDER BY updated_at DESC, rowid DESC')
+      .all(conversationId) as Record<string, unknown>[];
+    const nodes = this.stmt('SELECT * FROM task_graph_nodes WHERE plan_id = ? ORDER BY sort_order, id');
+    return rows.map((row) => rowToTaskGraphPlan(row, nodes.all(String(row.id))
+      .map((item) => rowToTaskGraphNode(item as Record<string, unknown>))));
+  }
+
+  updateTaskGraphPlan(
+    id: string,
+    patch: Partial<{
+      status: TaskGraphPlanStatus;
+      resultText: string;
+      error: string | null;
+      parentMessageId: string;
+    }>,
+  ): TaskGraphPlan | null {
+    const fields: string[] = [];
+    const values: Array<string | number | null> = [];
+    if (patch.status !== undefined) { fields.push('status = ?'); values.push(patch.status); }
+    if (patch.resultText !== undefined) { fields.push('result_text = ?'); values.push(patch.resultText); }
+    if (patch.error !== undefined) { fields.push('error = ?'); values.push(patch.error); }
+    if (patch.parentMessageId !== undefined) { fields.push('parent_message_id = ?'); values.push(patch.parentMessageId); }
+    if (!fields.length) return this.getTaskGraphPlan(id);
+    fields.push('updated_at = ?'); values.push(Date.now()); values.push(id);
+    const result = this.stmt(`UPDATE task_graph_plans SET ${fields.join(', ')} WHERE id = ?`).run(...values);
+    return Number(result.changes || 0) ? this.getTaskGraphPlan(id) : null;
+  }
+
+  updateTaskGraphNode(
+    id: string,
+    patch: Partial<{
+      status: TaskGraphNodeStatus;
+      delegationId: string | null;
+      resultText: string;
+      error: string | null;
+      startedAt: number | null;
+      finishedAt: number | null;
+    }>,
+  ): TaskGraphNode | null {
+    const fields: string[] = [];
+    const values: Array<string | number | null> = [];
+    const add = (column: string, value: string | number | null) => { fields.push(`${column} = ?`); values.push(value); };
+    if (patch.status !== undefined) add('status', patch.status);
+    if (patch.delegationId !== undefined) add('delegation_id', patch.delegationId);
+    if (patch.resultText !== undefined) add('result_text', patch.resultText);
+    if (patch.error !== undefined) add('error', patch.error);
+    if (patch.startedAt !== undefined) add('started_at', patch.startedAt);
+    if (patch.finishedAt !== undefined) add('finished_at', patch.finishedAt);
+    if (!fields.length) return this.getTaskGraphNode(id);
+    const changed = this.stmt(`UPDATE task_graph_nodes SET ${fields.join(', ')} WHERE id = ?`).run(...values, id);
+    if (Number(changed.changes || 0)) {
+      this.stmt('UPDATE task_graph_plans SET updated_at = ? WHERE id = (SELECT plan_id FROM task_graph_nodes WHERE id = ?)')
+        .run(Date.now(), id);
+    }
+    return Number(changed.changes || 0) ? this.getTaskGraphNode(id) : null;
+  }
+
+  getTaskGraphNode(id: string): TaskGraphNode | null {
+    const row = this.stmt('SELECT * FROM task_graph_nodes WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? rowToTaskGraphNode(row) : null;
   }
 
   findConversationByRemoteSession(
@@ -2230,6 +2409,45 @@ export class HubStore {
          live = excluded.live,
          updated_at = excluded.updated_at`,
     ).run(key, JSON.stringify(models), live ? 1 : 0, Date.now());
+  }
+
+  getNodeSchedulingMetrics(nodeId: string): NodeSchedulingMetrics {
+    const row = this.stmt(`SELECT latency_ewma_ms, success_count, failure_count,
+      consecutive_failures, updated_at FROM node_schedule_metrics WHERE node_id = ?`).get(nodeId) as
+      | { latency_ewma_ms?: number | null; success_count?: number; failure_count?: number;
+          consecutive_failures?: number; updated_at?: number }
+      | undefined;
+    return {
+      nodeId,
+      latencyEwmaMs: row?.latency_ewma_ms == null ? null : Number(row.latency_ewma_ms),
+      successCount: Number(row?.success_count || 0),
+      failureCount: Number(row?.failure_count || 0),
+      consecutiveFailures: Number(row?.consecutive_failures || 0),
+      updatedAt: Number(row?.updated_at || 0),
+    };
+  }
+
+  recordNodeSchedulingOutcome(nodeId: string, outcome: { success: boolean; latencyMs?: number | null }) {
+    const previous = this.getNodeSchedulingMetrics(nodeId);
+    const latency = Number(outcome.latencyMs);
+    const nextLatency = Number.isFinite(latency) && latency >= 0
+      ? previous.latencyEwmaMs == null ? latency : previous.latencyEwmaMs * 0.8 + latency * 0.2
+      : previous.latencyEwmaMs;
+    const now = Date.now();
+    this.stmt(`INSERT INTO node_schedule_metrics
+      (node_id, latency_ewma_ms, success_count, failure_count, consecutive_failures, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(node_id) DO UPDATE SET latency_ewma_ms = excluded.latency_ewma_ms,
+        success_count = excluded.success_count, failure_count = excluded.failure_count,
+        consecutive_failures = excluded.consecutive_failures, updated_at = excluded.updated_at`).run(
+      nodeId,
+      nextLatency,
+      previous.successCount + (outcome.success ? 1 : 0),
+      previous.failureCount + (outcome.success ? 0 : 1),
+      outcome.success ? 0 : previous.consecutiveFailures + 1,
+      now,
+    );
+    return this.getNodeSchedulingMetrics(nodeId);
   }
 
   // ---------- Saved Agent Config Profiles & Favorite Models ----------

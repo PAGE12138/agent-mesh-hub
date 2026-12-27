@@ -22,6 +22,7 @@ import {
   Terminal,
   User,
   Wrench,
+  Workflow,
   X,
   XCircle,
 } from 'lucide-react';
@@ -41,6 +42,7 @@ import { useTimelineWindow } from '../lib/use-timeline-window';
 import { useMeshHistory } from '../lib/use-mesh-history';
 import { MeshIndex, MeshPageButton, MeshStatusLabel, MeshTopology } from './MeshNavigation';
 import { MeshComposer } from './MeshComposer';
+import { TaskGraphPanel } from './TaskGraphPanel';
 
 function RunningElapsed({
   startedAt,
@@ -506,6 +508,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
   const [filter, setFilter] = useState(emptyFilters);
   const [mobileIndex, setMobileIndex] = useState(false);
   const [graph, setGraph] = useState(false);
+  const [taskGraph, setTaskGraph] = useState(false);
   const [expanded, setExpanded] = useState(() => new Set(opening && isSshCommandDelegation(opening) ? [opening.id] : []));
   const [highlight, setHighlight] = useState(opening?.id);
   const [preview, setPreview] = useState<PreviewArtifact | null>(null);
@@ -544,9 +547,6 @@ function MeshDialog({ chatId, selected, draft, edit }: {
     if (target && target.key !== draft?.target) edit({ kind: 'select', key: target.key });
   }, [target?.key, draft?.target, edit]);
 
-  useEffect(() => {
-    if (!rows.length && useAppStore.getState().activeChatId === chatId) close();
-  }, [rows.length, close, chatId]);
   useEffect(() => {
     if (!highlight) return;
     const timer = window.setTimeout(() => setHighlight(undefined), 1150);
@@ -657,6 +657,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
             }
           }}
           className="ovis-modal-surface flex h-dvh w-full max-w-[1100px] min-w-0 flex-col overflow-hidden outline-none sm:h-[min(90dvh,850px)] sm:rounded-2xl">
+          {taskGraph ? <TaskGraphPanel chatId={chatId} onClose={() => setTaskGraph(false)} /> : <>
           <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-white/[0.07] px-3 py-2.5 sm:px-5 sm:py-3">
             <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-semibold whitespace-nowrap text-zinc-100 md:flex-none">
               <Network className="h-4 w-4 shrink-0 text-sky-400" />协同脉络
@@ -702,6 +703,10 @@ function MeshDialog({ chatId, selected, draft, edit }: {
                   graph ? 'ovis-active-chip' : 'ovis-ghost-pill text-zinc-300'
                 }`}>
                 <GitBranch className="h-3.5 w-3.5" /><span className="hidden sm:inline">拓扑</span>
+              </button>
+              <button type="button" aria-pressed={taskGraph} aria-label="任务依赖图" title="任务依赖图" onClick={() => setTaskGraph(true)}
+                className="ovis-ghost-pill inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-300">
+                <Workflow className="h-3.5 w-3.5" /><span className="hidden sm:inline">任务图</span>
               </button>
               <button type="button" aria-label="关闭协同脉络" onClick={close}
                 className="ovis-ghost-pill flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-lg text-zinc-400 hover:text-zinc-100">
@@ -790,6 +795,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
               )}
             </div>
           </div>
+          </>}
         </motion.div>
       </motion.div>
       <ArtifactPreviewModal artifact={preview} onClose={() => setPreview(null)} />

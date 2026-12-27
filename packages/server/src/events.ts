@@ -8,6 +8,7 @@ export interface HubBroadcastEvent {
     | 'conversation.updated'
     | 'message.updated'
     | 'delegation.updated'
+    | 'task-plan.updated'
     | 'approval.updated';
   payload: unknown;
   ts: number;

@@ -35,6 +35,9 @@ import type {
   StudyOverview,
   StudyAction,
   StudyRun,
+  SchedulingCandidate,
+  SchedulingRequirements,
+  TaskGraphPlan,
 } from '@agenthub/shared';
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -80,6 +83,23 @@ export const api = {
   },
 
   listNodes: () => req<{ nodes: NodeRecord[] }>('/api/nodes'),
+  schedulerCandidates: (requirements: SchedulingRequirements = {}) => {
+    const query = new URLSearchParams();
+    if (requirements.agent) query.set('agent', requirements.agent);
+    if (requirements.model) query.set('model', requirements.model);
+    if (requirements.cwd) query.set('cwd', requirements.cwd);
+    if (requirements.requiredTags?.length) query.set('requiredTags', requirements.requiredTags.join(','));
+    if (requirements.excludedTags?.length) query.set('excludedTags', requirements.excludedTags.join(','));
+    if (requirements.nodeIds?.length) query.set('nodeIds', requirements.nodeIds.join(','));
+    if (requirements.minFreeMemMb !== undefined) query.set('minFreeMemMb', String(requirements.minFreeMemMb));
+    if (requirements.minCpuCores !== undefined) query.set('minCpuCores', String(requirements.minCpuCores));
+    if (requirements.requireGpu) query.set('requireGpu', '1');
+    return req<{
+      requirements: SchedulingRequirements;
+      selected: SchedulingCandidate | null;
+      candidates: SchedulingCandidate[];
+    }>(`/api/scheduler/candidates${query.toString() ? `?${query}` : ''}`);
+  },
   patchNode: (id: string, body: { name?: string; tags?: string[]; agents?: string[]; maxConcurrency?: number | null; lowMemoryMode?: boolean; isolated?: boolean }) =>
     req<{ node: NodeRecord }>(`/api/nodes/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -489,6 +509,31 @@ export const api = {
       `/api/chats/${encodeURIComponent(chatId)}/delegations/${encodeURIComponent(delegationId)}/handoff`,
       { method: 'POST', body: JSON.stringify({}) },
     ),
+
+  listTaskGraphPlans: (chatId: string) =>
+    req<{ plans: TaskGraphPlan[] }>(`/api/chats/${encodeURIComponent(chatId)}/task-plans`),
+  createTaskGraphPlan: (chatId: string, body: {
+    title: string;
+    parentMessageId?: string;
+    autoStart?: boolean;
+    nodes: Array<{
+      id: string;
+      title?: string;
+      prompt: string;
+      targetNodeId: string;
+      targetAgent?: AgentType;
+      cwd?: string;
+      model?: string;
+      dependsOn?: string[];
+      condition?: { taskId: string; status: 'done' | 'error' | 'skipped' | 'blocked' } | null;
+    }>;
+  }) => req<{ plan: TaskGraphPlan }>(`/api/chats/${encodeURIComponent(chatId)}/task-plans`, {
+    method: 'POST', body: JSON.stringify(body),
+  }),
+  startTaskGraphPlan: (id: string) =>
+    req<{ plan: TaskGraphPlan }>(`/api/task-plans/${encodeURIComponent(id)}/start`, { method: 'POST' }),
+  stopTaskGraphPlan: (id: string) =>
+    req<{ plan: TaskGraphPlan }>(`/api/task-plans/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
 
   // Git Worktree & Diff (per node / cwd)
   listGitWorktrees: (nodeId: string, cwd = '~') =>

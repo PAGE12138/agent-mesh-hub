@@ -855,3 +855,28 @@ agent-mesh-hub/
 - **Changes**: 更新 `packages/web/src/index.css`。主题图标始终保留 `view-transition-name` 命名图层，切换时显示目标主题的太阳或月亮颜色，提高图层层级并配合圆形 `theme-expand` 扩散，修复桌面中间帧图标消失或与背景混色。
 - **Verification**: `npm run build -w packages/web` 通过。Chromium 检查切换中同时存在 `theme-symbol` 与 `theme-expand` 动画，中央图标颜色为目标主题色，结束后清理类名。`git diff --check` 通过。
 - **Notes / Next**: 本次 CSS、交接文档和日志待提交并推送到 `origin/main`。真实 Hub 和用户电脑仍需重新构建并强制刷新验证。
+
+### 2026-12-27 | Codex (GPT-6) | 任务依赖图 DAG 编排首个可验证切片
+- **Changes**: 新增 `packages/shared/src/index.ts` 的任务图契约，`packages/server/src/db/schema.sql` 与 `packages/server/src/db/store.ts` 的幂等 SQLite 计划和节点持久化，`packages/server/src/chat/task-graph.ts` 的循环检测、并行就绪调度、依赖结果注入、条件分支、停止与重启，及 `packages/server/src/routes/api.ts` 的任务图 REST API。协同抽屉新增 `packages/web/src/components/TaskGraphPanel.tsx` 和 `api.ts` 调用，可查看节点状态、结果汇聚、停止和启动任务图。新增 `packages/server/test/task-graph.test.mjs`。
+- **Verification**: `npm run build` 通过。任务图专项 3/3 通过。全量串行回归 179 项中 177 通过、2 项因隔离容器缺少 `python3` 跳过、0 失败。`git diff --check` 通过。
+- **Notes / Next**: 当前切片使用协同抽屉内的 JSON 节点定义，支持最多 64 个节点、依赖引用和状态条件。真实 Hub、真实设备并发执行和移动端视觉仍待验收。工作区另有能力感知调度等并行未提交改动，本次保持不覆盖。
+
+### 2026-12-27 | Codex | 隔离容器多会话编排方案评估
+- **Changes**: 未修改 Ovis 运行时代码。评估了以主控对话协调多个子对话、读取 `AGENTS.md`/`PROJECT_STATUS.md`/`HANDOFF.md`、接近轮次阈值时交接，以及由主控审查后提交 Git 的工作流。
+- **Verification**: `npm run build` 通过。`node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs` 共 176 项，174 通过、2 项因容器缺少 Python/libseccomp 跳过、0 失败。
+- **Notes / Next**: 该能力适合做开发会话编排工具链，不应混入 Ovis Web/SQLite 运行时。当前平台可并行启动子 agent，但不能自动创建新的顶层会话或读取平台真实轮次计数。下一步可按用户确认实现 `scripts/ovis-orchestrator.mjs` 与配套文档，生成交接提示、校验五段式 HANDOFF、压缩归档和任务清单。
+
+### 2026-12-27 | Codex | 隔离容器会话编排工具首个切片
+- **Changes**: 新增 `scripts/ovis-orchestrator.mjs`，提供 `prompt`、`validate`、`archive` 和安全的 `compact [--apply]`。新增 `docs/session-orchestration.md`，补充根 `package.json` 的 `orchestrate` 命令，并将 `.orchestration/` 运行资料目录加入 `.gitignore`。
+- **Verification**: `node --check scripts/ovis-orchestrator.mjs`、`npm run orchestrate -- validate`、子任务提示生成检查和 `git diff --check` 均通过。当前 `HANDOFF.md` 五段式结构有效。
+- **Notes / Next**: 工具不能创建新的顶层会话或读取平台真实轮次，只能生成可复制的子对话提示和交接资料。当前 Ovis 运行时代码未因本切片改变。Git 提交、推送和真实 Hub 验证仍需主控审查与用户明确指令。
+
+### 2026-12-27 | Codex | 会话编排工具自动化测试
+- **Changes**: 新增 `scripts/ovis-orchestrator.test.mjs`，覆盖五段式交接校验、子任务提示生成、归档、压缩候选不覆盖原文、缺失段落失败和 npm 命令入口。根 `package.json` 新增 `test:orchestrate`。
+- **Verification**: `npm run test:orchestrate` 4/4 通过，`git diff --check` 通过。
+- **Notes / Next**: 当前工具链仍只负责本地提示和交接文件，不能自动创建顶层会话或读取平台真实轮次。下一块可实现任务清单 manifest，记录主控分派的子任务、分支、状态和验证结果。
+
+### 2026-12-27 | Codex | 主控任务清单 manifest
+- **Changes**: 扩展 `scripts/ovis-orchestrator.mjs` 的 `task add|update|list`，将子任务方向、分支、状态、结果和备注保存到被忽略的 `.orchestration/tasks.json`。更新 `docs/session-orchestration.md`，并在 `scripts/ovis-orchestrator.test.mjs` 增加 manifest 生命周期测试。
+- **Verification**: `node --check scripts/ovis-orchestrator.mjs`、`npm run test:orchestrate` 5/5 通过、`git diff --check` 通过。
+- **Notes / Next**: 任务清单只记录主控协调状态，不会自动创建会话、切换分支或推送 Git。下一块可加入 `task prompt`，把 manifest 中的任务编号和分支信息注入子对话启动提示。
