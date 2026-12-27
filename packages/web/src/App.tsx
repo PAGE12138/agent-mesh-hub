@@ -125,9 +125,7 @@ export function App() {
   const ThemeSymbol = theme === 'light' ? Sun : Moon;
   const triggerThemeToggle = useCallback(() => {
     if (switchingTheme.current) return;
-    const prefersReducedMotion = typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (typeof document.startViewTransition !== 'function' || prefersReducedMotion) {
+    if (typeof document.startViewTransition !== 'function') {
       toggleTheme();
       return;
     }
