@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { promisify } from 'node:util';
 
 const script = path.join(process.cwd(), 'scripts', 'ovis-orchestrator.mjs');
+const exec = promisify(execFile);
 const headings = [
   '当前总目标与验收标准',
   '已完成改动清单',
@@ -110,4 +112,95 @@ test('task finish refuses an empty verification record', () => {
   const result = run(cwd, ['task', 'finish', '--id', 'empty']);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /需要 --result 或 --note/);
+});
+
+test('manual prompt specifies scope, verification and a task-bound JSON report', () => {
+  const cwd = fixture();
+  const manifest = path.join(cwd, '.orchestration', 'tasks.json');
+  const added = run(cwd, ['task', 'add', '--id', 'review', '--title', '审查', '--direction', '回归',
+    '--branch', 'task/review', '--worktree', 'review-tree', '--scope', 'scripts/', '--verify', 'npm run test:orchestrate']);
+  assert.equal(added.status, 0, added.stderr);
+  const prompt = run(cwd, ['task', 'prompt', '--id', 'review']);
+  assert.equal(prompt.status, 0, prompt.stderr);
+  assert.match(prompt.stdout, /分支：task\/review。工作目录：review-tree/);
+  assert.match(prompt.stdout, /允许修改范围：scripts\//);
+  assert.match(prompt.stdout, /验证命令：npm run test:orchestrate/);
+  assert.equal(fs.existsSync(path.join(cwd, 'review-tree')), false);
+  const template = JSON.parse(prompt.stdout.split('\n').find(line => line.startsWith('{')));
+  assert.equal(template.taskId, 'review');
+  const file = path.join(cwd, 'report.json');
+  for (const status of ['blocked', 'failed', 'done']) {
+    const report = { ...template, status, summary: `回归：${status}`, files: [], verification: ['测试记录'], remaining: [] };
+    fs.writeFileSync(file, JSON.stringify({ ...report, branch: 'other', provider: 'untrusted' }));
+    const finished = run(cwd, ['task', 'finish', '--id', 'review', '--report', file]);
+    assert.equal(finished.status, 0, finished.stderr);
+    const [task] = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    assert.equal(task.status, status);
+    assert.equal(task.provider, 'manual');
+    assert.equal(task.branch, 'task/review');
+    assert.ok(task.createdAt <= task.updatedAt);
+    assert.deepEqual(task.report, report);
+    assert.equal(task.result, report.summary);
+  }
+});
+
+test('invalid, mismatched and oversized reports leave the manifest intact and unlock the writer', () => {
+  const cwd = fixture();
+  const dir = path.join(cwd, '.orchestration');
+  const manifest = path.join(dir, 'tasks.json');
+  const file = path.join(cwd, 'report.json');
+  assert.equal(run(cwd, ['task', 'add', '--id', 'review', '--title', '审查', '--direction', '回归']).status, 0);
+  const before = fs.readFileSync(manifest, 'utf8');
+  const report = { taskId: 'review', status: 'done', summary: '通过', files: [], verification: ['测试通过'], remaining: [] };
+  for (const [input, message] of [
+    ['{', /有效的 JSON/],
+    [{ taskId: 'wrong' }, /taskId/],
+    [{ status: 'running' }, /status/],
+    [{ verification: [] }, /verification/],
+    [{ verification: [' '] }, /verification/],
+    [{ files: [42] }, /files/],
+    [{ summary: '验'.repeat(22000) }, /64 KiB/],
+  ]) {
+    fs.writeFileSync(file, typeof input === 'string' ? input : JSON.stringify({ ...report, ...input }));
+    const result = run(cwd, ['task', 'finish', '--id', 'review', '--report', file]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, message);
+    assert.equal(fs.readFileSync(manifest, 'utf8'), before);
+    assert.deepEqual(fs.readdirSync(dir), ['tasks.json']);
+  }
+});
+
+test('failed prompt generation does not start a legacy task', () => {
+  const cwd = fixture();
+  const dir = path.join(cwd, '.orchestration');
+  fs.mkdirSync(dir);
+  const manifest = path.join(dir, 'tasks.json');
+  const before = JSON.stringify([{ id: 'old', title: '旧任务', direction: '检查', status: 'planned' }]);
+  fs.writeFileSync(manifest, before);
+  fs.unlinkSync(path.join(cwd, 'AGENTS.md'));
+  const args = ['task', 'prompt', '--id', 'old'];
+  assert.match(run(cwd, args).stderr, /缺少项目文件/);
+  assert.equal(fs.readFileSync(manifest, 'utf8'), before);
+  fs.writeFileSync(path.join(cwd, 'AGENTS.md'), '# rules');
+  assert.match(run(cwd, args).stdout, /当前状态：running/);
+});
+
+test('parallel commands preserve independent tasks and serialize duplicate IDs', async () => {
+  const cwd = fixture();
+  const dir = path.join(cwd, '.orchestration');
+  const ids = Array.from({ length: 8 }, (_, index) => `job-${index}`);
+  const add = id => exec(process.execPath, [script, 'task', 'add', '--id', id, '--title', id, '--direction', '回归'], { cwd });
+  const results = await Promise.allSettled([...ids, ids[0]].map(add));
+  const failures = results.filter(result => result.status === 'rejected');
+  assert.equal(failures.length, 1);
+  assert.match(failures[0].reason.stderr, /任务已存在/);
+  const manifest = path.join(dir, 'tasks.json');
+  const snapshot = path.join(cwd, 'snapshot.json');
+  fs.linkSync(manifest, snapshot);
+  await Promise.all(ids.map(id => exec(process.execPath, [script, 'task', 'finish', '--id', id, '--result', id], { cwd })));
+  assert.ok(JSON.parse(fs.readFileSync(snapshot, 'utf8')).every(task => task.status === 'planned'));
+  const tasks = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  assert.deepEqual(tasks.map(task => task.id).sort(), ids);
+  assert.ok(tasks.every(task => task.status === 'done' && task.result === task.id));
+  assert.deepEqual(fs.readdirSync(dir), ['tasks.json']);
 });

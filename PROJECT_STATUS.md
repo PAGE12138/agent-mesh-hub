@@ -910,3 +910,8 @@ agent-mesh-hub/
 - **Changes**: 更新 `packages/server/src/chat/{delegation-runner,task-graph,capability-scheduler}.ts`、`packages/server/src/db/store.ts` 和 `packages/web/src/components/TaskGraphPanel.tsx`。fallback 仅允许在执行回调前重试；工作目录校验先规范化路径；条件任务检查除分支依赖外的全部前置项；启动时恢复崩溃遗留计划并保留已完成节点。新增三组服务端回归测试。
 - **Verification**: `npm run build` 通过；任务图、调度与 fallback 测试 9/9 通过；`npm run test:orchestrate` 7/7 通过；`git diff --check` 通过。
 - **Notes / Next**: 按用户要求未修改减少动态效果/主题动画行为。崩溃时远端执行结果仍可能不确定，恢复界面会明确提示，需人工确认后重跑。
+
+### 2026-12-27 | Codex (GPT-6) | 安全化人工子任务交接
+- **Changes**: 更新 `scripts/ovis-orchestrator.mjs`、`scripts/ovis-orchestrator.test.mjs` 和 `docs/session-orchestration.md`。任务清单写操作加进程间锁与原子替换；提示携带分支、工作目录、范围及验证命令；支持有大小限制和 taskId 绑定的结构化 JSON 结果；明确当前只提供人工宿主交接。
+- **Verification**: `node --check scripts/ovis-orchestrator.mjs`、`npm run test:orchestrate` 11/11、`npm run orchestrate -- validate` 和 `git diff --check` 通过。隔离目录基线 `npm run build` 通过；串行全仓回归 183 项中 181 通过、2 项因 Python 3 / libseccomp 缺失跳过、0 失败。
+- **Notes / Next**: 本地 MCP 和 HTTP 路由中未找到宿主原生子会话创建、查询、停止或取结果接口；隔离容器也无法探测宿主。下一步需提供正式接口文档及获授权测试环境，先核验创建幂等和恢复行为；接口验证前不做伪装成原生会话的 CLI 子进程方案。
