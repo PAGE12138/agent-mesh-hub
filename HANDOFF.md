@@ -1,5 +1,9 @@
 # Ovis 开发交接（2026-12-26）
 
+## 2026-12-27 主题切换桌面端回退修复
+
+桌面浏览器若暴露 `document.startViewTransition` 但捕获失败，原实现会跳过主题提交。现已在 `packages/web/src/App.tsx` 为该分支增加同步回退，并在过渡 Promise 长时间未结束时自动清理锁定状态。iPad 无该 API 时继续走原有同步切换。隔离容器内已用 Chromium 模拟 API 抛错、Promise 卡住、深浅往返和标准构建复测通过。Hub 运行中的旧进程仍需重新构建并重启后才会加载新前端包。
+
 ## 1. 当前总目标与验收标准
 
 **2026-12-26 右上角工具菜单，隔离验证完成。** 从聊天页右上角「工具」下拉选择「工作区笔记」和「Python 答题区」，本地课程使用「答题区」。这两类入口仅在学习工作区出现。移除左栏笔记和输入框下的 Python 入口，关闭学习模式保留已存笔记。
@@ -34,7 +38,7 @@
 
 **右上角工具菜单。** `packages/web/src/App.tsx` 移除侧栏入口，`pages/ChatPage.tsx` 按当前工作区和对话控制笔记与答题面板，`components/ChatToolsMenu.tsx` 分组显示学习和常规工具，`lib/use-popover-bounds.ts` 增加右对齐。 `components/WorkspaceNotes.tsx` 和 `lib/workspace-notes.ts` 通过 suspend 保留被打断的草稿。`packages/server/src/routes/workspace-notes.ts` 的 preHandler 检查学习开关，`learning/engine.ts` 更新导师指引。另改前后端 workspace-notes 测试、前端 chat-pages 和 lazy-loading 测试、README、docs/learning.md 与交接记录。
 
-**主题与布局。** 修改 packages/web/src 下 App.tsx 的 triggerThemeToggle 和侧栏、index.css 的 theme-reveal 及主题表面、pages/{ChatPage,FleetPage}.tsx 的欢迎区、输入区和设备状态，以及 components 下 ConversationRow、ChatMessageBlocks、AgentPickerPopover、FolderPickerPopover、ModelPickerPopover、ReasoningEffortPopover、AgyQuotaPopover、ui/primitives。详见 PROJECT_STATUS.md 末两条。
+**主题与布局。** 修改 packages/web/src 下 App.tsx 的 triggerThemeToggle 和侧栏、index.css 的 theme-reveal 及主题表面、pages/{ChatPage,FleetPage}.tsx 的欢迎区、输入区和设备状态，以及 components 下 ConversationRow、ChatMessageBlocks、AgentPickerPopover、FolderPickerPopover、ModelPickerPopover、ReasoningEffortPopover、AgyQuotaPopover、ui/primitives。2026-12-27 另为桌面 View Transition 捕获失败和 Promise 卡住增加同步回退及超时清理。详见 PROJECT_STATUS.md 末两条。
 
 **主对话发送，基线 `6d93d7e`。** 新增 `packages/web/src/lib/chat-delivery.ts` 的 submitChatMessage、dispatchQueueHead、sendItem 和 composeOutgoingContent。发送前将原始内容、附件、目标和请求编号保存在现有队列中。更新 `packages/web/src/store.ts` 的 awaitingConfirmation、sendingByChat 和 restoreQueuedDraft，以及 `packages/web/src/pages/ChatPage.tsx` 的 handleSend、队首派发和重试入口。`packages/server/src/routes/api.ts` 为对话忙碌和工作区模式变化分别返回 CHAT_BUSY、WORKSPACE_MODE_CHANGED。补充 `packages/server/test/chat-lifecycle.test.mjs`、`packages/web/test/chat-queues.test.mjs`、README 及两份交接记录。保留其他工作中的学习区、App 和主题改动。
 
@@ -239,6 +243,8 @@
 
 **主题与布局。** 容器内已完成。后续如需发布，先在授权的 Hub 独立工作目录核对 git status -sb，再构建前端并复查真实手机与中文字体。下方历史任务独立保留。
 
+**2026-12-27 主题切换回退。** `npm run build -w packages/web`、前端串行回归 68/68 和 `git diff --check` 通过。Chromium 复测标准 View Transition、API 抛错回退及卡住 Promise 后的再次点击，深浅主题与 `agenthub_theme` 均正确更新。当前隔离容器未连接用户电脑，无法替用户浏览器清缓存或重启 Hub。
+
 **2026-12-26 核心功能优化建议。** 本批主对话发送已完成容器验证，后续每次选一项独立验证。真实设备与生产构建留给获准的 Hub 独立目录。
 
 1. 优先复现「主控忙碌 → 回传已排队 → 重开库」。在临时库中，已完成的协同结果仍在，重建服务后等待 1.75 秒未回传，手动补发一次成功。检查 `routes/api.ts` 的 pendingPrimaryHandoffs 和 `db/store.ts` 的 hasPrimaryHandoff。建议只持久化待回传的意图，重启后提示确认，停止、回滚或删除时清理。验收时确认无重复执行、无自动重放远端任务。
@@ -286,7 +292,7 @@
 
 **右上角工具菜单。** 普通工作区笔记接口返回 403，重新开启学习模式即可访问已保存笔记。若另一客户端关闭学习模式，未保存的笔记仅保留在当前页面内存，刷新前需重新开启并打开笔记。设备 Python 按对话作答，本地课程按练习和测评作答。此次未构建生产包、部署、重启、推送或访问设备及运行库。
 
-**主题与布局。** 减少动态效果或缺少 View Transitions API 时直接换色。容器只有 Open Sans，静态预览使用打开页面的设备字体。未运行生产构建、部署或推送。
+**主题与布局。** 减少动态效果或缺少 View Transitions API 时直接换色。View Transition 捕获抛错时也同步换色，过渡 Promise 超时会清除点击锁。容器只有 Open Sans，静态预览使用打开页面的设备字体。已运行前端生产构建，尚未部署或重启 Hub。
 
 **主对话发送。** 普通输入框与队列使用原有 SQLite message_requests。默认维护会清理超过 7 天的编号，回滚删除对应消息也会清掉编号。用户显式重试前应核对旧记录。未启用 Web Locks 时多个标签页仍可能提交同编号的请求。浏览器存储不可用时只保留内存副本。本轮未改学习快捷操作、手动重新生成或 SSH 断线后的执行策略，未运行 Hub 构建、连接设备、部署或推送。
 

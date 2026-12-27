@@ -123,27 +123,46 @@ export function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const switchingTheme = useRef(false);
   const ThemeSymbol = theme === 'light' ? Sun : Moon;
-  const triggerThemeToggle = useCallback(async () => {
+  const triggerThemeToggle = useCallback(() => {
     if (switchingTheme.current) return;
-    if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const prefersReducedMotion = typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof document.startViewTransition !== 'function' || prefersReducedMotion) {
       toggleTheme();
       return;
     }
 
     switchingTheme.current = true;
     const root = document.documentElement;
+    let committed = false;
+    const commitTheme = () => {
+      if (committed) return;
+      committed = true;
+      toggleTheme();
+    };
+    const finish = () => {
+      root.classList.remove('theme-reveal');
+      switchingTheme.current = false;
+    };
     try {
       const transition = document.startViewTransition(() => {
         // Capture the old page first, then commit the new palette and symbol together.
         root.classList.add('theme-reveal');
-        flushSync(toggleTheme);
+        flushSync(commitTheme);
       });
       // A skipped capture rejects ready, but the browser still runs the update.
-      await transition.ready.catch(() => {});
-      await transition.finished;
-    } finally {
-      root.classList.remove('theme-reveal');
-      switchingTheme.current = false;
+      // A browser may also leave `finished` pending when a page is backgrounded.
+      // Keep the visual class and click guard from getting stuck in that case.
+      const safetyTimer = window.setTimeout(finish, 1_200);
+      void transition.finished.catch(() => {}).finally(() => {
+        window.clearTimeout(safetyTimer);
+        finish();
+      });
+    } catch {
+      // Some desktop browsers expose the API but reject a capture. Apply the
+      // theme synchronously so the control remains useful across browsers.
+      commitTheme();
+      finish();
     }
   }, [toggleTheme]);
   const openConnect = useCallback(() => setConnectOpen(true), []);

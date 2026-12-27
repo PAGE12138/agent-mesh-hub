@@ -840,3 +840,8 @@ agent-mesh-hub/
 ### 2026-12-26 | Codex (GPT-6) | 发布右上角菜单调整至 GitHub
 - 将上条所列菜单、学习指引、文档、测试及本日志共 6 个文件纳入本次 main 推送。
 - 推送前本地和 GitHub main 均为 b012518，git diff --check 通过。沿用上轮浏览器及回归验证，未部署或重启 Hub。
+
+### 2026-12-27 | Codex (GPT-6) | 修复桌面端深浅主题切换回退
+- **Changes**: 更新 `packages/web/src/App.tsx` 的 `triggerThemeToggle`。检测 `matchMedia` 和 View Transition API 的可用性，捕获失败时同步提交主题，保证过渡回调只提交一次，并在 `finished` 长时间不结束时清除 `theme-reveal` 与点击锁。更新 `HANDOFF.md` 记录桌面端现象和 Hub 验收步骤。
+- **Verification**: `npm run build -w packages/web` 通过。`node --test --test-concurrency=1 packages/web/test/*.test.mjs` 通过 68/68。Chromium 模拟 API 抛错、卡住 Promise 和标准 API 三种路径，深浅主题及 `agenthub_theme` 往返均正确。`git diff --check` 通过。
+- **Notes / Next**: 隔离容器无法访问用户电脑或 Hub 进程。电脑端要加载本修复，需在 Hub 独立工作目录构建前端并重启服务，再对电脑浏览器做一次强制刷新。未部署、重启或操作生产数据库。
