@@ -43,6 +43,7 @@ import { useMeshHistory } from '../lib/use-mesh-history';
 import { MeshIndex, MeshPageButton, MeshStatusLabel, MeshTopology } from './MeshNavigation';
 import { MeshComposer } from './MeshComposer';
 import { TaskGraphPanel } from './TaskGraphPanel';
+import { ManualSubtaskModal } from './ManualSubtaskModal';
 
 function RunningElapsed({
   startedAt,
@@ -509,6 +510,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
   const [mobileIndex, setMobileIndex] = useState(false);
   const [graph, setGraph] = useState(false);
   const [taskGraph, setTaskGraph] = useState(false);
+  const [manualSubtask, setManualSubtask] = useState(false);
   const [expanded, setExpanded] = useState(() => new Set(opening && isSshCommandDelegation(opening) ? [opening.id] : []));
   const [highlight, setHighlight] = useState(opening?.id);
   const [preview, setPreview] = useState<PreviewArtifact | null>(null);
@@ -708,6 +710,10 @@ function MeshDialog({ chatId, selected, draft, edit }: {
                 className="ovis-ghost-pill inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-300">
                 <Workflow className="h-3.5 w-3.5" /><span className="hidden sm:inline">任务图</span>
               </button>
+              <button type="button" aria-label="准备子任务" title="准备子任务启动提示" onClick={() => setManualSubtask(true)}
+                className="ovis-ghost-pill inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-300">
+                <GitBranch className="h-3.5 w-3.5" /><span className="hidden sm:inline">子任务</span>
+              </button>
               <button type="button" aria-label="关闭协同脉络" onClick={close}
                 className="ovis-ghost-pill flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-lg text-zinc-400 hover:text-zinc-100">
                 <X className="h-4 w-4" />
@@ -799,6 +805,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
         </motion.div>
       </motion.div>
       <ArtifactPreviewModal artifact={preview} onClose={() => setPreview(null)} />
+      <ManualSubtaskModal open={manualSubtask} onClose={() => setManualSubtask(false)} />
     </>
   );
 }
