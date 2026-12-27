@@ -880,3 +880,13 @@ agent-mesh-hub/
 - **Changes**: 扩展 `scripts/ovis-orchestrator.mjs` 的 `task add|update|list`，将子任务方向、分支、状态、结果和备注保存到被忽略的 `.orchestration/tasks.json`。更新 `docs/session-orchestration.md`，并在 `scripts/ovis-orchestrator.test.mjs` 增加 manifest 生命周期测试。
 - **Verification**: `node --check scripts/ovis-orchestrator.mjs`、`npm run test:orchestrate` 5/5 通过、`git diff --check` 通过。
 - **Notes / Next**: 任务清单只记录主控协调状态，不会自动创建会话、切换分支或推送 Git。下一块可加入 `task prompt`，把 manifest 中的任务编号和分支信息注入子对话启动提示。
+
+### 2026-12-27 | Codex | 任务清单接入子对话提示
+- **Changes**: 增加 `task prompt --id <id>`，从 `.orchestration/tasks.json` 读取任务编号、方向、分支、状态、结果和备注，再生成包含完整上下文的子对话启动提示。测试覆盖 manifest 任务的提示注入。
+- **Verification**: `npm run test:orchestrate` 5/5 通过，`git diff --check` 通过。
+- **Notes / Next**: 主控现在可以先 `task add`，再用 `task prompt` 启动方向明确的子对话。平台会话创建和 Git 推送仍需人工完成。
+
+### 2026-12-27 | Codex | 推送当前工作区全部改动到 GitHub
+- **Changes**: 将当前工作区的任务依赖图、能力感知调度、会话编排工具、测试、文档和交接记录全部纳入 Git 提交，包含先前未推送的本地提交。
+- **Verification**: `npm run build` 通过。全仓串行回归 179 项中 177 项通过、2 项因隔离容器缺少 Python 跳过、0 失败。`npm run test:orchestrate` 5/5 通过。`git diff --check` 通过。
+- **Notes / Next**: 已从当前隔离容器推送到 `origin/main`，未部署、重启 Hub 或访问真实设备。
