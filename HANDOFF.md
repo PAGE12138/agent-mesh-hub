@@ -16,6 +16,13 @@ Ovis 要稳定完成多设备、多 Agent 的对话编排。验收重点是任�
 - SSE 聊天与协同事件支持增量编码、重连清空基线、终态全量兼容旧客户端。256 帧样例传输量下降约 96%。
 - 时间线支持分页、动态测高、远距离定位和视口附近渲染。切换对话、流式追加、编辑、分支和回滚保持滚动位置。
 
+### 隔离容器会话编排
+
+- 新增 `scripts/ovis-orchestrator.mjs`，提供 `prompt`、`validate`、`archive`、`compact [--apply]` 和 `task add|update|prompt|list`。
+- `prompt` 要求子对话先读取 `AGENTS.md`、`PROJECT_STATUS.md` 和 `HANDOFF.md`，并在接近轮次阈值时停止扩展范围。
+- 主控任务清单保存在被忽略的 `.orchestration/tasks.json`，记录任务方向、分支、状态、结果和备注。
+- 新增 `docs/session-orchestration.md` 和 `scripts/ovis-orchestrator.test.mjs`。该工具只服务隔离容器开发流程，不进入 Ovis Web/SQLite 运行时。
+
 ### 设备与执行
 
 - 每个 nodeId 独立并发额度，支持自动推荐、手动 1–32、升降额、排队取消、会话锁和跨设备防死锁。
@@ -42,6 +49,9 @@ Ovis 要稳定完成多设备、多 Agent 的对话编排。验收重点是任�
 - `node --test --test-concurrency=1 packages/server/test/task-graph.test.mjs`：3/3 通过。
 - 最近全仓串行回归：179 项中 177 通过，2 项因隔离容器缺少 `python3` 跳过，0 失败。
 - `git diff --check`：通过。
+- `node --check scripts/ovis-orchestrator.mjs`：通过。
+- `npm run test:orchestrate`：5/5 通过，覆盖交接校验、提示生成、归档、压缩候选、任务清单和任务提示注入。
+- 会话编排生命周期专项：7/7 通过，覆盖 prompt 自动开始、finish 结果记录和空验证拒绝。
 - Chromium 内存 SQLite、模拟 SSH 和 Vite 回环验证了双主题、桌面与移动端布局、队列、草稿、上传、协同分页、重试、并发和模式冲突。
 - 主题专项验证覆盖标准 View Transition、中央图标与圆形扩散、API 抛错回退、卡住 Promise 后再次点击。深浅主题和 `agenthub_theme` 均正确更新。
 - 尚未在真实 Linux Hub 运行 Python/seccomp、真实模型、真实设备、生产数据库或真实手机。尚未在 Hub 部署本次未提交的交接文档改动。
@@ -53,7 +63,7 @@ Ovis 要稳定完成多设备、多 Agent 的对话编排。验收重点是任�
 第一条指令：
 
 ```bash
-git status -sb && git log -3 --oneline && npm run build && node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs
+git status -sb && git log -3 --oneline && npm run build && npm run test:orchestrate && node --test --test-concurrency=1 packages/{server,web}/test/*.test.mjs
 ```
 
 使用独立 `HUB_DATA_DIR`，不要覆盖 `data/agenthub.db`。
@@ -68,9 +78,10 @@ git status -sb && git log -3 --oneline && npm run build && node --test --test-co
 
 ### 尚未开始的核心能力优化
 
-1. **跨设备故障恢复**。保存远端会话状态，断线后恢复输出，区分可重试与不可重试，清理孤儿进程。
-2. **能力感知调度**。按 Agent、模型、目录权限、节点资源、延迟和失败率选择设备，并支持任务级回退。工作区已有并行未提交改动，接手时先审查其边界。
-3. **结构化协同结果**。统一步骤、文件变更、命令输出、错误和最终结论，让主 Agent 可引用、合并和校验子任务结果。
+1. **主控任务清单接入真实工作流**。已补充 `task start`、`task finish`，且 `task prompt` 会自动将 `planned` 任务标记为 `running`。下一步转入跨设备故障恢复。
+2. **跨设备故障恢复**。保存远端会话状态，断线后恢复输出，区分可重试与不可重试，清理孤儿进程。
+3. **能力感知调度**。按 Agent、模型、目录权限、节点资源、延迟和失败率选择设备，并支持任务级回退。工作区已有并行未提交改动，接手时先审查其边界。
+4. **结构化协同结果**。统一步骤、文件变更、命令输出、错误和最终结论，让主 Agent 可引用、合并和校验子任务结果。
 
 ## 5. 关键约束与已排雷结论
 
@@ -83,4 +94,6 @@ git status -sb && git log -3 --oneline && npm run build && node --test --test-co
 - SSE 断线时不能盲目重放远端任务。先检查请求编号、消息状态和远端会话，再决定恢复或重试。
 - 当前容器缺少 Python 3 和 libseccomp，相关跳过属于环境限制，不代表功能通过。
 - 当前隔离容器不能访问用户电脑、Hub、真实设备或生产运行库。未经用户要求不要部署、重启或推送。
+- 平台不能由脚本创建新的顶层会话，也没有可读取的真实对话轮次 API。接近 60～75 轮时由当前 Agent 写交接，用户新开会话并发送“阅读 HANDOFF.md 继续执行”。
+- `.orchestration/` 只保存本地交接归档和任务清单，不保存运行数据库或凭据。
 - 任务图当前通过协同抽屉内的 JSON 创建，示例节点形如 `{"id":"research","prompt":"...","targetNodeId":"node-id","dependsOn":[]}`。目标设备和 Agent 会在创建时校验，创建默认立即运行。条件分支只能引用直接前置节点，条件状态为 `done`、`error`、`skipped` 或 `blocked`。

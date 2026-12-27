@@ -27,6 +27,8 @@ function usage() {
   node scripts/ovis-orchestrator.mjs archive
   node scripts/ovis-orchestrator.mjs compact [--apply]
   node scripts/ovis-orchestrator.mjs task add --id review --title "审查" --direction "回归测试"
+  node scripts/ovis-orchestrator.mjs task start --id review
+  node scripts/ovis-orchestrator.mjs task finish --id review --result "4/4" --note "已验证"
   node scripts/ovis-orchestrator.mjs task update --id review --status done --result "4/4"
   node scripts/ovis-orchestrator.mjs task prompt --id review
   node scripts/ovis-orchestrator.mjs task list
@@ -37,6 +39,7 @@ function usage() {
   archive   将当前 HANDOFF.md 保存到 .orchestration/handoffs
   compact   生成压缩候选文件。加 --apply 才会替换 HANDOFF.md
   task      维护主控任务清单，清单保存在 .orchestration/tasks.json
+  task start/finish 记录子任务开始和完成，prompt 也会自动开始 planned 任务
 `);
 }
 
@@ -94,9 +97,30 @@ function taskCommand(args) {
     console.log(`已更新任务：${id}`);
     return;
   }
+  if (action === 'start' || action === 'finish') {
+    if (index < 0) throw new Error(`找不到任务：${id}`);
+    const result = option(args, '--result');
+    const note = option(args, '--note');
+    if (action === 'finish' && !result && !note) throw new Error('task finish 需要 --result 或 --note');
+    const task = tasks[index];
+    Object.assign(task, {
+      status: action === 'start' ? 'running' : 'done',
+      ...(result !== undefined ? { result } : {}),
+      ...(note !== undefined ? { note } : {}),
+      updatedAt: new Date().toISOString(),
+    });
+    writeTasks(tasks);
+    console.log(`${action === 'start' ? '已开始' : '已完成'}任务：${id}`);
+    return;
+  }
   if (action === 'prompt') {
     if (index < 0) throw new Error(`找不到任务：${id}`);
     const task = tasks[index];
+    if (task.status === 'planned') {
+      task.status = 'running';
+      task.updatedAt = new Date().toISOString();
+      writeTasks(tasks);
+    }
     prompt(`${task.direction}。任务编号：${task.id}。标题：${task.title}。当前状态：${task.status}。分支：${task.branch || '未指定'}。已有结果：${task.result || '暂无'}。备注：${task.note || '暂无'}`);
     return;
   }

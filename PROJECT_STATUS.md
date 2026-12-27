@@ -890,3 +890,13 @@ agent-mesh-hub/
 - **Changes**: 将当前工作区的任务依赖图、能力感知调度、会话编排工具、测试、文档和交接记录全部纳入 Git 提交，包含先前未推送的本地提交。
 - **Verification**: `npm run build` 通过。全仓串行回归 179 项中 177 项通过、2 项因隔离容器缺少 Python 跳过、0 失败。`npm run test:orchestrate` 5/5 通过。`git diff --check` 通过。
 - **Notes / Next**: 已从当前隔离容器推送到 `origin/main`，未部署、重启 Hub 或访问真实设备。
+
+### 2026-12-27 | Codex | 会话编排任务生命周期优化
+- **Changes**: 更新 `scripts/ovis-orchestrator.mjs`、`scripts/ovis-orchestrator.test.mjs` 和 `docs/session-orchestration.md`。新增 `task start`、`task finish`，并让 `task prompt` 自动把 `planned` 任务标记为 `running`，避免清单状态落后于实际子任务。
+- **Verification**: `node --check scripts/ovis-orchestrator.mjs`、`npm run test:orchestrate` 7/7、`npm run orchestrate -- validate` 和 `git diff --check` 均通过。
+- **Notes / Next**: 当前切片只改隔离容器编排工具，下一项进入跨设备故障恢复设计。未部署、重启 Hub 或访问真实设备。
+
+### 2026-12-27 | Codex | 将会话编排任务写入 HANDOFF
+- **Changes**: 更新 `HANDOFF.md`，补充隔离容器编排工具、任务清单命令、测试结果、平台会话边界和下一步接手指令。保留原有五段式结构，并将 `npm run test:orchestrate` 纳入第一条验证命令。
+- **Verification**: `npm run orchestrate -- validate` 通过，`git diff --check` 通过。
+- **Notes / Next**: 新会话可直接阅读 `HANDOFF.md`，先运行更新后的第一条指令，再使用 `.orchestration/tasks.json` 继续主控任务清单。

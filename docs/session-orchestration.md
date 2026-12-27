@@ -14,12 +14,13 @@ node scripts/ovis-orchestrator.mjs prompt --task "实现任务依赖图的失败
 
 ```bash
 node scripts/ovis-orchestrator.mjs task add --id recovery --title "故障恢复" --direction "跨设备断线恢复" --branch task/recovery
-node scripts/ovis-orchestrator.mjs task update --id recovery --status running
-node scripts/ovis-orchestrator.mjs task update --id recovery --status done --result "5/5" --note "已完成回归"
+node scripts/ovis-orchestrator.mjs task start --id recovery
+node scripts/ovis-orchestrator.mjs task finish --id recovery --result "5/5" --note "已完成回归"
 node scripts/ovis-orchestrator.mjs task list
 ```
 
 清单保存在 `.orchestration/tasks.json`。它记录方向、分支、状态、结果和备注，不进入运行数据库。
+对 `planned` 任务执行 `task prompt` 会自动记录为 `running`，避免子对话已经启动但清单仍显示未开始。`task finish` 至少要求填写结果或备注。
 
 ## 交接检查
 

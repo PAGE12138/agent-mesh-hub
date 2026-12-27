@@ -88,3 +88,26 @@ test('task manifest records and updates independent child directions', () => {
   assert.match(prompt.stdout, /任务编号：review/);
   assert.match(prompt.stdout, /分支：task\/review/);
 });
+
+test('task lifecycle starts from prompt and finishes with a recorded result', () => {
+  const cwd = fixture();
+  assert.equal(run(cwd, ['task', 'add', '--id', 'recovery', '--title', '恢复', '--direction', '断线恢复']).status, 0);
+  const prompt = run(cwd, ['task', 'prompt', '--id', 'recovery']);
+  assert.equal(prompt.status, 0);
+  assert.match(prompt.stdout, /当前状态：running/);
+  let manifest = JSON.parse(fs.readFileSync(path.join(cwd, '.orchestration', 'tasks.json'), 'utf8'));
+  assert.equal(manifest[0].status, 'running');
+  assert.equal(run(cwd, ['task', 'finish', '--id', 'recovery', '--result', '断线后续跑通过', '--note', '未访问真实设备']).status, 0);
+  manifest = JSON.parse(fs.readFileSync(path.join(cwd, '.orchestration', 'tasks.json'), 'utf8'));
+  assert.equal(manifest[0].status, 'done');
+  assert.equal(manifest[0].result, '断线后续跑通过');
+  assert.equal(manifest[0].note, '未访问真实设备');
+});
+
+test('task finish refuses an empty verification record', () => {
+  const cwd = fixture();
+  assert.equal(run(cwd, ['task', 'add', '--id', 'empty', '--title', '空任务', '--direction', '检查']).status, 0);
+  const result = run(cwd, ['task', 'finish', '--id', 'empty']);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /需要 --result 或 --note/);
+});
