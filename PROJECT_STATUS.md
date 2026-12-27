@@ -845,3 +845,13 @@ agent-mesh-hub/
 - **Changes**: 更新 `packages/web/src/App.tsx` 的 `triggerThemeToggle`。检测 `matchMedia` 和 View Transition API 的可用性，捕获失败时同步提交主题，保证过渡回调只提交一次，并在 `finished` 长时间不结束时清除 `theme-reveal` 与点击锁。更新 `HANDOFF.md` 记录桌面端现象和 Hub 验收步骤。
 - **Verification**: `npm run build -w packages/web` 通过。`node --test --test-concurrency=1 packages/web/test/*.test.mjs` 通过 68/68。Chromium 模拟 API 抛错、卡住 Promise 和标准 API 三种路径，深浅主题及 `agenthub_theme` 往返均正确。`git diff --check` 通过。
 - **Notes / Next**: 隔离容器无法访问用户电脑或 Hub 进程。电脑端要加载本修复，需在 Hub 独立工作目录构建前端并重启服务，再对电脑浏览器做一次强制刷新。未部署、重启或操作生产数据库。
+
+### 2026-12-27 | Codex (GPT-6) | 压缩并整理 HANDOFF
+- **Changes**: 重写 `HANDOFF.md`，将已完成的对话、协同、设备、学习、笔记和前端改动合并为摘要，集中列出验证结果、Hub 待验收项目和四项尚未开始的核心编排优化。
+- **Verification**: 保留并核对最近的 `npm run build`、前端 68/68 回归和 `git diff --check` 结果。文档改写未改动应用源代码。
+- **Notes / Next**: 接手后从 `HANDOFF.md` 第 4 节第一条指令开始。当前交接文档整理尚未提交或推送。
+
+### 2026-12-27 | Codex (GPT-6) | 对齐主题中央太阳月亮扩散动画
+- **Changes**: 更新 `packages/web/src/index.css`。主题图标始终保留 `view-transition-name` 命名图层，切换时显示目标主题的太阳或月亮颜色，提高图层层级并配合圆形 `theme-expand` 扩散，修复桌面中间帧图标消失或与背景混色。
+- **Verification**: `npm run build -w packages/web` 通过。Chromium 检查切换中同时存在 `theme-symbol` 与 `theme-expand` 动画，中央图标颜色为目标主题色，结束后清理类名。`git diff --check` 通过。
+- **Notes / Next**: 本次 CSS、交接文档和日志待提交并推送到 `origin/main`。真实 Hub 和用户电脑仍需重新构建并强制刷新验证。

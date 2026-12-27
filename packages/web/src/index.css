@@ -115,7 +115,19 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
-  .theme-symbol { display: none; }
+  /* Keep a named element in both snapshots so the center icon can animate
+     reliably in desktop browsers that implement View Transitions. */
+  .theme-symbol {
+    display: block;
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: clamp(56px, 8vmin, 76px);
+    height: auto;
+    opacity: 0;
+    pointer-events: none;
+    view-transition-name: theme-symbol;
+  }
 
   /* Keep the old page intact outside the circle. Inside, show the final colors immediately. */
   html.theme-reveal,
@@ -124,16 +136,11 @@
   }
 
   html.theme-reveal .theme-symbol {
-    display: block;
-    position: fixed;
-    inset: 0;
-    margin: auto;
-    width: clamp(56px, 8vmin, 76px);
-    height: auto;
-    color: var(--ovis-canvas);
-    pointer-events: none;
-    view-transition-name: theme-symbol;
+    opacity: 1;
   }
+
+  html.theme-reveal[data-theme="light"] .theme-symbol { color: #f59e0b; }
+  html.theme-reveal[data-theme="dark"] .theme-symbol { color: #dbe4ff; }
 
   html.theme-reveal::view-transition {
     --reveal-duration: 800ms;
@@ -153,7 +160,7 @@
   }
 
   html.theme-reveal::view-transition-group(theme-symbol) {
-    z-index: 1;
+    z-index: 2;
   }
 
   html.theme-reveal::view-transition-new(theme-symbol) {
