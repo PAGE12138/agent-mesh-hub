@@ -985,3 +985,6 @@ agent-mesh-hub/
 ### 2026-12-28 | Codex | 侧栏工作区与学习区图标切换
 - 更新 `packages/web/src/App.tsx`、`packages/web/src/index.css`，前置文件夹与学士帽直接切换模式，移除右侧重复按钮；保留名称、箭头折叠与纯学习区限制。图标旋转淡入、回弹和双色过渡适配深浅主题与减少动态效果。
 - `npm run build -w packages/web`、前端串行测试 73/73、`git diff --check` 通过。Chromium 模拟验证折叠状态、键盘切换、重复点击、失败保留、纯学习区与减少动态效果。未部署或推送，待实机复核中文显示。
+
+### 2026-12-28 | Codex | 汇总工作区改动
+- `4f463ea` 汇总 Git 入口、子会话续聊、侧栏切换等 19 个文件；本条更新 `PROJECT_STATUS.md`。`git diff --cached --check` 通过，未重跑构建和测试。首次推送超时，`github.com:443` 连接超时，待确认 `origin/main` 同步。
