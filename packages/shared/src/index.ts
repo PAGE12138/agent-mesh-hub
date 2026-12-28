@@ -118,6 +118,10 @@ export interface CodexChildSession {
   status: 'pending' | 'running' | 'completed' | 'failed' | 'interrupted' | 'closed' | 'unknown';
 }
 
+export function nativeChildId(nodeId: string, child: CodexChildSession) {
+  return 'native:' + JSON.stringify([nodeId, child.parentThreadId, child.threadId]);
+}
+
 export interface ChatStep {
   id: string;
   kind: 'thinking' | 'tool' | 'delegation' | 'ssh' | 'info';
@@ -296,6 +300,7 @@ export interface DelegationRecord {
 export type DelegationSummary = Omit<DelegationRecord, 'steps' | 'resultText' | 'cwd'>;
 
 export interface DelegationPage {
+  nativeChild?: CodexChildSession;
   delegations: DelegationRecord[];
   hasMore: boolean;
   nextBefore: string | null;

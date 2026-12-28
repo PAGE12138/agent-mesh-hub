@@ -2045,7 +2045,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     return { ok: true, queued: true };
   };
 
-  const childIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
+  const childIdSchema = z.union([z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/), z.string().startsWith('native:[').max(1024)]);
   app.post('/api/chats/:id/delegations/message', async (request, reply) => {
     const { id } = request.params as { id: string };
     const conv = store.getConversation(id);
@@ -2109,6 +2109,15 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       peerRequest = { id: requestId, hash };
     }
     const allowedAgents: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
+    const nativeChild = childId?.startsWith('native:') ? store.getNativeChild(id, conv.nodeId, childId) : undefined;
+    if (childId?.startsWith('native:')) {
+      if (!nativeChild || conv.agent !== 'codex' || nativeChild.threadId === conv.remoteSessionId) {
+        return reply.code(409).send({ error: '当前对话没有可恢复的 Codex 子线程' });
+      }
+      if (nativeChild.status === 'running' || nativeChild.status === 'pending') {
+        return reply.code(409).send({ error: '子对话仍在运行，请稍后再试' });
+      }
+    }
     if (childId) {
       if (autoSchedule || b.newSession || requestedNodeId !== conv.nodeId || b.targetAgent !== conv.agent || (cwd && cwd !== conv.cwd)) {
         return reply.code(400).send({ error: '子对话只能使用主对话的设备、Agent 和目录' });
@@ -2188,6 +2197,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       model: b.model === undefined ? undefined : model,
       reasoningEffort,
       childId,
+      nativeChild,
       newSession: Boolean(b.newSession),
       depth: 1,
     });
@@ -2235,7 +2245,8 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
 
   app.get('/api/chats/:id/delegations', async (request, reply) => {
     const { id } = request.params as { id: string };
-    if (!store.getConversation(id)) return reply.code(404).send({ error: 'Conversation not found' });
+    const conv = store.getConversation(id);
+    if (!conv) return reply.code(404).send({ error: 'Conversation not found' });
     const parsed = z.object({
       limit: z.coerce.number().int().min(1).max(200).default(50),
       before: z.string().min(1).optional(), q: z.string().max(512).optional(),
@@ -2247,6 +2258,9 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     if (!parsed.success) return reply.code(400).send({ error: 'Invalid delegation page parameters' });
     const { index, focus, ...options } = parsed.data;
     const page = store.listDelegationsPage(id, { ...options, index: index === '1' });
+    if (!options.before && options.childId?.startsWith('native:')) {
+      page.nativeChild = store.getNativeChild(id, conv.nodeId, options.childId);
+    }
     // A jump from a message card may be well outside the latest page.
     if (focus && !options.before && !page.delegations.some(d => d.id === focus)) {
       const target = store.getDelegation(focus);

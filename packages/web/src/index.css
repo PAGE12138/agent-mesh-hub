@@ -242,6 +242,48 @@ html[data-theme="light"] .ambient-mesh {
 }
 [aria-expanded="true"] > .ovis-disclosure { rotate: 90deg; }
 
+.ovis-workspace-mode::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  opacity: 0;
+  transform: scale(0.7);
+}
+.ovis-workspace-mode[aria-pressed="true"]::before {
+  opacity: 0.1;
+  transform: scale(1);
+}
+.ovis-workspace-mode:is(:hover, :focus-visible)::before {
+  opacity: 0.17;
+  transform: scale(1);
+}
+.ovis-workspace-mode[aria-pressed="true"] > .lucide-folder {
+  opacity: 0;
+  transform: translateY(5px) rotate(-22deg) scale(0.55);
+}
+.ovis-workspace-mode[aria-pressed="false"] > .lucide-graduation-cap {
+  opacity: 0;
+  transform: translateY(-5px) rotate(22deg) scale(0.55);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ovis-workspace-mode {
+    transition: color 240ms ease, transform 240ms var(--ovis-ease-out);
+  }
+  .ovis-workspace-mode:enabled:active { transform: scale(0.88); }
+  .ovis-workspace-mode::before {
+    transition: opacity 200ms ease, transform 320ms var(--ovis-ease-out);
+  }
+  .ovis-workspace-mode > svg {
+    transition: opacity 160ms ease, transform 400ms cubic-bezier(0.22, 1.42, 0.36, 1);
+  }
+  .ovis-workspace-mode[aria-busy="true"]::before {
+    background: color-mix(in srgb, currentColor 20%, transparent);
+    animation: ovis-breathe 1s ease-in-out 200ms infinite;
+  }
+}
+
 .ovis-signal {
   display: inline-flex;
   height: 12px;

@@ -52,6 +52,45 @@ const NAV_ITEMS: { key: NavTab; label: string; icon: typeof MessageSquare }[] = 
   { key: 'fleet', label: '配置', icon: SlidersHorizontal },
 ];
 
+function WorkspaceMode({ workspace }: { workspace: WorkspaceRecord }) {
+  const [pending, setPending] = useState(false);
+  const learning = !!workspace.learning;
+  const action = learning ? '切换到工作区' : '切换到学习区';
+  const position = 'col-start-2 row-start-1 grid size-7 place-items-center rounded-lg';
+  if (workspace.nodeId === LOCAL_STUDY_NODE) {
+    return (
+      <span className={`${position} pointer-events-none bg-violet-400/10 text-violet-400`}>
+        <GraduationCap className="size-[18px]" />
+      </span>
+    );
+  }
+
+  const toggle = async () => {
+    const { upsertWorkspaceLocal, showToast } = useAppStore.getState();
+    setPending(true);
+    try {
+      const { workspace: updated, progress } = await api.setLearning(workspace.id, !learning);
+      upsertWorkspaceLocal(updated);
+      showToast(updated.learning
+        ? (progress ? `已启用陪练 · Week ${progress.week} Day ${progress.day}` : '已启用学习模式')
+        : '已关闭学习模式');
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <button type="button" title={action} aria-label={`${workspace.name}：${action}`}
+      aria-pressed={learning} aria-busy={pending} disabled={pending} onClick={toggle}
+      className={`${position} ovis-workspace-mode relative shrink-0 cursor-pointer whitespace-nowrap disabled:cursor-wait ${learning ? 'text-violet-400' : 'text-sky-400'}`}>
+      <Folder aria-hidden="true" className="col-start-1 row-start-1 size-4" />
+      <GraduationCap aria-hidden="true" className="col-start-1 row-start-1 size-[18px]" />
+    </button>
+  );
+}
+
 function GroupRows({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
   const reduced = useReducedMotion();
   if (reduced) return collapsed ? null : children;
@@ -735,18 +774,16 @@ export function App() {
                       }`}
                     >
                       <div
-                        className="group flex items-center justify-between gap-1 rounded-xl px-2 py-1.5 text-[12.5px] text-zinc-300 transition-colors hover:bg-white/[0.045]"
+                        className="group grid grid-cols-[1rem_1.75rem_minmax(0,1fr)_auto] items-center rounded-xl px-2 py-1 text-[12.5px] text-zinc-300 transition-colors hover:bg-white/[0.045]"
                         title={`${wsNode?.name || ws.name}: ${ws.path}`}
                       >
                         <button
                           type="button"
                           onClick={() => setCollapsedWs((s) => ({ ...s, [ws.id]: !s[ws.id] }))}
                           aria-expanded={!collapsed}
-                          className="flex min-w-0 flex-1 shrink-0 items-center gap-1.5 text-left whitespace-nowrap cursor-pointer"
+                          className="col-span-3 col-start-1 row-start-1 flex h-7 min-w-0 shrink-0 cursor-pointer items-center gap-1.5 pr-1 text-left whitespace-nowrap"
                         >
-                          <ChevronRight className="ovis-disclosure size-3 shrink-0 text-zinc-500" />
-                          {ws.learning ? <GraduationCap className="h-4 w-4 shrink-0 text-sky-400" /> :
-                            <Folder className="size-4 shrink-0 text-sky-400" />}
+                          <ChevronRight className="ovis-disclosure mr-8 size-3 shrink-0 text-zinc-500" />
                           <span className="truncate font-medium">{ws.name}</span>
                           {collapsed && !isDropOver && activity.byWorkspace.has(ws.id) ? (
                             <ActivityBadge counts={activity.byWorkspace.get(ws.id)} />
@@ -759,27 +796,8 @@ export function App() {
                             </span>
                           )}
                         </button>
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          {ws.nodeId !== LOCAL_STUDY_NODE && (
-                            <button
-                              type="button"
-                              aria-label={ws.learning ? '关闭学习模式' : '设为学习工作区'}
-                              aria-pressed={!!ws.learning}
-                              title={ws.learning ? '关闭学习模式' : '设为学习工作区'}
-                              className={`shrink-0 whitespace-nowrap rounded p-1 cursor-pointer hover:bg-white/[0.1] ${ws.learning ? 'bg-sky-400/15 text-sky-400' : 'text-zinc-400 hover:text-zinc-100'}`}
-                              onClick={async () => {
-                                try {
-                                  const { workspace, progress } = await api.setLearning(ws.id, !ws.learning);
-                                  upsertWorkspaceLocal(workspace);
-                                  showToast(!ws.learning
-                                    ? (progress ? `已启用陪练 · Week ${progress.week} Day ${progress.day}` : '已启用学习模式')
-                                    : '已关闭学习模式');
-                                } catch (err) { showToast((err as Error).message); }
-                              }}
-                            >
-                              {ws.learning ? <Check className="h-3.5 w-3.5" /> : <GraduationCap className="h-3.5 w-3.5" />}
-                            </button>
-                          )}
+                        <WorkspaceMode workspace={ws} />
+                        <div className="col-start-4 row-start-1 flex shrink-0 items-center gap-0.5">
                           <button
                             type="button"
                             aria-label={`在 ${ws.name} 新建对话`}

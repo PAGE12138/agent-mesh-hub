@@ -519,7 +519,15 @@ function MeshDialog({ chatId, selected, draft, edit }: {
   const messages = useAppStore(state => state.messagesByChat[chatId]);
   const page = useAppStore(state => state.messagePagesByChat[chatId]);
   const children = useMemo(() => collectCodexChildren(messages), [messages]);
-  const manual = useMemo(() => manualChildren(rows, draft), [rows, draft]);
+  const nativeById = useMemo(() => new Map(children.map(child => [child.key, child])), [children]);
+  const manual = useMemo(() => manualChildren(rows, draft).map(item => {
+    const original = nativeById.get(item.id);
+    return original ? { ...item, title: original.prompt || original.path || item.title } : item;
+  }), [rows, draft, nativeById]);
+  const remaining = useMemo(() => {
+    const continued = new Set(manual.map(item => item.id));
+    return children.filter(child => !continued.has(child.key));
+  }, [children, manual]);
   const [showChildren, setShowChildren] = useState(() => !!opening?.childId || useAppStore.getState().meshOpenChildren ||
     (!selected && !agents.length && !commands.length && (children.length > 0 || manual.length > 0 || !targets.length)));
   const [childId, setChildId] = useState(opening?.childId ?? undefined);
@@ -551,6 +559,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
   const focus = opening && (opening.childId ?? undefined) === childId && isSshCommandDelegation(opening) === (tab === 'ssh') ? opening.id : undefined;
   const history = useMeshHistory(chatId, tab, filter, focus, active, delegations, names, waiting, childId);
   const { results, counts, loading, failed } = history;
+  const original = childId ? history.nativeChild ?? nativeById.get(childId) : undefined;
   const { container, list, items, trailing, activeIndex, anchor, onScroll, scrollTo } =
     useTimelineWindow(results, estimateHeight, { initialId: opening?.id });
   const initialJump = useRef(opening?.id);
@@ -572,7 +581,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
   const target: MeshTarget | undefined = childId && conv ? {
     key: `child:${childId}`, childId, nodeId: conv.nodeId, agent: conv.agent,
     nodeName: names.get(conv.nodeId) ?? conv.nodeId,
-    model: child?.latest?.model ?? conv.model, reasoningEffort: child?.latest?.reasoningEffort ?? conv.reasoningEffort,
+    model: child?.latest?.model ?? original?.model ?? conv.model, reasoningEffort: child?.latest?.reasoningEffort ?? conv.reasoningEffort,
   } : remoteTarget;
   const busy = target && active.some(d => d.status === 'running' && d.toNodeId === target.nodeId && d.toAgent === target.agent);
   useLayoutEffect(() => {
@@ -678,7 +687,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
 
   const tabs = [
     { id: 'chat', label: 'Agent 对话', Icon: MessageSquare, count: agents.length },
-    { id: 'children', label: '子对话', Icon: GitBranch, count: children.length + manual.length },
+    { id: 'children', label: '子对话', Icon: GitBranch, count: remaining.length + manual.length },
     { id: 'ssh', label: '跨机命令', Icon: Terminal, count: commands.length },
   ] as const;
 
@@ -763,7 +772,8 @@ function MeshDialog({ chatId, selected, draft, edit }: {
             </div>
           </header>
 
-          {showChildren && !childId && <CodexChildList rows={children} manual={manual} waiting={waiting}
+          {showChildren && !childId && <CodexChildList rows={remaining} manual={manual} waiting={waiting}
+            codexNodeId={conv?.agent === 'codex' ? conv.nodeId : undefined}
             onOpen={conv ? openChild : undefined}
             onPrepare={primary.endsWith(':codex') ? prepareParallel : undefined}
             onOlder={page?.hasMore ? () => void useAppStore.getState().loadOlderMessages(chatId) : undefined}
@@ -773,7 +783,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
               className="ovis-ghost-pill inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs text-zinc-300">
               <ArrowLeft className="h-3.5 w-3.5" />子对话列表
             </button>
-            <span className="truncate text-sm text-zinc-200">{child?.latest ? child.title : '新建子对话'}</span>
+            <span className="truncate text-sm text-zinc-200">{original?.prompt || original?.path || (child?.latest ? child.title : original ? 'Codex 子对话' : '新建子对话')}</span>
           </div>}
           <div className={showChildren && !childId ? 'hidden' : 'contents'}>
           {confirmReset && (
@@ -810,6 +820,11 @@ function MeshDialog({ chatId, selected, draft, edit }: {
                 <div ref={container} onScroll={onScroll} role="region" aria-label="协同记录" style={{ overflowAnchor: 'none' }}
                   className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 caret-auto select-text sm:px-5 sm:py-5">
                   {(history.more || failed) && <MeshPageButton history={history} />}
+                  {original && !history.more && <div className="mx-auto mb-5 max-w-3xl space-y-3 border-b border-zinc-500/15 pb-5 text-sm leading-6 whitespace-pre-wrap text-zinc-300 [overflow-wrap:anywhere]">
+                    {original.prompt && <p className="ovis-user-bubble ml-auto w-fit max-w-[95%] rounded-2xl px-4 py-3">{original.prompt}</p>}
+                    <p className="text-xs text-zinc-500">Codex · 原始记录</p>
+                    <p>{original.result || '暂无回传内容'}</p>
+                  </div>}
                   <div ref={list} className="mx-auto flow-root max-w-3xl">
                     {items.map(({ row: d, gap }) => {
                       const fromName = names.get(d.fromNodeId) || d.fromNodeId;
@@ -836,7 +851,7 @@ function MeshDialog({ chatId, selected, draft, edit }: {
                     })}
                     <div aria-hidden style={{ height: trailing }} />
                   </div>
-                  {!results.length && !failed && (
+                  {!results.length && !failed && !original && (
                     <div className="flex h-full flex-col items-center justify-center gap-3 text-xs text-zinc-500">
                       {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : filtered ? <ListFilter className="h-6 w-6" /> : tab === 'chat' ? <MessageSquare className="h-6 w-6" /> : <Terminal className="h-6 w-6" />}
                       {loading ? '正在加载' : filtered ? '没有匹配的记录' : childId ? '尚无消息' : tab === 'chat' ? '暂无 Agent 对话' : '暂无跨机命令'}

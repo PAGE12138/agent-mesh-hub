@@ -921,6 +921,21 @@ agent-mesh-hub/
 - **Verification**: `npm run build -w packages/web` 通过。
 - **Notes / Next**: 当前弹窗仅帮助人工把提示粘贴到宿主新会话，不持久化任务、不自动创建平台会话。需要先有受支持的宿主会话 API 才能实现真正自动启停与结果同步。
 
+### 2026-12-27 | Codex | 创作鹈鹕骑车环岛 SVG 动画
+- **Changes**: 新增 `pelican-island.svg`，绘制海边环岛、灯塔和骑自行车的鹈鹕；实现环岛行进、踏板和车轮旋转，并尊重减少动态效果偏好。
+- **Verification**: 离线 Chromium 成功加载并渲染 SVG；检查环岛位置随时间变化、减少动态效果模式暂停动画，页面无脚本错误。未运行应用构建（独立 SVG）。
+- **Notes / Next**: 可直接打开 `pelican-island.svg` 预览。
+
+### 2026-12-27 | Codex | 生成鹈鹕环岛 SVG 静态预览
+- **Changes**: 由 `pelican-island.svg` 生成 `pelican-island-preview.png`，尺寸 1200×900。
+- **Verification**: 离线 Chromium 渲染截图成功，并检查预览图。
+- **Notes / Next**: 动画请打开 SVG；PNG 是单帧预览。
+
+### 2026-12-27 | Codex | 验证聊天内嵌 SVG 动画
+- **Changes**: 仅更新 `PROJECT_STATUS.md`，回复内嵌原始 `pelican-island.svg` 而非 PNG。
+- **Verification**: 离线 Chromium 的 `img` 解码成功，间隔 900 毫秒的两帧不同。未运行应用构建。
+- **Notes / Next**: 系统启用减少动态效果时动画暂停。
+
 ### 2026-12-27 | Antigravity (`agy`) | Codex `app-server` JSON-RPC Runner Adapter
 - **Changes**:
   - `packages/server/src/ssh/node-pool.ts`: added `supportsBidirectionalStream = true` on `SshNodeConnection` and optional `onStdinReady({ write, end })` hook to `execStream` (guarded on writable streams; existing `stdin` callers unchanged).
@@ -941,6 +956,9 @@ agent-mesh-hub/
 ### 2026-12-27 | Codex | 子对话功能提交至 GitHub
 - 将上述 app-server 适配器、子对话列表、测试、README、HANDOFF、编排说明与本日志纳入同一提交；无关图片与对应日志保留在本地。推送前确认远端基线为 `9a2e7ff`，隔离目录串行复测 codex-app-server、chat-lifecycle、node-capacity、chat-queues、mesh 共 74/74 通过。未部署，真实节点验收待办。
 
+### 2026-12-27 | Codex | 清理环岛动画及预览
+- 按用户要求删除 `pelican-island.svg` 和 `pelican-island-preview.png`，已验证两个文件均不存在。仅清理生成物，无需构建，无待办。
+
 ### 2026-12-27 | Codex | 手动子对话与协同模型、思考等级
 - 更新 `packages/shared/src/index.ts`、`packages/server/src/{db/store,routes/api,chat/delegation-runner}.ts`、`packages/web/src/{api,store,lib/{mesh,mesh-drafts,use-mesh-history,use-popover-bounds}}.ts`、`packages/web/src/{pages/ChatPage,components/{CodexChildList,MeshDrawer,MeshComposer}}.tsx`、README。手动子对话沿用主控设备、Agent 和目录；按 childId 隔离会话、锁、历史和草稿。保留原生并行记录；子对话与远端追问均可切模型，Codex/Claude 可切思考等级。工具菜单保留零记录入口。
 - 补充 `packages/server/test/chat-lifecycle.test.mjs`、`packages/web/test/mesh.test.mjs`。`npm run build` 通过，全量串行回归含编排 205 通过、2 项 Python 跳过、0 失败。模拟 app-server 验证参数、线程续聊与去重；本地 Chromium 模拟深色 1280px、浅色 320px 空历史、分页、两条子对话、草稿和远端切换通过。未连接真实节点，未部署，待真实 CLI 验收；保留工作区并行 UI 改动。
@@ -955,3 +973,15 @@ agent-mesh-hub/
 
 ### 2026-12-27 | Codex | 对话快捷栏与侧栏动效提交
 - 在 `3d04987` 之上单独提交上述前端组件、动效、活动统计、测试及本日志。复用前端构建、73/73 测试与 Chromium 验证结果，提交前检查差异；保留无关日志，未部署。
+
+### 2026-12-27 | Codex | 仅在 Git 工作树显示顶部快捷入口
+- 更新 `packages/server/src/{ssh/git-worktree,routes/git-routes}.ts`、`packages/web/src/api.ts`、`packages/web/src/pages/ChatPage.tsx`，新增 `packages/server/test/git-repository.test.mjs`。按节点及目录轻量检查 Git 工作树，切换时取消过期请求；普通目录、离线或检测失败不显示顶部快捷按钮，工具菜单仍可手动打开。不轮询，不预加载 Diff。
+- 隔离目录 `npm run build`、git-repository/chat-pages/lazy-loading 串行 27/27、`git diff --check` 通过。Chromium 模拟普通目录、同路径跨节点、延迟响应与离线通过；本地真实 Git 验证仓库与子目录，Windows 仅验证命令生成。未连接真实节点、部署或推送。
+
+### 2026-12-27 | Codex | 旧 Codex 子会话继续对话
+- 更新 `packages/shared/src/index.ts`、`packages/server/src/{db/store,routes/api,chat/delegation-runner}.ts`、`packages/web/src/{components/{CodexChildList,MeshDrawer},pages/ChatPage}.tsx`、`packages/web/src/lib/use-mesh-history.ts`、README、HANDOFF。旧记录增加「继续对话」，校验原设备与父子线程后恢复，明确丢失时用已保存的任务和回复续聊，避免重复计数。
+- `packages/server/test/chat-lifecycle.test.mjs` 与 `packages/web/test/mesh.test.mjs` 定向模拟测试 2/2 通过；shared、server、web 分包构建与 `git diff --check` 通过。待浏览器和实际 CLI 验证，未提交、推送、部署；保留并行 Git 功能改动。
+
+### 2026-12-28 | Codex | 侧栏工作区与学习区图标切换
+- 更新 `packages/web/src/App.tsx`、`packages/web/src/index.css`，前置文件夹与学士帽直接切换模式，移除右侧重复按钮；保留名称、箭头折叠与纯学习区限制。图标旋转淡入、回弹和双色过渡适配深浅主题与减少动态效果。
+- `npm run build -w packages/web`、前端串行测试 73/73、`git diff --check` 通过。Chromium 模拟验证折叠状态、键盘切换、重复点击、失败保留、纯学习区与减少动态效果。未部署或推送，待实机复核中文显示。

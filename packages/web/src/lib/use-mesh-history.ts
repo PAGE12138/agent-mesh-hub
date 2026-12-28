@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DelegationRecord, DelegationSummary, QueuedRun } from '@agenthub/shared';
+import type { CodexChildSession, DelegationRecord, DelegationSummary, QueuedRun } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
 import { filterMesh, hasMeshBody, type MeshFilters } from './mesh';
@@ -7,6 +7,7 @@ import { filterMesh, hasMeshBody, type MeshFilters } from './mesh';
 type Query = Parameters<typeof api.getChatDelegations>[1];
 
 interface History {
+  nativeChild?: CodexChildSession;
   query: Query;
   records: Map<string, DelegationRecord>;
   matches?: Set<string>;
@@ -75,6 +76,7 @@ export function useMeshHistory(
         if (page.focus) records.set(page.focus.id, page.focus);
         return {
           query, records, loading: false, failed: false,
+          nativeChild: before ? prev.nativeChild : page.nativeChild,
           before: overlap && prev.before ? prev.before : page.nextBefore ?? undefined,
           matches: before ? prev.matches : new Set(page.matchIds),
         };
@@ -99,5 +101,5 @@ export function useMeshHistory(
   const loading = paged && (!current || current.loading);
   const failed = Boolean(paged && current?.failed);
   const more = Boolean(paged && current?.before && view.results.length < view.counts[status]);
-  return { ...view, loading, failed, more, load: () => void fetchPage(current?.before) };
+  return { ...view, nativeChild: current?.nativeChild, loading, failed, more, load: () => void fetchPage(current?.before) };
 }

@@ -5,6 +5,7 @@ import type { SshPoolManager } from '../ssh/node-pool.js';
 import {
   createGitWorktree,
   getGitDiffSummary,
+  isGitWorkingTree,
   listGitWorktrees,
   removeGitWorktree,
 } from '../ssh/git-worktree.js';
@@ -25,6 +26,15 @@ const removeWorktreeSchema = z.object({
 });
 
 export function registerGitRoutes(app: FastifyInstance, store: HubStore, pools: SshPoolManager) {
+  app.get('/api/nodes/:id/git/repository', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const { cwd } = request.query as { cwd?: string };
+    const node = store.getNode(id);
+    if (!node) return reply.code(404).send({ error: '目标设备不存在' });
+    reply.header('Cache-Control', 'no-store');
+    return { isGitRepo: await isGitWorkingTree(node, pools.get(node), String(cwd || '~')) };
+  });
+
   app.get('/api/nodes/:id/git/worktrees', async (request, reply) => {
     const { id } = request.params as { id: string };
     const q = request.query as { cwd?: string };

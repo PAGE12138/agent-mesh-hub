@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refreshNodeCapacity } from '../chat/node-scheduler.js';
-import { chatTurnLabel } from '@agenthub/shared';
+import { chatTurnLabel, nativeChildId } from '@agenthub/shared';
 import type { StudySession } from '../learning/types.js';
 import type {
   AgentConfigProfileView,
@@ -14,6 +14,7 @@ import type {
   ChatHistoryPage,
   ChatMessageRecord,
   ChatStep,
+  CodexChildSession,
   ConversationRecord,
   DelegationPage,
   DelegationRecord,
@@ -1589,6 +1590,28 @@ export class HubStore {
       prompt: String(r.prompt || ''),
       resultText: String(r.result_text || ''),
     }));
+  }
+
+  getNativeChild(conversationId: string, nodeId: string, childId: string) {
+    const key = parseJson<unknown>(childId.slice('native:'.length), null);
+    if (!Array.isArray(key) || key.length !== 3 || key[0] !== nodeId || key[1] === key[2] ||
+        typeof key[2] !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(key[2])) return;
+    let found: CodexChildSession | undefined;
+    const rows = this.stmt(`SELECT steps_json, status FROM chat_messages
+      WHERE conversation_id = ? AND node_id = ? AND role = 'assistant' AND agent = 'codex'
+        AND instr(steps_json, ?) > 0 ORDER BY created_at, rowid`).iterate(conversationId, nodeId, JSON.stringify(key[2]));
+    for (const row of rows) {
+      for (const { codexChild: child } of parseJson<ChatStep[]>(row.steps_json, [])) {
+        if (!child || nativeChildId(nodeId, child) !== childId) continue;
+        const busy = child.status === 'running' || child.status === 'pending';
+        found = {
+          ...child, prompt: found?.prompt || child.prompt, result: child.result || found?.result,
+          model: child.model || found?.model, path: child.path || found?.path,
+          status: busy && row.status !== 'streaming' ? 'unknown' : child.status,
+        };
+      }
+    }
+    return found;
   }
 
   getChildTarget(conversationId: string, childId: string) {

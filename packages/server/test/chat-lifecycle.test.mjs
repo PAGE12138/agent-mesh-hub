@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { setImmediate as tick, setTimeout as delay } from 'node:timers/promises';
 import Fastify from 'fastify';
+import { nativeChildId } from '@agenthub/shared';
 import { HubStore } from '../dist/db/store.js';
 
 const data = mkdtempSync(join(tmpdir(), 'ovis-chat-'));
@@ -520,6 +521,62 @@ test('navigation cache evicts least recently read chats and skips oversized hist
   const oversize = make(12_002);
   assert.equal(oversize().length, 12_001);
   assert.equal(large(), full);
+});
+
+test('old Codex reports resume only verified child threads and replay saved context for a missing thread', async t => {
+  const resumed = [];
+  const turns = [];
+  const { conn, app, db, chat, post, message } = fixture(t, async (command, options) => {
+    const emit = response => options.onStdoutLine(JSON.stringify(response));
+    options.onStdinReady({
+      write(line) {
+        const { id, method, params } = JSON.parse(line);
+        if (method === 'initialize') emit({ id, result: {} });
+        if (method === 'thread/resume') {
+          resumed.push(params.threadId);
+          if (params.threadId === 'lost') emit({ id, error: { message: 'thread not found' } });
+          else emit({ id, result: { thread: { id: params.threadId } } });
+        }
+        if (method === 'thread/start') emit({ id, result: { thread: { id: 'replacement' } } });
+        if (method !== 'turn/start') return;
+        const { threadId } = params;
+        turns.push(params);
+        emit({ id, result: { turn: { id: 'turn' } } });
+        emit({ method: 'item/agentMessage/delta', params: { threadId, delta: 'answer' } });
+        emit({ method: 'turn/completed', params: { threadId, turn: { id: 'turn', status: 'completed' } } });
+      },
+      end() {},
+    });
+    return { code: 0, stderr: '' };
+  });
+  conn.supportsBidirectionalStream = true;
+  db.updateConversation(chat.id, { remoteSessionId: 'primary' });
+  const original = { parentThreadId: 'primary', threadId: 'old', status: 'completed', prompt: 'original task', result: 'original reply' };
+  const lost = { ...original, threadId: 'lost', result: 'lost reply' };
+  message('assistant', 'report', { status: 'done', steps: [original, lost].map(codexChild => ({ codexChild })) });
+  const send = child => post('delegations/message', { childId: nativeChildId('test', child), targetNodeId: 'test',
+    targetAgent: 'codex', prompt: 'follow up', model: 'custom', reasoningEffort: 'high' });
+  for (const change of [{ threadId: 'unrelated' }, { parentThreadId: 'other' }, { threadId: 'primary' }]) {
+    assert.equal((await send({ ...original, ...change })).statusCode, 409);
+  }
+  for (const child of [original, lost, lost]) {
+    const response = await send(child);
+    assert.equal(response.statusCode, 200, response.body);
+    const id = response.json().delegation.id;
+    for (let attempt = 0; attempt < 100 && db.getDelegation(id).status === 'running'; attempt++) await delay(10);
+    assert.equal(db.getDelegation(id).status, 'done', db.getDelegation(id).error);
+  }
+  assert.deepEqual(resumed, ['old', 'lost', 'replacement']);
+  assert.deepEqual(turns.map(turn => turn.threadId), ['old', 'replacement', 'replacement']);
+  assert.equal(turns[0].model, 'custom');
+  assert.equal(turns[0].effort, 'high');
+  assert.match(turns[1].input.at(-1).text, /original task[\s\S]*lost reply[\s\S]*follow up/);
+  assert.doesNotMatch(turns[1].input.at(-1).text, /original reply/);
+  const query = new URLSearchParams({ kind: 'chat', childId: nativeChildId('test', original) });
+  const history = (await app.inject(`/api/chats/${chat.id}/delegations?${query}`)).json();
+  assert.deepEqual(history.nativeChild, original);
+  assert.equal(history.delegations.length, 1);
+  assert.equal(db.getConversation(chat.id).remoteSessionId, 'primary');
 });
 
 test('manual children keep independent threads, execution settings and paged history apart from peers', async t => {

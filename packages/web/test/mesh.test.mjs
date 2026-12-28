@@ -28,7 +28,10 @@ test('child list groups thread updates by parent, preserves results and flags st
     turn('parent', 'closed'), turn('other', 'running'), turn('live', 'pending', {}, true),
   ]);
   assert.deepEqual(rows.map(row => row.status), ['completed', 'unknown', 'pending']);
-  const html = renderToStaticMarkup(createElement(CodexChildList, { rows, onOlder() {}, onPrepare() {} }));
+  const html = renderToStaticMarkup(createElement(CodexChildList, { rows, codexNodeId: 'node', onOpen() {}, onOlder() {}, onPrepare() {} }));
+  assert.equal(new Set(rows.map(row => row.key)).size, 3);
+  assert.equal(html.match(/>继续对话<\/button>/g)?.length, 3);
+  assert.equal(html.match(/disabled=""/g)?.length, 1);
   assert.equal(html.match(/<details/g)?.length, 3);
   for (const label of ['review', '&lt;test&gt; passed', '未确认', '并行任务', '加载更早记录']) assert.ok(html.includes(label));
 });

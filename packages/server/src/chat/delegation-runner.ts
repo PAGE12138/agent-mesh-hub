@@ -1,4 +1,4 @@
-import type { AgentType, DelegationRecord, NodeRecord } from '@agenthub/shared';
+import type { AgentType, CodexChildSession, DelegationRecord, NodeRecord } from '@agenthub/shared';
 import type { HubStore } from '../db/store.js';
 import type { SshPoolManager } from '../ssh/node-pool.js';
 import { hubEvents } from '../events.js';
@@ -30,6 +30,7 @@ export interface PeerDelegationStartInput {
   model?: string;
   reasoningEffort?: string;
   childId?: string;
+  nativeChild?: CodexChildSession;
   newSession?: boolean;
   depth?: number;
 }
@@ -66,6 +67,7 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
     targetNode,
     targetAgent,
     childId,
+    nativeChild,
     fallbackNodes = [],
     prompt,
     newSession = false,
@@ -115,20 +117,21 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
           const penguinMismatch = targetAgent === 'penguin' && saved &&
             ((input.model !== undefined && resolvedModel !== saved.model) ||
               (resolvedCwd !== '~' && saved.cwd && resolvedCwd !== saved.cwd));
-          const resumeSessionId = saved && !penguinMismatch ? saved.remoteSessionId : null;
+          const resumeSessionId = saved && !penguinMismatch ? saved.remoteSessionId : nativeChild?.threadId ?? null;
           const effectiveCwd = resumeSessionId && resolvedCwd === '~' && saved?.cwd ? saved.cwd : resolvedCwd;
           const effectiveModel = input.model === undefined && resumeSessionId ? saved?.model : resolvedModel;
 
-          let effectivePrompt = prompt;
-          if (!resumeSessionId && !newSession) {
+          const replayPrompt = () => {
             const priorPeer = store.listRecentPeerDelegations(conversationId, node.id, targetAgent, delegation.id, 4, childId);
-            if (priorPeer.length > 0) {
-              const transcript = priorPeer
-                .map((d) => `[Request]: ${d.prompt.slice(0, 1000)}\n[Your Previous Reply]: ${d.resultText.slice(0, 1400)}`)
-                .join('\n\n---\n\n');
-              effectivePrompt = `<prior_collaboration_history>\n${transcript}\n</prior_collaboration_history>\n\nFollow-up Request:\n${prompt}`;
+            const transcript = priorPeer.map((row) =>
+              `[Request]: ${row.prompt.slice(0, 1000)}\n[Your Previous Reply]: ${row.resultText.slice(0, 1400)}`);
+            if (nativeChild?.prompt || nativeChild?.result) {
+              transcript.unshift(`[Original task]: ${nativeChild.prompt ?? ''}\n[Original reply]: ${nativeChild.result ?? ''}`);
             }
-          }
+            if (!transcript.length) return prompt;
+            return `<prior_collaboration_history>\n${transcript.join('\n\n---\n\n')}\n</prior_collaboration_history>\n\nFollow-up Request:\n${prompt}`;
+          };
+          const effectivePrompt = !resumeSessionId && !newSession ? replayPrompt() : prompt;
 
           const executeOnce = (sid: string | null, runPrompt: string) => executeHeadlessInSlot({
             store,
@@ -169,7 +172,7 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
           let runRes = await executeOnce(resumeSessionId, effectivePrompt);
           if (resumeSessionId && !subCtrl.signal.aborted && runRes.error && !runRes.content.trim() && missingSession(runRes.error)) {
             store.clearDelegationSession(conversationId, node.id, sessionKey);
-            runRes = await executeOnce(null, prompt);
+            runRes = await executeOnce(null, nativeChild ? replayPrompt() : prompt);
           }
           if (runRes.sessionId && !subCtrl.signal.aborted) {
             store.setDelegationSession(conversationId, node.id, sessionKey, runRes.sessionId, effectiveModel || '', effectiveCwd);
@@ -177,7 +180,7 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
             return runRes;
           }, {
             conversationId, messageId: parentMessageId, delegationId: delegation.id,
-            agent: targetAgent, lock: `peer:${conversationId}:${sessionKey}`, sessionId: () => lookup()?.remoteSessionId,
+            agent: targetAgent, lock: `peer:${conversationId}:${sessionKey}`, sessionId: () => lookup()?.remoteSessionId ?? nativeChild?.threadId,
           });
           store.recordNodeSchedulingOutcome(node.id, { success: !result.error, latencyMs: result.durationMs });
           return result;

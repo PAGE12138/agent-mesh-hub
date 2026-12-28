@@ -38,6 +38,25 @@ function posixTargetExpr(cwd: string): string {
   return shellQuote(clean);
 }
 
+function windowsTargetScript(cwd: string): string {
+  return `$req = ${psSingleQuote(cwd)}
+if ($req -eq '~' -or [string]::IsNullOrWhiteSpace($req)) { $target = $env:USERPROFILE }
+elseif ($req.StartsWith('~/') -or $req.StartsWith('~\\')) { $target = Join-Path $env:USERPROFILE $req.Substring(2) }
+else { $target = $req }`;
+}
+
+export async function isGitWorkingTree(node: NodeRecord, conn: SshNodeConnection, cwd: string): Promise<boolean> {
+  const target = cwd.trim() || '~';
+  if (/[\r\n\0]/.test(target)) return false;
+  const command = isWindowsNode(node)
+    ? encodePowerShell(`${windowsTargetScript(target)}
+& git -C $target rev-parse --is-inside-work-tree 2>$null
+exit $LASTEXITCODE`)
+    : `git -C ${posixTargetExpr(target)} rev-parse --is-inside-work-tree 2>/dev/null`;
+  const result = await conn.exec(command, { timeoutMs: 5000 });
+  return result.code === 0 && result.stdout.trim().split(/\r?\n/).at(-1) === 'true';
+}
+
 function normalizeComparablePath(p: string): string {
   return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '') || '/';
 }
@@ -120,10 +139,7 @@ export async function listGitWorktrees(
   if (winNode) {
     const ps = `
 $ErrorActionPreference = 'Stop'
-$req = ${psSingleQuote(reqCwd)}
-if ($req -eq '~' -or [string]::IsNullOrWhiteSpace($req)) { $target = $env:USERPROFILE }
-elseif ($req.StartsWith('~/') -or $req.StartsWith('~\\')) { $target = Join-Path $env:USERPROFILE $req.Substring(2) }
-else { $target = $req }
+${windowsTargetScript(reqCwd)}
 if (-not (Test-Path -LiteralPath $target -PathType Container)) {
   Write-Output ('AGENTHUB_JSON:' + (@{ isGitRepo = $false; currentPath = $target } | ConvertTo-Json -Compress))
   exit 0
@@ -426,10 +442,7 @@ export async function getGitDiffSummary(
 
   if (winNode) {
     const ps = `
-$req = ${psSingleQuote(reqCwd)}
-if ($req -eq '~' -or [string]::IsNullOrWhiteSpace($req)) { $target = $env:USERPROFILE }
-elseif ($req.StartsWith('~/') -or $req.StartsWith('~\\')) { $target = Join-Path $env:USERPROFILE $req.Substring(2) }
-else { $target = $req }
+${windowsTargetScript(reqCwd)}
 if (-not (Test-Path -LiteralPath $target -PathType Container)) {
   Write-Output ('AGENTHUB_JSON:' + (@{ isGitRepo = $false } | ConvertTo-Json -Compress))
   exit 0

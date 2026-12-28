@@ -1015,7 +1015,10 @@ export const ChatPage = memo(function ChatPage({
   const showSlashMenu = slashQuery !== null && nodes.length > 0 &&
     (input.trimStart().startsWith('/') || filteredSlashCommands.length > 0);
   const showMentionMenu = mentionQuery !== null && nodes.length > 0;
-  const childSessions = useMemo(() => collectCodexChildren(activeMessages), [activeMessages]);
+  const childSessions = useMemo(() => {
+    const continued = new Set(chatDelegations.map(row => row.childId));
+    return collectCodexChildren(activeMessages).filter(child => !continued.has(child.key));
+  }, [activeMessages, chatDelegations]);
   const runningChildren = childSessions.filter(child => child.status === 'running' || child.status === 'pending').length;
   const waitingPeers = useAppStore(state => state.waitingPeers);
   const { mesh, children } = useMemo(() => collectToolActivity(chatDelegations, waitingPeers), [chatDelegations, waitingPeers]);
@@ -1119,7 +1122,32 @@ export const ChatPage = memo(function ChatPage({
     onApplyDir: (dir) => void handleSaveCwd(dir),
     onSelectWorkspace: (ws) => void handleSelectWorkspace(ws),
   };
-  const canEditProject = (!activeChatId || activeConv) && nodes.some((n) => n.id === selectedNodeId);
+  const selectedNode = nodes.find(node => node.id === selectedNodeId);
+  const canEditProject = (!activeChatId || activeConv) && !!selectedNode;
+  const chatVisible = useAppStore(state => state.tab === 'chat');
+  const checkRepository = chatVisible && !localStudy && canEditProject && selectedNode?.status === 'online'
+    && Boolean(activeConv || selectedWorkspaceId || selectedCwd !== '~');
+  const [repository, setRepository] = useState<{ nodeId: string; cwd: string } | null>(null);
+  const showWorktree = checkRepository && repository?.nodeId === selectedNodeId && repository.cwd === selectedCwd;
+  useEffect(() => {
+    setRepository(null);
+    if (!checkRepository) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await api.checkGitRepository(selectedNodeId, selectedCwd, controller.signal);
+        if (!controller.signal.aborted && result.isGitRepo === true) {
+          setRepository({ nodeId: selectedNodeId, cwd: selectedCwd });
+        }
+      } catch {
+        return;
+      }
+    }, 200);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [checkRepository, selectedNodeId, selectedCwd]);
   const terminalVisible = !localStudy && terminalOpen;
   const TerminalPanel = useDeferredPanel(terminalVisible, loadTerminalPanel, setTerminalOpen);
 
@@ -1147,7 +1175,7 @@ export const ChatPage = memo(function ChatPage({
   const tools: ChatTool[] = [];
   if (!localStudy) {
     if (selectedNodeId) tools.push({
-      label: 'Worktree 与 Diff', icon: GitBranch, shortcut: Boolean(activeConv || selectedWorkspaceId || selectedCwd !== '~'),
+      label: 'Worktree 与 Diff', icon: GitBranch, shortcut: showWorktree,
       run: () => setWorktreeOpen(true),
     });
     if (canEditProject) tools.push({ label: '项目规则与 Skills', icon: BookOpen, run: () => setProjectConfigOpen(true) });
@@ -1878,7 +1906,7 @@ export const ChatPage = memo(function ChatPage({
           {worktreeOpen && (
             <WorktreeModal key="worktree"
               open={worktreeOpen}
-              node={nodes.find((n) => n.id === selectedNodeId) || null}
+              node={selectedNode ?? null}
               cwd={selectedCwd}
               onClose={() => setWorktreeOpen(false)}
               onSwitchCwd={(nextCwd) => void handleSaveCwd(nextCwd)}

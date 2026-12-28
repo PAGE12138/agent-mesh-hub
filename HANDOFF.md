@@ -1,4 +1,34 @@
-# Ovis 开发交接（2026-12-27）
+# Ovis 旧子会话继续对话交接（2026-12-27）
+
+## 1. 当前总目标与验收标准
+
+旧 Codex 并行记录可以点击「继续对话」，看见原始任务和回复，选择模型及思考等级，优先恢复原线程，缺失时带摘要继续；不得串入其他线程或重复计数。
+
+## 2. 已完成改动清单
+
+- `packages/shared/src/index.ts`：`nativeChildId` 和 `DelegationPage.nativeChild`。`packages/server/src/db/store.ts`：`getNativeChild` 从本对话持久化的助手步骤匹配设备和父子线程。
+- `packages/server/src/routes/api.ts`：校验子线程、运行状态和目标，分页首屏返回原始记录；`packages/server/src/chat/delegation-runner.ts`：`startPeerDelegation` 使用原线程和会话锁，明确缺失时 `replayPrompt`，后续沿用替代线程。
+- `packages/web/src/components/CodexChildList.tsx`：旧记录旁新增继续按钮；`packages/web/src/components/MeshDrawer.tsx`：`openChild` 复用编辑器、展示原记录并去重；`packages/web/src/lib/use-mesh-history.ts`：保留分页原始记录；`packages/web/src/pages/ChatPage.tsx`：`childSessions` 计数去重。
+- `packages/server/test/chat-lifecycle.test.mjs` 和 `packages/web/test/mesh.test.mjs` 增加模拟验证，更新 `README.md`、`PROJECT_STATUS.md` 和本文件。
+
+## 3. 已运行验证与真实结果
+
+- `npm run build -w packages/shared`、`npm run build -w packages/server`、`npm run build -w packages/web`、`git diff --check` 通过。
+- `node --test --test-concurrency=1 --test-name-pattern='old Codex reports|child list groups' packages/server/test/chat-lifecycle.test.mjs packages/web/test/mesh.test.mjs` 2/2 通过，模拟恢复、丢失回退、隔离和按钮状态。无已知失败；本轮未跑全量及真实设备。
+
+## 4. 未完成事项与下一步第一条指令
+
+1. 执行 `git status -sb`，核对并行修改；读取 `PROJECT_STATUS.md` 和上面相关文件。
+2. 运行 `npm run build` 和 `node --test --test-concurrency=1 packages/server/test/chat-lifecycle.test.mjs packages/server/test/codex-app-server.test.mjs packages/web/test/mesh.test.mjs packages/web/test/chat-pages.test.mjs`，可用本地浏览器模拟旧记录点击、续聊与重开。
+3. 旧会话修复仍在工作区，用户明确要求推送后再单独提交。真实 CLI 验收留给用户或有权限的 Hub。
+
+## 5. 关键约束与已排雷结论
+
+先前手动子对话已推送 `3d04987`，旧版仅有 `<details>` 查看功能。不要把手动子对话当成旧线程；不要直接信任客户端线程 ID 或在普通网络错误时自动重试。隔离容器不连接主机、真实设备，不动运行数据库。`packages/server/src/routes/git-routes.ts`、`packages/server/src/ssh/git-worktree.ts`、`packages/server/test/git-repository.test.mjs`、`packages/web/src/api.ts` 及 `ChatPage.tsx` 中其他 Git 改动、无关日志属于并行工作，勿覆盖或一同提交。
+
+---
+
+# Ovis 先前开发交接（2026-12-27）
 
 ## 1. 当前总目标与验收标准
 

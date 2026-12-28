@@ -540,6 +540,10 @@ export const api = {
     req<{ plan: TaskGraphPlan }>(`/api/task-plans/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
 
   // Git Worktree & Diff (per node / cwd)
+  checkGitRepository: (nodeId: string, cwd: string, signal: AbortSignal) =>
+    req<{ isGitRepo: boolean }>(
+      `/api/nodes/${encodeURIComponent(nodeId)}/git/repository?cwd=${encodeURIComponent(cwd)}`, { signal },
+    ),
   listGitWorktrees: (nodeId: string, cwd = '~') =>
     req<GitWorktreeListResponse>(
       `/api/nodes/${encodeURIComponent(nodeId)}/git/worktrees?cwd=${encodeURIComponent(cwd || '~')}`,

@@ -1,5 +1,5 @@
 import { ChevronRight, GitBranch, Loader2, MessageSquarePlus } from 'lucide-react';
-import type { ChatMessageRecord, CodexChildSession, QueuedRun } from '@agenthub/shared';
+import { nativeChildId, type ChatMessageRecord, type CodexChildSession, type QueuedRun } from '@agenthub/shared';
 import { meshStatus, type ManualChild } from '../lib/mesh';
 import { MeshStatusLabel } from './MeshNavigation';
 import { AgentIcon } from './AgentIcon';
@@ -10,17 +10,17 @@ const labels = {
 };
 
 export function collectCodexChildren(messages: ChatMessageRecord[] = []) {
-  const rows = new Map<string, CodexChildSession & { key: string; ts: number }>();
+  const rows = new Map<string, CodexChildSession & { key: string; ts: number; nodeId: string }>();
   for (const message of messages) {
     if (message.agent !== 'codex' || message.role !== 'assistant') continue;
     for (const step of message.steps) {
       const child = step.codexChild;
       if (!child) continue;
-      const key = JSON.stringify([message.nodeId, child.parentThreadId, child.threadId]);
+      const key = nativeChildId(message.nodeId, child);
       const old = rows.get(key);
       const stale = message.status !== 'streaming' && (child.status === 'pending' || child.status === 'running');
       rows.set(key, {
-        ...child, key, ts: old?.ts ?? step.ts, path: child.path || old?.path, model: child.model || old?.model,
+        ...child, key, nodeId: message.nodeId, ts: old?.ts ?? step.ts, path: child.path || old?.path, model: child.model || old?.model,
         prompt: old?.prompt || child.prompt, result: child.result || old?.result,
         status: stale ? 'unknown' : child.status === 'closed' && old && ['completed', 'failed', 'interrupted'].includes(old.status)
           ? old.status : child.status,
@@ -30,8 +30,9 @@ export function collectCodexChildren(messages: ChatMessageRecord[] = []) {
   return [...rows.values()].sort((left, right) => right.ts - left.ts);
 }
 
-export function CodexChildList({ rows, manual = [], waiting, onOpen, onPrepare, onOlder, loading }: {
+export function CodexChildList({ rows, manual = [], waiting, onOpen, codexNodeId, onPrepare, onOlder, loading }: {
   rows: ReturnType<typeof collectCodexChildren>;
+  codexNodeId?: string;
   manual?: ManualChild[];
   waiting?: Record<string, QueuedRun>;
   onOpen?: (id?: string) => void;
@@ -69,8 +70,9 @@ export function CodexChildList({ rows, manual = [], waiting, onOpen, onPrepare, 
         ))}
         {!!rows.length && <h3 className="mt-5 flex items-center gap-2 text-sm font-medium text-zinc-200"><AgentIcon agent="codex" />Codex 并行记录</h3>}
         {rows.map(child => (
-          <details key={child.key} className="group border-b border-zinc-500/15 py-1">
-            <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-2 py-3 hover:bg-zinc-500/5">
+          <div key={child.key} className="relative border-b border-zinc-500/15 py-1">
+          <details className="group">
+            <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-2 py-3 pr-24 hover:bg-zinc-500/5">
               <ChevronRight className="h-4 w-4 shrink-0 text-zinc-500 group-open:rotate-90" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm text-zinc-100">{child.prompt || child.path || child.threadId}</span>
@@ -89,6 +91,13 @@ export function CodexChildList({ rows, manual = [], waiting, onOpen, onPrepare, 
               <p className="text-xs text-zinc-500">{[child.path, child.threadId].filter(Boolean).join(' · ')}</p>
             </div>
           </details>
+          {onOpen && <button type="button" onClick={() => onOpen(child.key)}
+            disabled={child.status === 'pending' || child.status === 'running' || child.nodeId !== codexNodeId}
+            title={child.nodeId !== codexNodeId ? '请切回原设备和 Codex' : '继续对话'}
+            className="ovis-active-chip absolute top-5 right-1 inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-lg px-3 text-xs disabled:cursor-default disabled:opacity-45">
+            继续对话
+          </button>}
+          </div>
         ))}
         {onOlder && <button type="button" disabled={loading} onClick={onOlder}
           className="ovis-ghost-pill mx-auto mt-4 block h-8 shrink-0 cursor-pointer whitespace-nowrap rounded-lg px-3 text-xs text-zinc-400">
