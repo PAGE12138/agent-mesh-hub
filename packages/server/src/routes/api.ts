@@ -31,6 +31,7 @@ import { registerSkillRoutes } from './skills-routes.js';
 import { registerTerminalRoutes } from './terminals-routes.js';
 import { registerGitRoutes } from './git-routes.js';
 import { registerDeployRoutes } from './deploy-routes.js';
+import { registerProxyRoutes } from './proxy-routes.js';
 import { estimateTokens, runHeadlessAgent } from '../chat/agent-runner.js';
 import { startPeerDelegation } from '../chat/delegation-runner.js';
 import { TaskGraphRunner, TaskGraphValidationError, validateTaskGraph, type TaskGraphNodeInput } from '../chat/task-graph.js';
@@ -178,6 +179,7 @@ export function registerApiRoutes(
   registerSkillRoutes(app, store, pools);
   registerGitRoutes(app, store, pools);
   registerDeployRoutes(app, store);
+  registerProxyRoutes(app);
   registerStudyRoutes(app, store);
   registerWorkspaceNoteRoutes(app, store);
 

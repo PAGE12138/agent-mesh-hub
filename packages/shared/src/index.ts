@@ -675,3 +675,42 @@ export interface HubDeployOverview {
   preview: PreviewInstanceStatus;
   job: DeployJobState;
 }
+
+export type ClashMode = 'rule' | 'global' | 'direct';
+
+export interface ClashProxyGroup {
+  name: string;
+  type: string;
+  now: string;
+  all: string[];
+  delayMap: Record<string, number | null>;
+}
+
+export interface ClashOverview {
+  available: boolean;
+  transport: 'unix' | 'http' | 'none';
+  version: string | null;
+  error: string | null;
+  mixedPort: number;
+  allowLan: boolean;
+  mode: ClashMode | null;
+  tunEnabled: boolean;
+  systemProxySupported: boolean;
+  systemProxyEnabled: boolean;
+  proxyActive: boolean;
+  groups: ClashProxyGroup[];
+}
+
+export interface ProxyDelayResult {
+  target: string;
+  delayMs: number | null;
+  error?: string;
+}
+
+export interface ProxyConnectivityResult {
+  ok: boolean;
+  httpCode: number;
+  latencyMs: number;
+  proxyUrl: string;
+  error?: string;
+}

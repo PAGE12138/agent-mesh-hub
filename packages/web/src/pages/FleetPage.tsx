@@ -1,7 +1,7 @@
 import { isComposing } from '../lib/keyboard';
 import { lazy, memo, Suspense, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, Cpu, Lock, Minus, PanelLeftOpen, Pencil, PlugZap, Plus, Radar, RefreshCw, Rocket, Server, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
+import { Check, Cpu, Globe, Lock, Minus, PanelLeftOpen, Pencil, PlugZap, Plus, Radar, RefreshCw, Rocket, Server, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
 import type { AgentType, NodeRecord } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
@@ -11,12 +11,14 @@ import { Button, EmptyState } from '../components/ui/primitives';
 
 const SkillsPage = lazy(() => import('./SkillsPage').then((m) => ({ default: m.SkillsPage })));
 const DeployPanel = lazy(() => import('../components/DeployPanel').then((m) => ({ default: m.DeployPanel })));
+const ClashProxyPanel = lazy(() => import('../components/ClashProxyPanel').then((m) => ({ default: m.ClashProxyPanel })));
 
 const ALL_AGENTS: AgentType[] = ['agy', 'claude', 'codex', 'penguin'];
 
 const CONFIG_TABS = [
   { key: 'nodes', label: '设备管理', icon: Server },
   { key: 'skills', label: 'Skill 库', icon: Sparkles },
+  { key: 'proxy', label: '代理配置', icon: Globe },
   { key: 'deploy', label: '预览与发布', icon: Rocket },
 ] as const;
 
@@ -249,6 +251,10 @@ export const FleetPage = memo(function FleetPage({
             <SkillsPage embedded />
           </Suspense>
         </div>
+      ) : configSubTab === 'proxy' ? (
+        <Suspense fallback={null}>
+          <ClashProxyPanel />
+        </Suspense>
       ) : configSubTab === 'deploy' ? (
         <Suspense fallback={null}>
           <DeployPanel />

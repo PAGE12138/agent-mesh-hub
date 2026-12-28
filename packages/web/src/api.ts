@@ -16,7 +16,11 @@ import type {
   GitDiffSummary,
   GitWorktreeInfo,
   GitWorktreeListResponse,
+  ClashMode,
+  ClashOverview,
   HubDeployOverview,
+  ProxyConnectivityResult,
+  ProxyDelayResult,
   HubSkillRecord,
   HubSkillSummary,
   MentionRef,
@@ -608,6 +612,44 @@ export const api = {
     }),
   rollbackDeploy: () =>
     req<HubDeployOverview>('/api/hub/deploy/rollback', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  // Deployment Host (3090) Clash Verge / Mihomo Proxy Master Controls
+  getProxyStatus: () => req<ClashOverview>('/api/proxy/status'),
+  setProxyPower: (enabled: boolean) =>
+    req<ClashOverview>('/api/proxy/power', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+  setProxyTun: (enabled: boolean) =>
+    req<ClashOverview>('/api/proxy/tun', {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  setSystemProxy: (enabled: boolean) =>
+    req<ClashOverview>('/api/proxy/system-proxy', {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  setProxyMode: (mode: ClashMode) =>
+    req<ClashOverview>('/api/proxy/mode', {
+      method: 'PATCH',
+      body: JSON.stringify({ mode }),
+    }),
+  selectProxyGroupNode: (group: string, name: string) =>
+    req<ClashOverview>('/api/proxy/group', {
+      method: 'PUT',
+      body: JSON.stringify({ group, name }),
+    }),
+  testProxyDelay: (target: string) =>
+    req<ProxyDelayResult>('/api/proxy/delay', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    }),
+  testHostProxyConnectivity: () =>
+    req<ProxyConnectivityResult>('/api/proxy/test', {
       method: 'POST',
       body: JSON.stringify({}),
     }),

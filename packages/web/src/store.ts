@@ -46,7 +46,7 @@ export interface QueuedMessage {
 }
 
 export type NavTab = 'chat' | 'fleet';
-export type ConfigSubTab = 'nodes' | 'skills' | 'deploy';
+export type ConfigSubTab = 'nodes' | 'skills' | 'proxy' | 'deploy';
 export type ThemeMode = 'dark' | 'light';
 
 export interface CachedModelsEntry {

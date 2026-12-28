@@ -989,19 +989,47 @@ agent-mesh-hub/
 ### 2026-12-28 | Codex | 汇总工作区改动
 - `4f463ea` 汇总 Git 入口、子会话续聊、侧栏切换等 19 个文件；本条更新 `PROJECT_STATUS.md`。`git diff --cached --check` 通过，未重跑构建和测试。首次推送超时，`github.com:443` 连接超时，待确认 `origin/main` 同步。
 
+### 2026-12-28 | Antigravity (`agy`) | Host Clash Verge Proxy Panel & Container Proxy Toggle (Plan A)
+- **Changes**:
+  - `packages/shared/src/index.ts`: added `proxyEnabled`/`proxyUrl` to `NodeRecord` and `ClashMode`, `ClashProxyGroup`, `NodeProxyStatus`, `ClashOverview`, `ProxyDelayResult`, `ProxyConnectivityResult`.
+  - `packages/server/src/db/{schema.sql,store.ts}`: safe idempotent `ALTER TABLE` migrations for `nodes.proxy_enabled` and `nodes.proxy_url`, wired into `rowToNode` & `patchNode`.
+  - `packages/server/src/proxy/clash-manager.ts` & `packages/server/src/routes/proxy-routes.ts`: host-side Mihomo controller connecting directly via Unix socket (`/run/clash-verge-service/users/<uid>/verge-mihomo.sock`, HTTP+secret fallback kept strictly host-side), supporting mode switch (`rule`/`global`/`direct`), group node switch, delay test, per-node proxy URL & ON/OFF toggle with `~/.ovis-proxy.env` SSH sync (idempotent `.bashrc`/`.profile` hook) and `curl`/`Invoke-WebRequest` connectivity test. Existing `HUB_BLOCKED_CLIENT_SUBNETS` blocks isolated containers from calling `/api/proxy/*`.
+  - `packages/server/src/chat/agent-runner.ts`: applies `buildPosixProxyExports(opts.node)` after `.profile` (injecting proxy env vars when enabled, sourcing `~/.ovis-proxy.env` when disabled so untouched nodes retain their own shell proxy).
+  - `packages/web/src/components/ClashProxyPanel.tsx`, `packages/web/src/pages/FleetPage.tsx`, `packages/web/src/{api,store}.ts`: lazy-loaded **「配置 → 代理配置」** tab with Clash status bar, mode switcher, per-node/container proxy ON/OFF toggle & URL editor + connectivity check, and searchable proxy group node switcher with delay badges.
+  - `packages/server/test/clash-proxy.test.mjs`: added unit tests for URL inference/validation, export safety, Unix-socket Mihomo control, and `~/.ovis-proxy.env` sync.
+- **Verification**:
+  - Full `npm run build` (`shared` + `server` + `web`) passed cleanly on `hll-1`.
+  - Server tests passed **130/130 (0 failed)**; live `ClashManager.getOverview()` connected to `verge-mihomo.sock` (`v1.19.33`, `mode: rule`, `mixedPort: 7897`, `11` groups, container default `http://172.18.0.1:7897`).
+- **Notes / Next**:
+  - Ready to preview on `:8788` and idle-deploy to live `:8787` via「配置 → 预览与发布」. Pre-existing math clipboard WIP files in `/mnt/data1T/wjn/Ovis` were left untouched.
+
 ### 2026-12-27 | Codex (GPT-6) | 对话公式渲染与 Word 复制
 - 更新 `packages/web/src/components/{MarkdownView,ChatMessageBlocks,MeshDrawer}.tsx`、`pages/ChatPage.tsx`、`index.css`、`lib/{clipboard,math-clipboard,math-markdown}.ts` 与 README。识别行内和独立公式，保护代码与价格。单击或按键复制独立 MathML，选区与主对话、协同回复复制保留富文本公式，整条回复的纯文本仍为 Markdown。支持局域网 HTTP。
 - 新增 `packages/web/test/{math.test,math-clipboard.browser}.mjs`，旧临时脚本归档到 `.orchestration/check-math.original.cjs`。在 `f60c5e1` 加本次改动的隔离副本运行全量构建、编排 11/11、交接指定回归 69/69、全仓串行回归 200 通过、缺 Python 3 跳过 2 项、0 失败。合入工作区并行改动的副本通过 shared/web 构建与前端 78/78。Chromium 在安全上下文和普通 HTTP 下实测深浅主题、320/1200px、点击、键盘、部分选区、整条回复、代码复制和 MathML 解析。
 - 容器未运行桌面 Word，仍需在目标版本确认粘贴后可编辑。未连接外部设备，未部署或推送。
 
-### 2026-12-27 | Codex (GPT-6) | 公式复制功能 GitHub 推送前验证
-- 单独提取上述前端文件、README、测试和本日志，保留并行改动。更新 `packages/web/test/math-clipboard.browser.mjs`，等待复制完成再粘贴，避免读取上一次的公式。独立快照 shared/web 构建及含 Chromium 的前端回归 77/77 通过，另两次浏览器复测通过。GitHub main 基线为 `e1737c3`，推送预检通过。未部署，桌面 Word 实测待办。
+### 2026-12-28 | Antigravity (`agy`) | Simplify Clash Proxy Panel to Deployment Host (3090) Master Switch
+- **Changes**:
+  - Reverted per-node `proxy_enabled`/`proxy_url` database columns, `store.ts`/`routes/api.ts` patches, and `agent-runner.ts` hooks so the DB schema and other nodes stay completely untouched.
+  - Simplified `packages/shared/src/index.ts`, `packages/server/src/proxy/clash-manager.ts`, `packages/server/src/routes/proxy-routes.ts`, `packages/web/src/api.ts`, and `packages/web/src/components/ClashProxyPanel.tsx` strictly to the deployment host (`hll-3090`) Clash Verge master controls: **总代理开关** (`POST /api/proxy/power`, toggles TUN + mode + GNOME system proxy while keeping Mihomo alive), standalone **TUN** (`PATCH /api/proxy/tun`) & **系统代理** (`PATCH /api/proxy/system-proxy`) switches, **规则/全局/直连** mode switch, host **测连通** (`POST /api/proxy/test`), and searchable proxy group node switcher with delay checks.
+  - Updated `packages/server/test/clash-proxy.test.mjs` to cover master power ON/OFF mode restoration, TUN toggle, group selection, and delay check.
+- **Verification**:
+  - Full `npm run build` (`shared` + `server` + `web`) passed cleanly on `hll-1`.
+  - Server tests **130/130**, web tests **78/78** passed (0 failed).
+  - Live `ClashManager` on `hll-1`: `tunEnabled: true`, `systemProxySupported: true`, `systemProxyEnabled: true`, `proxyActive: true`, `CONNECTIVITY: { ok: true, httpCode: 204, latencyMs: 385 }`.
 
 ### 2026-12-27 | Codex (GPT-6) | 长对话中的子会话索引与安全续聊
 - 更新 `packages/shared/src/index.ts`、`packages/server/src/{db/store,routes/api,chat/{codex-app-server,agent-runner,delegation-runner}}.ts`。较早的 Codex 子会话使用 SQLite 部分索引，区分历史查看与原设备恢复。检查最新运行状态、线程编号和恢复失败阶段，仅在确认丢失时用该子会话的记录继续。
 - 更新 `packages/web/src/{api,store}.ts`、`components/{CodexChildList,MeshDrawer}.tsx`、`pages/ChatPage.tsx`、README 和 HANDOFF。子会话按消息顺序跨页去重，按需读取原始记录，刷新后保留标题。补充 `packages/server/test/chat-lifecycle.test.mjs` 和 `packages/web/test/{mesh,chat-pages}.test.mjs`。
 - 全量构建、专项 74/74、编排 11/11、交接校验与差异检查通过。工作区最终串行回归 206 通过，2 项缺 Python 3 跳过，0 失败。基于 `f60c5e1` 排除公式与代理改动后独立构建通过，串行 202 通过、2 跳过。两版均用 Chromium、本地 Fastify、内存 SQLite 和模拟 Codex 验证 1280px 深色及 320px 浅色、3/3 历史、重试、模型、思考等级、重开与替代线程。真实 CLI、中文字体及排队期间原线程状态变化待验证。未提交、推送或部署。
 
+### 2026-12-27 | Codex (GPT-6) | 公式复制功能 GitHub 推送前验证
+- 单独提取上述前端文件、README、测试和本日志，保留并行改动。更新 `packages/web/test/math-clipboard.browser.mjs`，等待复制完成再粘贴，避免读取上一次的公式。独立快照 shared/web 构建及含 Chromium 的前端回归 77/77 通过，另两次浏览器复测通过。GitHub main 基线为 `e1737c3`，推送预检通过。未部署，桌面 Word 实测待办。
+
 ### 2026-12-27 | Codex (GPT-6) | 子会话续聊功能 GitHub 发布
 - 按用户要求在 `089f562` 上单独整理上条子会话改动、测试、README、HANDOFF 和本日志，保留并行代理功能。发布目标为 `origin/main`。
 - 独立快照 `npm run build`、编排测试 11/11、交接校验及差异检查通过。服务端和前端串行测试 205 通过、2 项因缺 Python 3 跳过、0 失败。推送预检通过。未部署，真实 Codex CLI 验收待办。
+
+### 2026-12-27 | Codex (GPT-6) | 提交工作区剩余的代理功能
+- 按用户要求纳入全部剩余改动，共 10 个文件，包含 Clash 管理器与路由、共享类型、前端代理面板及配置入口、模拟测试和本日志。
+- 独立数据目录下 `npm run build` 通过，`clash-proxy` 与 `lazy-loading` 串行测试 3/3 通过，`git diff --cached --check` 通过。使用本地模拟套接字，未访问宿主或部署。
