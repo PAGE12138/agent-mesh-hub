@@ -523,6 +523,56 @@ test('navigation cache evicts least recently read chats and skips oversized hist
   assert.equal(large(), full);
 });
 
+test('the first page indexes archived Codex children without loading their prompts, replies or unrelated steps', async t => {
+  const { db, chat, message, app, props } = fixture(t);
+  const child = { parentThreadId: 'primary', threadId: 'old', status: 'completed', model: 'original',
+    prompt: 'x'.repeat(120) + 'original task', result: 'original reply' };
+  const steps = [{ ts: 42, codexChild: child, detail: 'private step' }];
+  const report = message('assistant', 'archived body', { status: 'done', steps });
+  message('user', 'ignore', { steps });
+  message('assistant', 'ignore', { agent: 'claude', steps });
+  const other = db.createConversation(props);
+  message('assistant', 'ignore', { conversationId: other.id, steps });
+  message('assistant', 'more', { status: 'done', steps: [{ ts: 43, codexChild: {
+    threadId: 'old', parentThreadId: 'primary', status: 'closed',
+  } }] });
+  message('assistant', 'recent', { steps: [{ ts: 44, codexChild: { ...child, threadId: 'recent' } }] });
+  db.db.prepare('UPDATE chat_messages SET created_at=1').run();
+  const get = async suffix => (await app.inject('/api/chats/' + chat.id + '/messages?limit=1' + suffix)).json();
+  const { nativeChildIndex, nextBefore } = await get('&index=1');
+  assert.equal(nativeChildIndex.length, 2);
+  assert.deepEqual(nativeChildIndex[0], { messageId: report.id, nodeId: 'test', ts: 42, threadId: 'old',
+    parentThreadId: 'primary', model: 'original', prompt: 'x'.repeat(120), status: 'completed' });
+  assert.equal(nativeChildIndex[1].status, 'closed');
+  assert.equal((await get('')).nativeChildIndex, undefined);
+  assert.equal((await get('&index=1&before=' + nextBefore)).nativeChildIndex, undefined);
+  const query = new URLSearchParams({ kind: 'chat', childId: nativeChildId('test', child) });
+  const details = await app.inject('/api/chats/' + chat.id + '/delegations?' + query);
+  assert.deepEqual(details.json().nativeChild, child);
+  db.updateConversation(chat.id, { nodeId: 'different' });
+  assert.deepEqual((await app.inject('/api/chats/' + chat.id + '/delegations?' + query)).json().nativeChild, child);
+  const wrongNode = await app.inject({ method: 'POST', url: '/api/chats/' + chat.id + '/delegations/message',
+    payload: { childId: nativeChildId('test', child), targetNodeId: 'different', targetAgent: 'codex', prompt: 'continue' } });
+  assert.equal(wrongNode.statusCode, 409);
+  db.rollbackToMessage(chat.id, report.id, false);
+  assert.equal((await app.inject('/api/chats/' + chat.id + '/delegations?' + query)).json().nativeChild, undefined);
+  assert.deepEqual((await get('&index=1')).nativeChildIndex, []);
+});
+
+test('a live child restart blocks continuation even when the new steps have not reached SQLite', async t => {
+  const { db, chat, message, post } = fixture(t);
+  const child = { parentThreadId: 'primary', threadId: 'old', status: 'completed', prompt: 'archived task' };
+  message('assistant', 'archived', { status: 'done', steps: [{ codexChild: child }] });
+  const current = db.updateMessageLive(message('assistant', 'active', { status: 'streaming' }), { steps: [] });
+  db.updateMessageLive(current, { steps: [{ codexChild: { ...child, status: 'running' } }] }, { persistThrottleMs: 60000 });
+  assert.equal(db.db.prepare('SELECT steps_json FROM chat_messages WHERE id = ?').get(current.id).steps_json, '[]');
+  const response = await post('delegations/message', { childId: nativeChildId('test', child), targetNodeId: 'test',
+    targetAgent: 'codex', prompt: 'wait' });
+  assert.equal(response.statusCode, 409);
+  assert.match(response.json().error, /仍在运行/);
+  assert.deepEqual(db.listDelegationIndex(chat.id), []);
+});
+
 test('old Codex reports resume only verified child threads and replay saved context for a missing thread', async t => {
   const resumed = [];
   const turns = [];
@@ -579,8 +629,59 @@ test('old Codex reports resume only verified child threads and replay saved cont
   assert.equal(db.getConversation(chat.id).remoteSessionId, 'primary');
 });
 
+test('child continuation never posts to a mismatched thread or replays an ambiguous or already started turn', async t => {
+  const starts = [], turns = [];
+  const failures = {
+    mismatched: /线程不一致/,
+    model: /model not found/,
+    transport: /thread not found/,
+    started: /thread not found/,
+  };
+  const { conn, db, chat, message, post } = fixture(t, async (_, options) => {
+    const emit = response => options.onStdoutLine(JSON.stringify(response));
+    let stderr = '';
+    options.onStdinReady({
+      write(line) {
+        const { id, method, params } = JSON.parse(line);
+        if (method === 'initialize') emit({ id, result: {} });
+        if (method === 'thread/resume') {
+          const tid = params.threadId;
+          if (tid === 'transport') stderr = 'connection closed: thread not found';
+          else if (tid === 'model') emit({ id, error: { message: 'thread/resume: model not found' } });
+          else emit({ id, result: { thread: { id: tid === 'mismatched' ? 'parent' : tid } } });
+        }
+        if (method === 'thread/start') starts.push(id);
+        if (method !== 'turn/start') return;
+        turns.push(params.threadId);
+        emit({ id, result: { turn: { id: 'one' } } });
+        emit({ method: 'turn/completed', params: { threadId: params.threadId,
+          turn: { id: 'one', status: 'failed', error: { message: 'thread not found' } } } });
+      },
+      end() {},
+    });
+    return { code: stderr ? 1 : 0, stderr };
+  });
+  conn.supportsBidirectionalStream = true;
+  db.updateConversation(chat.id, { remoteSessionId: 'parent' });
+  for (const [threadId, error] of Object.entries(failures)) {
+    const child = { threadId, parentThreadId: 'parent', status: 'completed', prompt: 'review' };
+    message('assistant', 'report', { status: 'done', steps: [{ codexChild: child }] });
+    const response = await post('delegations/message', { childId: nativeChildId('test', child), targetNodeId: 'test',
+      targetAgent: 'codex', prompt: 'continue' });
+    assert.equal(response.statusCode, 200);
+    const id = response.json().delegation.id;
+    for (let n = 0; n < 100 && db.getDelegation(id).status === 'running'; n++) await delay(10);
+    assert.match(db.getDelegation(id).error, error);
+  }
+  assert.deepEqual(starts, []);
+  assert.deepEqual(turns, ['started']);
+  assert.equal(db.getConversation(chat.id).remoteSessionId, 'parent');
+});
+
 test('manual children keep independent threads, execution settings and paged history apart from peers', async t => {
   const turns = [];
+  const prompts = [];
+  let lostThread;
   let starts = 0;
   const { conn, app, db, chat, post } = fixture(t, async (command, options) => {
     const emit = message => options.onStdoutLine(JSON.stringify(message));
@@ -588,11 +689,16 @@ test('manual children keep independent threads, execution settings and paged his
       write(line) {
         const { id, method, params } = JSON.parse(line);
         if (method === 'initialize') emit({ id, result: {} });
+        if (method === 'thread/resume' && params.threadId === lostThread) {
+          emit({ id, error: { message: 'no rollout found for thread id ' + lostThread } });
+          return;
+        }
         if (method === 'thread/start' || method === 'thread/resume') {
           emit({ id, result: { thread: { id: params.threadId ?? `thread-${++starts}` } } });
         }
         if (method !== 'turn/start') return;
         const { threadId, model, effort } = params;
+        prompts.push(params.input.at(-1).text);
         turns.push([threadId, model, effort]);
         emit({ id, result: { turn: { id: 'turn' } } });
         emit({ method: 'item/agentMessage/delta', params: { threadId, delta: `reply ${threadId}` } });
@@ -625,7 +731,7 @@ test('manual children keep independent threads, execution settings and paged his
     { cwd: '/elsewhere' }, { schedule: 'auto' }, { reasoningEffort: 'bogus' }]) {
     assert.equal((await post('delegations/message', { ...body, childId: 'left', ...change })).statusCode, 400);
   }
-  await send({ childId: 'right', prompt: '[SSH] plain text' });
+  const right = await send({ childId: 'right', prompt: '[SSH] plain text' });
   await send({ prompt: 'peer', notifyPrimary: false, model: 'remote', reasoningEffort: 'medium' });
   await post('delegations/reset-sessions', {});
   const next = await send({ childId: 'left', prompt: 'follow-up', model: 'beta', reasoningEffort: 'xhigh' });
@@ -643,6 +749,15 @@ test('manual children keep independent threads, execution settings and paged his
   assert.deepEqual(db.listRecentPeerDelegations(chat.id, 'test', 'codex', '', 4, 'left').map(row => row.prompt),
     ['first task', 'follow-up']);
   assert.deepEqual(db.listRecentPeerDelegations(chat.id, 'test', 'codex', '').map(row => row.prompt), ['peer']);
+  const focus = async id => (await app.inject('/api/chats/' + chat.id + '/delegations?kind=chat&childId=left&limit=1&focus=' + id)).json().focus;
+  assert.equal((await focus(first.id)).id, first.id);
+  assert.equal(await focus(right.id), undefined);
+  lostThread = 'thread-1';
+  await send({ childId: 'left', prompt: 'restore' });
+  assert.match(prompts.at(-1), /first task[\s\S]*reply thread-1[\s\S]*follow-up[\s\S]*restore/);
+  assert.doesNotMatch(prompts.at(-1), /plain text|reply thread-[23]/);
+  await send({ childId: 'left', prompt: 'after restore' });
+  assert.deepEqual(turns.slice(-2).map(turn => turn[0]), ['thread-4', 'thread-4']);
 });
 
 test('peer follow-up retries share a single run, including after completion', async t => {

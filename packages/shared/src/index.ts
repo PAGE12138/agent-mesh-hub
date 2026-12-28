@@ -122,6 +122,43 @@ export function nativeChildId(nodeId: string, child: CodexChildSession) {
   return 'native:' + JSON.stringify([nodeId, child.parentThreadId, child.threadId]);
 }
 
+export interface NativeChildSummary extends Omit<CodexChildSession, 'result'> {
+  messageId: string;
+  nodeId: string;
+  ts: number;
+}
+
+// Earlier pages retain titles and routing information only. The complete
+// report stays in the assistant steps until a reader opens that child.
+export function summarizeNativeChildren(message: Pick<ChatMessageRecord, 'id' | 'nodeId' | 'createdAt' | 'status' | 'steps'>) {
+  const summaries: NativeChildSummary[] = [];
+  for (const step of message.steps) {
+    const child = step.codexChild;
+    if (!child) continue;
+    summaries.push({
+      messageId: message.id, nodeId: message.nodeId, ts: step.ts ?? message.createdAt,
+      threadId: child.threadId, parentThreadId: child.parentThreadId,
+      prompt: child.prompt?.slice(0, 120), model: child.model, path: child.path,
+      status: childStatus(child, message.status),
+    });
+  }
+  return summaries;
+}
+
+export function childStatus(child: CodexChildSession, messageStatus: ChatMessageRecord['status']) {
+  const busy = child.status === 'running' || child.status === 'pending';
+  return busy && messageStatus !== 'streaming' ? 'unknown' : child.status;
+}
+
+export function mergeNativeChild(previous: CodexChildSession | undefined, child: CodexChildSession): CodexChildSession {
+  return {
+    ...child, prompt: previous?.prompt || child.prompt, result: child.result || previous?.result,
+    model: child.model || previous?.model, path: child.path || previous?.path,
+    status: child.status === 'closed' && previous && ['completed', 'failed', 'interrupted'].includes(previous.status)
+      ? previous.status : child.status,
+  };
+}
+
 export interface ChatStep {
   id: string;
   kind: 'thinking' | 'tool' | 'delegation' | 'ssh' | 'info';

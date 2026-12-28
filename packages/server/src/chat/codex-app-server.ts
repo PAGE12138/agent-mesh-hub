@@ -36,6 +36,7 @@ export interface CodexAppServerRunOptions {
 
 export interface CodexAppServerResult {
   unsupported?: boolean;
+  resumeRejected?: boolean;
   content: string;
   steps: ChatStep[];
   usage: MessageUsage | null;
@@ -94,6 +95,7 @@ export async function runCodexAppServer(
   let activeTurnId: string | null = null;
   let usage: MessageUsage | null = null;
   let initDone = false;
+  let resumeRejected = false;
   let turnCompleted = false;
   let turnError: string | null = null;
   let lastTransientError: string | null = null;
@@ -499,6 +501,7 @@ exit $LASTEXITCODE
 
     if (msg.id === 2) {
       if (msg.error) {
+        resumeRejected = !!opts.remoteSessionId;
         const em = (msg.error as { message?: string }).message || JSON.stringify(msg.error);
         turnError = em;
         emit(false);
@@ -509,6 +512,11 @@ exit $LASTEXITCODE
       const tid = String(res?.thread?.id || '').trim();
       if (!tid) {
         turnError = 'Codex app-server 未返回有效的 threadId';
+        finishTurnSoon();
+        return;
+      }
+      if (opts.remoteSessionId && tid !== opts.remoteSessionId) {
+        turnError = 'Codex 返回的线程与请求恢复的线程不一致，已取消发送';
         finishTurnSoon();
         return;
       }
@@ -727,5 +735,6 @@ exit $LASTEXITCODE
     sessionId,
     durationMs: Date.now() - opts.startedAt,
     error: finalError,
+    resumeRejected,
   };
 }

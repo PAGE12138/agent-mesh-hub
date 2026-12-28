@@ -996,3 +996,12 @@ agent-mesh-hub/
 
 ### 2026-12-27 | Codex (GPT-6) | 公式复制功能 GitHub 推送前验证
 - 单独提取上述前端文件、README、测试和本日志，保留并行改动。更新 `packages/web/test/math-clipboard.browser.mjs`，等待复制完成再粘贴，避免读取上一次的公式。独立快照 shared/web 构建及含 Chromium 的前端回归 77/77 通过，另两次浏览器复测通过。GitHub main 基线为 `e1737c3`，推送预检通过。未部署，桌面 Word 实测待办。
+
+### 2026-12-27 | Codex (GPT-6) | 长对话中的子会话索引与安全续聊
+- 更新 `packages/shared/src/index.ts`、`packages/server/src/{db/store,routes/api,chat/{codex-app-server,agent-runner,delegation-runner}}.ts`。较早的 Codex 子会话使用 SQLite 部分索引，区分历史查看与原设备恢复。检查最新运行状态、线程编号和恢复失败阶段，仅在确认丢失时用该子会话的记录继续。
+- 更新 `packages/web/src/{api,store}.ts`、`components/{CodexChildList,MeshDrawer}.tsx`、`pages/ChatPage.tsx`、README 和 HANDOFF。子会话按消息顺序跨页去重，按需读取原始记录，刷新后保留标题。补充 `packages/server/test/chat-lifecycle.test.mjs` 和 `packages/web/test/{mesh,chat-pages}.test.mjs`。
+- 全量构建、专项 74/74、编排 11/11、交接校验与差异检查通过。工作区最终串行回归 206 通过，2 项缺 Python 3 跳过，0 失败。基于 `f60c5e1` 排除公式与代理改动后独立构建通过，串行 202 通过、2 跳过。两版均用 Chromium、本地 Fastify、内存 SQLite 和模拟 Codex 验证 1280px 深色及 320px 浅色、3/3 历史、重试、模型、思考等级、重开与替代线程。真实 CLI、中文字体及排队期间原线程状态变化待验证。未提交、推送或部署。
+
+### 2026-12-27 | Codex (GPT-6) | 子会话续聊功能 GitHub 发布
+- 按用户要求在 `089f562` 上单独整理上条子会话改动、测试、README、HANDOFF 和本日志，保留并行代理功能。发布目标为 `origin/main`。
+- 独立快照 `npm run build`、编排测试 11/11、交接校验及差异检查通过。服务端和前端串行测试 205 通过、2 项因缺 Python 3 跳过、0 失败。推送预检通过。未部署，真实 Codex CLI 验收待办。

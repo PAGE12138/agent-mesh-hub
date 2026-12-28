@@ -45,6 +45,27 @@ function longHistory() {
   return records;
 }
 
+test('evicting and reloading older pages preserves a compact child index without duplicating it', async () => {
+  const records = longHistory();
+  const child = { threadId: 'child', parentThreadId: 'parent', status: 'completed', prompt: 'review', result: 'report' };
+  Object.assign(records[121], { nodeId: 'test', steps: [{ ts: 123, codexChild: child }] });
+  state().setMessagesLocal('a', records);
+  compactHistory('a', new Set(['2']));
+  assert.ok(!state().messagesByChat.a.includes(records[121]));
+  const index = state().messagePagesByChat.a.nativeChildIndex;
+  assert.equal(index.length, 1);
+  assert.equal(index[0].messageId, '121');
+  assert.equal(index[0].prompt, 'review');
+  assert.equal(index[0].result, undefined);
+  for (const cursor of [240, 600, 840]) {
+    assert.equal(await state().loadOlderMessages('a', String(cursor)), true);
+    compactHistory('a', new Set(['2']));
+    assert.deepEqual(state().messagePagesByChat.a.nativeChildIndex, index);
+  }
+  state().setMessagesLocal('a', records.slice(0, 40));
+  assert.equal(state().messagePagesByChat.a.nativeChildIndex, undefined);
+});
+
 test('active history evicts distant pages, retains editors and live tail, and reloads evicted turns', async () => {
   const records = longHistory();
   state().setMessagesLocal('a', records);

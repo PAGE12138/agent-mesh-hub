@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { shallow } from 'zustand/vanilla/shallow';
-import { chatTurnLabel } from '@agenthub/shared';
+import { chatTurnLabel, summarizeNativeChildren } from '@agenthub/shared';
 import type {
   AgentConfigData,
   AgentConfigProfileView,
@@ -15,6 +15,7 @@ import type {
   DelegationSummary,
   MentionRef,
   ModelOption,
+  NativeChildSummary,
   NodeRecord,
   NodeCapacity,
   QueuedRun,
@@ -87,13 +88,14 @@ export interface MessagePage {
   nextBefore: string | null;
   loading: boolean;
   earlierPages?: (ChatHistoryPage & { loaded?: boolean })[];
+  nativeChildIndex?: NativeChildSummary[];
   lastLoaded?: string;
 }
 
 function initialPage(result: Awaited<ReturnType<typeof api.getChatMessages>>): MessagePage {
   return {
     hasMore: Boolean(result.hasMore), nextBefore: result.nextBefore || null, loading: false,
-    earlierPages: result.earlierPages,
+    earlierPages: result.earlierPages, nativeChildIndex: result.nativeChildIndex,
   };
 }
 
@@ -342,6 +344,7 @@ export function compactHistory(chatId: string, visible: Set<string>) {
       (page?.hasMore && !page.earlierPages)) return;
 
   const directory = [...(page?.earlierPages ?? [])];
+  const nativeChildIndex = [...(page?.nativeChildIndex ?? [])];
   const positions = new Map(messages.map((message, index) => [message.id, index]));
   const tail = directory.at(-1)?.before;
   let start = tail ? positions.get(tail) : 0;
@@ -349,6 +352,11 @@ export function compactHistory(chatId: string, visible: Set<string>) {
   while (messages.length - start >= 2 * CHAT_PAGE_SIZE) {
     const chunk = messages.slice(start, start + CHAT_PAGE_SIZE);
     start += CHAT_PAGE_SIZE;
+    for (const message of chunk) {
+      if (message.role === 'assistant' && message.agent === 'codex' && message.steps?.length) {
+        nativeChildIndex.push(...summarizeNativeChildren(message));
+      }
+    }
     directory.push({
       firstId: chunk[0].id, before: messages[start].id, loaded: true,
       turns: chunk.filter(message => message.role === 'user').map(message => ({
@@ -381,7 +389,7 @@ export function compactHistory(chatId: string, visible: Set<string>) {
   useAppStore.setState({
     messagesByChat: { ...state.messagesByChat, [chatId]: messages.filter(message => !removed.has(message.id)) },
     messagePagesByChat: { ...state.messagePagesByChat, [chatId]: {
-      ...page, earlierPages: directory, hasMore: true, nextBefore, loading: false,
+      ...page, earlierPages: directory, nativeChildIndex, hasMore: true, nextBefore, loading: false,
     } },
   });
 }
@@ -995,7 +1003,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (insertAt < 0 || result.messages[0]?.id !== target.firstId) throw new Error('stale cursor');
         const earlierPages = directory.map(p => p === target ? { ...p, loaded: true } : p);
         const remaining = [...earlierPages].reverse().find(p => !p.loaded);
-        nextPage = { earlierPages, lastLoaded: before, loading: false, hasMore: !!remaining, nextBefore: remaining?.before ?? null };
+        nextPage = { earlierPages, nativeChildIndex: page.nativeChildIndex, lastLoaded: before,
+          loading: false, hasMore: !!remaining, nextBefore: remaining?.before ?? null };
       }
       const live = new Set(messages.map(m => m.id));
       const added = result.messages.filter(m => !live.has(m.id));

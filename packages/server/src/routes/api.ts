@@ -1338,6 +1338,7 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
       const page = store.listMessagesPage(id, limit, String(q.before || '').trim() || undefined);
       if (q.index === '1' && !q.before) {
         return { conversation: conv, ...page, delegationIndex: store.listDelegationIndex(id),
+          nativeChildIndex: page.nextBefore ? store.listEarlierNativeChildren(id, page.nextBefore) : [],
           earlierPages: page.nextBefore ? store.listEarlierPages(id, limit, page.nextBefore) : undefined };
       }
       return { conversation: conv, ...page };
@@ -2259,12 +2260,16 @@ Write-Output ('AGENTHUB_JSON:' + (@{ current = $real; parent = $parent; entries 
     const { index, focus, ...options } = parsed.data;
     const page = store.listDelegationsPage(id, { ...options, index: index === '1' });
     if (!options.before && options.childId?.startsWith('native:')) {
-      page.nativeChild = store.getNativeChild(id, conv.nodeId, options.childId);
+      // Old reports remain readable after switching devices. Only the send
+      // route may resume them, and it requires the current device to match.
+      page.nativeChild = store.getNativeChild(id, undefined, options.childId);
     }
     // A jump from a message card may be well outside the latest page.
     if (focus && !options.before && !page.delegations.some(d => d.id === focus)) {
       const target = store.getDelegation(focus);
-      if (target?.conversationId === id) return { ...page, focus: target };
+      if (target?.conversationId === id && (target.childId ?? undefined) === options.childId) {
+        return { ...page, focus: target };
+      }
     }
     return page;
   });

@@ -8,9 +8,12 @@ import { runRegistry } from './run-registry.js';
 
 // Transport loss and writer conflicts do not establish that the remote
 // session is gone. A blind replay can execute a task twice.
-function missingSession(error: string) {
-  return /(?:session|thread|conversation|rollout).{0,80}(?:not found|does not exist|unknown|invalid|missing|deleted)/i.test(error)
-    || /(?:no such|unknown|invalid|could not find|no saved|cannot find).{0,40}(?:session|thread|conversation|rollout)/i.test(error);
+function missingSession(error: string, sessionId: string) {
+  // Match the missing resource itself, never e.g. "thread/resume: model not found".
+  const message = error.replaceAll(sessionId, '<id>');
+  return /\b(?:session|thread|conversation|rollout)(?:\s+(?:with\s+)?id)?(?:[\s:=]+['"]?<id>['"]?)?[\s:]+(?:was |is )?(?:not found|does not exist|deleted)\b/i.test(message)
+    || /\b(?:no such|could not find|cannot find) (?:a |the )?(?:session|thread|conversation|rollout)\b/i.test(message)
+    || /\bno (?:saved )?(?:session|thread|conversation|rollout) found\b/i.test(message);
 }
 
 export interface PeerDelegationStartInput {
@@ -133,6 +136,7 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
           };
           const effectivePrompt = !resumeSessionId && !newSession ? replayPrompt() : prompt;
 
+          let sessionOpened = false;
           const executeOnce = (sid: string | null, runPrompt: string) => executeHeadlessInSlot({
             store,
             pools,
@@ -151,6 +155,7 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
             signal: subCtrl.signal,
             callbacks: {
               onSessionId: (remoteSid) => {
+                sessionOpened = true;
                 if (subCtrl.signal.aborted) return;
                 store.setDelegationSession(conversationId, node.id, sessionKey, remoteSid, effectiveModel || '', effectiveCwd);
               },
@@ -170,9 +175,13 @@ export function startPeerDelegation(input: PeerDelegationStartInput): PeerDelega
           }, bindSession);
 
           let runRes = await executeOnce(resumeSessionId, effectivePrompt);
-          if (resumeSessionId && !subCtrl.signal.aborted && runRes.error && !runRes.content.trim() && missingSession(runRes.error)) {
+          // Legacy CLIs lack a separate resume response. Never replay after
+          // they have acknowledged a session or emitted work for this turn.
+          const rejected = !sessionOpened && (runRes.resumeRejected ?? runRes.steps.every(step => step.kind === 'info'));
+          if (resumeSessionId && rejected && !subCtrl.signal.aborted && runRes.error &&
+              !runRes.content.trim() && missingSession(runRes.error, resumeSessionId)) {
             store.clearDelegationSession(conversationId, node.id, sessionKey);
-            runRes = await executeOnce(null, nativeChild ? replayPrompt() : prompt);
+            runRes = await executeOnce(null, childId ? replayPrompt() : prompt);
           }
           if (runRes.sessionId && !subCtrl.signal.aborted) {
             store.setDelegationSession(conversationId, node.id, sessionKey, runRes.sessionId, effectiveModel || '', effectiveCwd);

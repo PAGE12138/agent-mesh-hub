@@ -21,6 +21,7 @@ import type {
   HubSkillSummary,
   MentionRef,
   ModelOption,
+  NativeChildSummary,
   NodeRecord,
   PermissionMode,
   ProjectConfigData,
@@ -316,6 +317,7 @@ export const api = {
       hasMore?: boolean;
       nextBefore?: string | null;
       earlierPages?: ChatHistoryPage[];
+      nativeChildIndex?: NativeChildSummary[];
       delegationIndex?: DelegationSummary[];
     }>(`/api/chats/${encodeURIComponent(id)}/messages${suffix}`);
   },

@@ -28,13 +28,38 @@ test('child list groups thread updates by parent, preserves results and flags st
     turn('parent', 'closed'), turn('other', 'running'), turn('live', 'pending', {}, true),
   ]);
   assert.deepEqual(rows.map(row => row.status), ['completed', 'unknown', 'pending']);
-  const html = renderToStaticMarkup(createElement(CodexChildList, { rows, codexNodeId: 'node', onOpen() {}, onOlder() {}, onPrepare() {} }));
+  const html = renderToStaticMarkup(createElement(CodexChildList, { chatId: 'chat', rows, codexNodeId: 'node', onOpen() {}, onOlder() {}, onPrepare() {} }));
   assert.equal(new Set(rows.map(row => row.key)).size, 3);
   assert.equal(html.match(/>继续对话<\/button>/g)?.length, 3);
   assert.equal(html.match(/disabled=""/g)?.length, 1);
   assert.equal(html.match(/<details/g)?.length, 3);
   for (const label of ['review', '&lt;test&gt; passed', '未确认', '并行任务', '加载更早记录']) assert.ok(html.includes(label));
 });
+test('archived child summaries keep their order across page jumps and merge with live reports only once', async () => {
+  const { collectCodexChildren } = await vite.ssrLoadModule('/src/components/CodexChildList.tsx');
+  const base = { nodeId: 'node', parentThreadId: 'parent', threadId: 'child', ts: 20 };
+  const index = [
+    { ...base, messageId: 'first', status: 'unknown', prompt: 'original' },
+    { ...base, messageId: 'first', threadId: 'other', status: 'completed' },
+    { ...base, messageId: 'second', status: 'completed' },
+  ];
+  const first = { id: 'first', agent: 'codex', nodeId: 'node', status: 'done', role: 'assistant', steps: [
+    { ts: 20, codexChild: { ...base, status: 'running', prompt: 'original task' } },
+    { ts: 20, codexChild: { ...base, threadId: 'other', status: 'completed', result: 'separate reply' } },
+  ] };
+  const second = { ...first, id: 'second', steps: [{ ts: 21, codexChild: { ...base, status: 'completed', result: 'reply' } }] };
+  const tail = { ...first, id: 'tail', steps: [{ ts: 22, codexChild: { ...base, status: 'closed' } }] };
+  for (const messages of [[], [first], [second], [first, second]]) {
+    const rows = collectCodexChildren([...messages, tail], index);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].status, 'completed');
+    assert.equal(rows[0].archived, messages.length < 2);
+    assert.equal(rows[0].prompt, messages.includes(first) ? 'original task' : 'original');
+    assert.equal(rows[0].result, messages.includes(second) ? 'reply' : undefined);
+    assert.equal(rows[1].result, messages.includes(first) ? 'separate reply' : undefined);
+  }
+});
+
 const record = (id, attrs = {}) => ({
   id, conversationId: 'one', fromNodeId: 'a', fromAgent: 'codex', toNodeId: 'b', toAgent: 'claude',
   prompt: 'review', resultText: 'ok', cwd: '/project', steps: [], status: 'done', startedAt: 1000,

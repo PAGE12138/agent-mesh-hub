@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refreshNodeCapacity } from '../chat/node-scheduler.js';
-import { chatTurnLabel, nativeChildId } from '@agenthub/shared';
+import { chatTurnLabel, childStatus, mergeNativeChild, nativeChildId, summarizeNativeChildren } from '@agenthub/shared';
 import type { StudySession } from '../learning/types.js';
 import type {
   AgentConfigProfileView,
@@ -22,6 +22,7 @@ import type {
   MentionRef,
   MessageUsage,
   ModelOption,
+  NativeChildSummary,
   NodeCapabilities,
   NodeRecord,
   NodeStatus,
@@ -37,6 +38,8 @@ import type {
 } from '@agenthub/shared';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const nativeReportFilter = `role = 'assistant' AND agent = 'codex' AND instr(steps_json, '"codexChild"') > 0`;
 
 type PreparedStmt = ReturnType<DatabaseSync['prepare']>;
 type DelegationSessionKey = AgentType | `${AgentType}:child:${string}`;
@@ -367,6 +370,7 @@ export class HubStore {
       'CREATE INDEX IF NOT EXISTS idx_conversations_remote_sid_updated ON conversations(node_id, agent, remote_session_id, updated_at DESC) WHERE remote_session_id IS NOT NULL',
       'CREATE INDEX IF NOT EXISTS idx_conversations_workspace ON conversations(workspace_id) WHERE workspace_id IS NOT NULL',
       "CREATE INDEX IF NOT EXISTS idx_messages_has_attachments ON chat_messages(conversation_id) WHERE attachments_json <> '[]' AND attachments_json <> ''",
+      `CREATE INDEX IF NOT EXISTS idx_messages_native_children ON chat_messages(conversation_id, created_at) WHERE ${nativeReportFilter}`,
       'CREATE INDEX IF NOT EXISTS idx_message_requests_created ON message_requests(created_at)',
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_delegations_request ON delegations(conversation_id, request_id) WHERE request_id IS NOT NULL',
       'CREATE INDEX IF NOT EXISTS idx_delegations_child ON delegations(conversation_id, child_id, started_at) WHERE child_id IS NOT NULL',
@@ -1592,23 +1596,47 @@ export class HubStore {
     }));
   }
 
-  getNativeChild(conversationId: string, nodeId: string, childId: string) {
+  listEarlierNativeChildren(conversationId: string, before: string) {
+    const summaries: NativeChildSummary[] = [];
+    const rows = this.stmt(`SELECT id, node_id, created_at, status, steps_json FROM chat_messages
+      WHERE conversation_id = ? AND ${nativeReportFilter}
+        AND (created_at, rowid) < (SELECT created_at, rowid FROM chat_messages WHERE conversation_id = ? AND id = ?)
+      ORDER BY created_at, rowid`).iterate(conversationId, conversationId, before);
+    for (const row of rows) {
+      const message = this.liveStreamingMessages.get(String(row.id))?.record ?? {
+        id: String(row.id), nodeId: String(row.node_id), createdAt: Number(row.created_at),
+        status: row.status as ChatMessageRecord['status'], steps: parseJson<ChatStep[]>(row.steps_json, []),
+      };
+      summaries.push(...summarizeNativeChildren(message));
+    }
+    return summaries;
+  }
+
+  getNativeChild(conversationId: string, expectedNodeId: string | undefined, childId: string) {
     const key = parseJson<unknown>(childId.slice('native:'.length), null);
-    if (!Array.isArray(key) || key.length !== 3 || key[0] !== nodeId || key[1] === key[2] ||
+    if (!Array.isArray(key) || key.length !== 3 || typeof key[0] !== 'string' ||
+        (expectedNodeId !== undefined && key[0] !== expectedNodeId) || key[1] === key[2] ||
         typeof key[2] !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(key[2])) return;
+    const nodeId = key[0];
     let found: CodexChildSession | undefined;
-    const rows = this.stmt(`SELECT steps_json, status FROM chat_messages
-      WHERE conversation_id = ? AND node_id = ? AND role = 'assistant' AND agent = 'codex'
+    const collect = (steps: ChatStep[], status: ChatMessageRecord['status']) => {
+      for (const { codexChild: child } of steps) {
+        if (!child || nativeChildId(nodeId, child) !== childId) continue;
+        found = mergeNativeChild(found, { ...child, status: childStatus(child, status) });
+      }
+    };
+    const rows = this.stmt(`SELECT id, steps_json, status FROM chat_messages
+      WHERE conversation_id = ? AND node_id = ? AND ${nativeReportFilter}
         AND instr(steps_json, ?) > 0 ORDER BY created_at, rowid`).iterate(conversationId, nodeId, JSON.stringify(key[2]));
     for (const row of rows) {
-      for (const { codexChild: child } of parseJson<ChatStep[]>(row.steps_json, [])) {
-        if (!child || nativeChildId(nodeId, child) !== childId) continue;
-        const busy = child.status === 'running' || child.status === 'pending';
-        found = {
-          ...child, prompt: found?.prompt || child.prompt, result: child.result || found?.result,
-          model: child.model || found?.model, path: child.path || found?.path,
-          status: busy && row.status !== 'streaming' ? 'unknown' : child.status,
-        };
+      if (this.liveStreamingMessages.has(String(row.id))) continue;
+      collect(parseJson<ChatStep[]>(row.steps_json, []), row.status as ChatMessageRecord['status']);
+    }
+    // A running turn can restart an older child between SQLite checkpoints.
+    for (const { record } of this.liveStreamingMessages.values()) {
+      if (record.conversationId === conversationId && record.nodeId === nodeId &&
+          record.role === 'assistant' && record.agent === 'codex') {
+        collect(record.steps, record.status);
       }
     }
     return found;

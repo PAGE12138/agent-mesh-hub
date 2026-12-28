@@ -39,6 +39,8 @@ export interface HeadlessRunResult {
   durationMs: number;
   error: string | null;
   nativeCompacted?: boolean;
+  /** When the protocol distinguishes a rejected resume from a failed turn. */
+  resumeRejected?: boolean;
 }
 
 function inferContextWindow(agent: AgentType, model?: string): number {
@@ -1018,6 +1020,7 @@ if (Test-Path $pf) {
           sessionId: asRes.sessionId,
           durationMs: asRes.durationMs,
           error: asRes.error,
+          resumeRejected: asRes.resumeRejected,
         };
       }
     }

@@ -1017,8 +1017,8 @@ export const ChatPage = memo(function ChatPage({
   const showMentionMenu = mentionQuery !== null && nodes.length > 0;
   const childSessions = useMemo(() => {
     const continued = new Set(chatDelegations.map(row => row.childId));
-    return collectCodexChildren(activeMessages).filter(child => !continued.has(child.key));
-  }, [activeMessages, chatDelegations]);
+    return collectCodexChildren(activeMessages, messagePage?.nativeChildIndex).filter(child => !continued.has(child.key));
+  }, [activeMessages, chatDelegations, messagePage?.nativeChildIndex]);
   const runningChildren = childSessions.filter(child => child.status === 'running' || child.status === 'pending').length;
   const waitingPeers = useAppStore(state => state.waitingPeers);
   const { mesh, children } = useMemo(() => collectToolActivity(chatDelegations, waitingPeers), [chatDelegations, waitingPeers]);

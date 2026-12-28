@@ -1,30 +1,32 @@
-# Ovis 旧子会话继续对话交接（2026-12-27）
+# Ovis 子会话续聊与长对话历史（2026-12-27）
 
 ## 1. 当前总目标与验收标准
 
-旧 Codex 并行记录可以点击「继续对话」，看见原始任务和回复，选择模型及思考等级，优先恢复原线程，缺失时带摘要继续；不得串入其他线程或重复计数。
+打开「协同脉络 → 子对话」即可找到整个主对话的 Codex 并行记录，查看原始任务和回复，切换模型和思考等级后安全续聊。翻页、刷新和恢复后列表不重复计数，历史不串线，普通故障不会触发自动重发。
 
 ## 2. 已完成改动清单
 
-- `packages/shared/src/index.ts`：`nativeChildId` 和 `DelegationPage.nativeChild`。`packages/server/src/db/store.ts`：`getNativeChild` 从本对话持久化的助手步骤匹配设备和父子线程。
-- `packages/server/src/routes/api.ts`：校验子线程、运行状态和目标，分页首屏返回原始记录；`packages/server/src/chat/delegation-runner.ts`：`startPeerDelegation` 使用原线程和会话锁，明确缺失时 `replayPrompt`，后续沿用替代线程。
-- `packages/web/src/components/CodexChildList.tsx`：旧记录旁新增继续按钮；`packages/web/src/components/MeshDrawer.tsx`：`openChild` 复用编辑器、展示原记录并去重；`packages/web/src/lib/use-mesh-history.ts`：保留分页原始记录；`packages/web/src/pages/ChatPage.tsx`：`childSessions` 计数去重。
-- `packages/server/test/chat-lifecycle.test.mjs` 和 `packages/web/test/mesh.test.mjs` 增加模拟验证，更新 `README.md`、`PROJECT_STATUS.md` 和本文件。
+- 已核对本地基线。手动子对话由 `3d04987` 引入，旧记录「继续对话」已包含在 `4f463ea`，此前交接中的未提交描述已过期。
+- `packages/shared/src/index.ts` 增加 `NativeChildSummary`、`summarizeNativeChildren`、`childStatus` 和 `mergeNativeChild`。`packages/server/src/db/store.ts` 用 SQLite 部分索引和 `listEarlierNativeChildren` 只提取较早记录的摘要，`getNativeChild` 同时核验未落盘的最新运行状态。`packages/server/src/routes/api.ts` 返回 `nativeChildIndex`，区分历史查看和原设备续聊，并限制跨子对话的历史定位。
+- `packages/server/src/chat/{codex-app-server,agent-runner,delegation-runner}.ts` 校验恢复响应的线程编号，传递 `resumeRejected`。仅在明确丢失且未开始执行时回退一次，手动和原生子对话分别注入自己的历史。
+- `packages/web/src/{api,store}.ts` 在翻页和 `compactHistory` 时保留索引。`packages/web/src/components/{CodexChildList,MeshDrawer}.tsx`、`packages/web/src/pages/ChatPage.tsx` 按消息顺序合并摘要和已加载的步骤，按需展开原文并可重试，保留原任务标题，合并续聊计数。
+- 补充 `packages/server/test/chat-lifecycle.test.mjs`、`packages/web/test/{mesh,chat-pages}.test.mjs`，更新 `README.md`、`PROJECT_STATUS.md` 和本文件。
 
 ## 3. 已运行验证与真实结果
 
-- `npm run build -w packages/shared`、`npm run build -w packages/server`、`npm run build -w packages/web`、`git diff --check` 通过。
-- `node --test --test-concurrency=1 --test-name-pattern='old Codex reports|child list groups' packages/server/test/chat-lifecycle.test.mjs packages/web/test/mesh.test.mjs` 2/2 通过，模拟恢复、丢失回退、隔离和按钮状态。无已知失败；本轮未跑全量及真实设备。
+- 隔离数据目录运行 `npm run build` 通过。交接指定的 chat-lifecycle、codex-app-server、mesh、chat-pages 串行回归 74/74，`npm run test:orchestrate` 11/11。工作区最终串行回归 206 通过、2 项因缺少 Python 3 跳过、0 失败。此前为 207 通过，复核两次用例名称确认差异仅来自并行代理测试调整。
+- 从 `f60c5e1` 单独提取本次子会话代码，排除公式与代理改动后再验证。构建和浏览器模拟通过，服务端与前端串行测试 202 通过、2 项 Python 跳过、0 失败。
+- Chromium 连接本地 Fastify、内存 SQLite、模拟 Codex app-server。修复前首屏只显示 1/3，续聊后刷新变成 2/3 且标题被追问替换。修复后 1280px 深色与 320px 浅色均为 3/3，无需加载旧主消息页。已验证展开失败重试、原任务和回复、模型与思考等级、刷新重开、恢复原线程、丢失后使用替代线程和主控隔离。SQLite 查询计划确认两条查询都使用 `idx_messages_native_children`。
 
 ## 4. 未完成事项与下一步第一条指令
 
-1. 执行 `git status -sb`，核对并行修改；读取 `PROJECT_STATUS.md` 和上面相关文件。
-2. 运行 `npm run build` 和 `node --test --test-concurrency=1 packages/server/test/chat-lifecycle.test.mjs packages/server/test/codex-app-server.test.mjs packages/web/test/mesh.test.mjs packages/web/test/chat-pages.test.mjs`，可用本地浏览器模拟旧记录点击、续聊与重开。
-3. 旧会话修复仍在工作区，用户明确要求推送后再单独提交。真实 CLI 验收留给用户或有权限的 Hub。
+1. 执行 `git status -sb`，阅读 `PROJECT_STATUS.md` 的最新条目，本轮按用户要求从 `089f562` 单独整理子会话改动发布到 GitHub，保留并行代理功能。
+2. 在获授权的 Hub 测试环境使用 `docs/session-orchestration.md` 的只读示例确认真实 Codex CLI 协作事件和恢复响应，核对旧线程、替代线程与模型参数。当前隔离容器无法完成实机验收。
+3. 若继续在隔离容器开发，可补测原生子会话排队期间主控重新启动同一线程的情形，确认真正占用调度槽时仍满足恢复条件。
 
 ## 5. 关键约束与已排雷结论
 
-先前手动子对话已推送 `3d04987`，旧版仅有 `<details>` 查看功能。不要把手动子对话当成旧线程；不要直接信任客户端线程 ID 或在普通网络错误时自动重试。隔离容器不连接主机、真实设备，不动运行数据库。`packages/server/src/routes/git-routes.ts`、`packages/server/src/ssh/git-worktree.ts`、`packages/server/test/git-repository.test.mjs`、`packages/web/src/api.ts` 及 `ChatPage.tsx` 中其他 Git 改动、无关日志属于并行工作，勿覆盖或一同提交。
+仅使用独立 `HUB_DATA_DIR`，不动 `data/agenthub.db`，不连接宿主或真实设备。主对话按 120 条分页，加载和回收顺序可能不连续，不能只从可见消息统计子会话。恢复依据必须是本对话、原设备和父子线程对应的助手记录。普通断线、模型缺失、恢复返回不同线程、回合已经开始均不得自动重发。已保存的原文受 Codex 事件采集长度限制。容器缺中文字体，真实设备的中文排版待复查。本次发布不包含部署。
 
 ---
 
