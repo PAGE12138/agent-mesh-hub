@@ -1033,3 +1033,10 @@ agent-mesh-hub/
 ### 2026-12-27 | Codex (GPT-6) | 提交工作区剩余的代理功能
 - 按用户要求纳入全部剩余改动，共 10 个文件，包含 Clash 管理器与路由、共享类型、前端代理面板及配置入口、模拟测试和本日志。
 - 独立数据目录下 `npm run build` 通过，`clash-proxy` 与 `lazy-loading` 串行测试 3/3 通过，`git diff --cached --check` 通过。使用本地模拟套接字，未访问宿主或部署。
+
+### 2026-12-27 | Codex (GPT-6) | 公式编号右对齐与短竖线
+- 更新 `packages/web/src/lib/{math-markdown,math-clipboard}.ts`、`packages/web/src/components/MarkdownView.tsx`、`packages/web/src/index.css`。独立公式支持 `\tag`、`\tag*`、`#(1)`、`#（编号）` 与定界符外的编号。长公式单独滚动，编号靠右并加短竖线。复制时仅展开 KaTeX 的编号外壳，保留嵌套矩阵，富文本用无边框三列表格，独立 MathML 另保留 # 操作符。
+- 更新 `packages/web/test/{math.test,math-clipboard.browser}.mjs` 和 `HANDOFF.md`。`npm run build -w packages/web`、前端含 Chromium 串行 80/80、`git diff --check` 通过。验证深浅主题、窄屏、普通 HTTP、点击与选区复制、整条复制。未实测桌面 Word 原生编号行为，未提交、推送或部署本轮改动。
+
+### 2026-12-27 | Codex (GPT-6) | 公式编号修复发布
+- 按用户要求将上述公式编号改动、测试、`HANDOFF.md` 和本日志单独提交至 `origin/main`，远端基线为 `591b5a4`。复核前端构建及 80/80 测试记录，推送前重跑公式渲染与 Chromium 剪贴板测试 5/5 通过。未部署，桌面 Word 原生编号行为待实测。

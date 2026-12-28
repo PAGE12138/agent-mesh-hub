@@ -8,13 +8,62 @@ function cleanMath(math: Element) {
   math.querySelectorAll('annotation, annotation-xml').forEach(node => node.remove());
   const semantics = math.querySelector('semantics');
   if (semantics) semantics.replaceWith(...semantics.childNodes);
+
+  // KaTeX emits a four-cell layout for \tag. Word imports that mtable as a
+  // matrix and drops its spacer widths. Leave actual matrices inside the body.
+  const table = math.firstElementChild;
+  if (table?.localName !== 'mtable' || table.getAttribute('width') !== '100%' || table.childElementCount !== 1) return;
+  const cells = table.firstElementChild!.children;
+  if (cells.length !== 4 || cells[0].getAttribute('width') !== '50%' || cells[2].getAttribute('width') !== '50%') return;
+  const label = cells[3].textContent.trim();
+  if (!label) return;
+  table.replaceWith(...cells[1].childNodes);
+  return label;
 }
 
-export function equationMathML(equation: HTMLElement) {
+// Inline attributes survive the trip through the HTML clipboard into Word.
+function numberedRow(math: Element, label: string) {
+  const table = document.createElement('table');
+  table.setAttribute('width', '100%');
+  table.setAttribute('border', '0');
+  table.setAttribute('cellspacing', '0');
+  table.setAttribute('cellpadding', '0');
+  table.style.borderCollapse = 'collapse';
+  const row = table.insertRow();
+  const left = row.insertCell();
+  const center = row.insertCell();
+  const right = row.insertCell();
+  left.width = right.width = '15%';
+  center.width = '70%';
+  center.align = 'center';
+  right.align = 'right';
+  right.vAlign = 'middle';
+  right.noWrap = true;
+  const number = document.createElement('span');
+  number.style.cssText = 'border-left: 1px solid #888; padding-left: 0.5em';
+  number.textContent = label;
+  right.append(number);
+  center.append(math);
+  return table;
+}
+
+export function equationClipboard(equation: HTMLElement) {
   const math = equation.querySelector('math')?.cloneNode(true);
   if (!(math instanceof Element)) return;
-  cleanMath(math);
-  return new XMLSerializer().serializeToString(math);
+  const label = cleanMath(math);
+  const serializer = new XMLSerializer();
+  if (!label) {
+    const xml = serializer.serializeToString(math);
+    return { text: xml, html: xml };
+  }
+  const html = numberedRow(math, label).outerHTML;
+  // Keep the Word numbering operator in the standalone MathML fallback.
+  const operator = document.createElementNS(math.namespaceURI, 'mo');
+  operator.textContent = '#';
+  const number = document.createElementNS(math.namespaceURI, 'mtext');
+  number.textContent = label;
+  math.append(operator, number);
+  return { text: serializer.serializeToString(math), html };
 }
 
 function equationAt(node: Node) {
@@ -29,9 +78,11 @@ function mathFragment(range: Range, sources?: Map<Element, string>) {
   for (const equation of fragment.querySelectorAll('.katex')) {
     const math = equation.querySelector('math');
     if (!math) continue;
-    sources?.set(math, math.querySelector('annotation')?.textContent || math.textContent || '');
-    cleanMath(math);
-    (equation.closest('.katex-display') ?? equation).replaceWith(math);
+    const source = math.querySelector('annotation')?.textContent || math.textContent || '';
+    const label = cleanMath(math);
+    const output = label ? numberedRow(math, label) : math;
+    sources?.set(output, source);
+    (equation.closest('.katex-display') ?? equation).replaceWith(output);
   }
   return fragment;
 }

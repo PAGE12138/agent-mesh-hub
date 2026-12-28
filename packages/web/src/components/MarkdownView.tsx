@@ -12,7 +12,7 @@ import type { ChatAttachment } from '@agenthub/shared';
 import { api } from '../api';
 import { copyToClipboard } from '../lib/clipboard';
 import { normalizeMath } from '../lib/math-markdown';
-import { copyMathSelection, equationMathML } from '../lib/math-clipboard';
+import { copyMathSelection, equationClipboard } from '../lib/math-clipboard';
 import { useAppStore } from '../store';
 import { buildPreviewSrcDoc, type PreviewArtifact } from '../lib/preview-doc';
 
@@ -445,15 +445,25 @@ function normalizeRichMarkdown(md: string): string {
 }
 
 async function copyEquation(element: HTMLElement) {
-  const math = equationMathML(element);
-  // Word can also import a standalone MathML document from the text clipboard.
-  const ok = math && await copyToClipboard(math, math);
+  const data = equationClipboard(element);
+  const ok = data && await copyToClipboard(data.text, data.html);
   useAppStore.getState().showToast(ok ? '已复制公式' : '复制失败，请选中公式复制');
 }
 
 // Keep the component type stable across streaming updates. Each equation has
 // many nested spans which would otherwise be remounted for every token.
 const MarkdownSpan: Components['span'] = ({ node, ...props }) => {
+  if (props.className === 'katex-html' && Array.isArray(props.children)) {
+    const tag = props.children.at(-1);
+    if (isValidElement<{ className?: string }>(tag) && tag.props.className === 'tag') {
+      return (
+        <span {...props} className="katex-html numbered-equation">
+          <span className="equation-body">{props.children.slice(0, -1)}</span>
+          {tag}
+        </span>
+      );
+    }
+  }
   if (props.className !== 'katex') return <span {...props} />;
   return (
     <span {...props} role="button" tabIndex={0} title="复制公式到 Word"

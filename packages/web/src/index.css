@@ -807,6 +807,36 @@ html[data-theme="light"] .dot-canvas {
   min-width: 100%;
   padding-block: 0.2em;
 }
+.prose-chat .katex-display > .katex:has(> .numbered-equation) {
+  width: 100%;
+}
+.prose-chat .katex-display > .katex > .numbered-equation {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, max-content) 1fr;
+  align-items: center;
+}
+.prose-chat .numbered-equation > .equation-body {
+  grid-column: 2;
+  overflow-x: auto;
+  padding-block: 0.15em;
+  text-align: left;
+}
+.prose-chat .katex-display > .katex > .numbered-equation > .tag {
+  position: relative;
+  justify-self: end;
+  padding-inline-start: 1.1em;
+  font-size: 0.9em;
+}
+.prose-chat .numbered-equation > .tag::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0.55em;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 1em;
+  border-inline-start: 1px solid currentColor;
+  opacity: 0.5;
+}
 .prose-chat .hljs {
   background: transparent !important;
   padding: 0 !important;

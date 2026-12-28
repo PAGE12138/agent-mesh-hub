@@ -12,6 +12,8 @@ const content = [
   '价格 $5–$10，`$x$`。',
   '```js\nconst example = "$var$";\n```',
   '$$' + 'x+'.repeat(50) + 'y$$',
+  '$$\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}\\tag{2.1}$$',
+  '$$' + 'x+'.repeat(50) + 'y$$ #（3）',
 ].join('\n\n');
 
 test('copy equations, selections and complete responses on secure and plain HTTP origins', {
@@ -59,14 +61,33 @@ test('copy equations, selections and complete responses on secure and plain HTTP
     await page.goto(`http://${secure ? '127.0.0.1' : 'ovis.test'}:${server.httpServer.address().port}`);
     const formulas = page.locator('.prose-chat .katex');
     await formulas.last().waitFor();
-    assert.equal(await formulas.count(), 5);
+    assert.equal(await formulas.count(), 7);
     assert.equal(await page.evaluate(() => window.isSecureContext), secure);
     await page.evaluate(async theme => {
       document.documentElement.dataset.theme = theme;
       await document.fonts.ready;
     }, secure ? 'dark' : 'light');
-    assert.ok(await page.locator('.katex-display').last().evaluate(el =>
+    assert.ok(await page.locator('.katex-display').nth(2).evaluate(el =>
       el.scrollWidth > el.clientWidth && document.documentElement.scrollWidth <= innerWidth));
+    const numbered = page.locator('.numbered-equation');
+    assert.equal(await numbered.count(), 2);
+    const layouts = await numbered.evaluateAll(rows => rows.map(row => {
+      const rect = row.getBoundingClientRect();
+      const body = row.querySelector('.equation-body');
+      const eq = body.getBoundingClientRect();
+      const label = row.querySelector('.tag');
+      const tag = label.getBoundingClientRect();
+      const separator = getComputedStyle(label, '::before');
+      return {
+        centered: Math.abs(eq.left + eq.right - rect.left - rect.right) < 2,
+        aligned: Math.abs(tag.right - rect.right) < 1 && eq.right <= tag.left + 1,
+        divider: parseFloat(separator.height) > 0 && parseFloat(separator.borderLeftWidth) > 0,
+        scrollable: body.scrollWidth > body.clientWidth,
+      };
+    }));
+    assert.ok(layouts[0].centered);
+    assert.ok(layouts.every(layout => layout.aligned && layout.divider));
+    assert.ok(layouts[1].scrollable);
 
     const paste = async () => {
       await page.evaluate(() => { window.pasted = null; });
@@ -96,6 +117,14 @@ test('copy equations, selections and complete responses on secure and plain HTTP
     }
     await copyFormula(() => formulas.nth(3).press('Enter'));
     assert.match((await paste())[0], /<mtable/);
+    await copyFormula(() => formulas.nth(5).click());
+    const [numberedHtml, numberedXml] = await paste();
+    assert.match(numberedHtml, /<table[^>]*width="100%"/);
+    assert.match(numberedHtml, /align="center"[^>]*><math/);
+    assert.match(numberedHtml, /align="right"[^>]*><span[^>]*border-left/);
+    assert.equal(numberedHtml.match(/\(2\.1\)/g)?.length, 1);
+    assert.equal(numberedHtml.match(/<mtable/g)?.length, 1);
+    assert.match(numberedXml, /<mo>#<\/mo><mtext>\(2\.1\)<\/mtext>/);
     await page.evaluate(() => {
       const root = document.querySelector('.prose-chat');
       const range = document.createRange();
@@ -113,7 +142,9 @@ test('copy equations, selections and complete responses on secure and plain HTTP
     await page.evaluate(() => window.getSelection().selectAllChildren(document.querySelector('.prose-chat')));
     await page.keyboard.press('Control+c');
     const [mixed, selected] = await paste();
-    assert.equal(mixed.match(/<math /g)?.length, 5);
+    assert.equal(mixed.match(/<math /g)?.length, 7);
+    assert.equal(mixed.match(/align="right"/g)?.length, 2);
+    assert.equal(mixed.match(/（3）/g)?.length, 1);
     assert.doesNotMatch(mixed, /katex|annotation|<button|<svg|复制/);
     assert.match(selected, /正文 x\^2 和 a\+b。/);
     assert.match(selected, /价格 \$5–\$10/);
@@ -122,9 +153,10 @@ test('copy equations, selections and complete responses on secure and plain HTTP
     await page.getByRole('button', { name: '复制输出' }).click();
     await page.locator('[aria-label="已复制"]').waitFor();
     const [whole, markdown] = await paste();
-    assert.equal(whole.match(/<math /g)?.length, 5);
+    assert.equal(whole.match(/<math /g)?.length, 7);
+    assert.equal(whole.match(/align="right"/g)?.length, 2);
     assert.equal(markdown, content);
-    assert.equal(await formulas.locator('annotation').count(), 5);
+    assert.equal(await formulas.locator('annotation').count(), 7);
 
     await page.getByRole('button', { name: '复制', exact: true }).click();
     await page.locator('.prose-chat button').filter({ hasText: '已复制' }).waitFor();

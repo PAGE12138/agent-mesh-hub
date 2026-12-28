@@ -1,3 +1,39 @@
+# Ovis 公式编号与 Word 粘贴（2026-12-27）
+
+## 1. 当前总目标与验收标准
+
+独立公式主体居中，编号靠右、前有短竖线，窄屏不重叠。复制到 Word 后公式仍可编辑、右侧只有一个编号，需区分排版效果和 Word 原生编号行为。
+
+## 2. 已完成改动清单
+
+- 基线 `591b5a4`。上一轮公式复制已由 `089f562` 推送。本轮编号修复按用户要求单独提交至 `origin/main`。
+- `packages/web/src/lib/math-markdown.ts` 的 `displayMath`、`normalizeMath` 识别 Word 的两种括号、公式内外的编号和原生 TeX 标签。
+- `packages/web/src/components/MarkdownView.tsx` 的 `MarkdownSpan`、`copyEquation` 和 `packages/web/src/index.css` 的 `.numbered-equation`、`.equation-body` 实现三列排版、可滚动主体和短竖线。
+- `packages/web/src/lib/math-clipboard.ts` 的 `cleanMath`、`numberedRow`、`equationClipboard`、`mathFragment` 只拆 KaTeX 生成的四格编号表，保留内层公式。富文本走无边框表格，单击的纯文本格式提供含 # 操作符的 MathML。
+- 补充 `packages/web/test/math.test.mjs`、`packages/web/test/math-clipboard.browser.mjs`、`PROJECT_STATUS.md` 及本文件。
+
+## 3. 已运行验证与真实结果
+
+- `npm run build -w packages/web`、`git diff --check`、渲染测试 4/4 通过。以下命令在隔离容器内通过 80/80，无失败或跳过。
+  ```bash
+  LD_LIBRARY_PATH=/tmp/al2023/lib NODE_PATH=/tmp/ovis-rule-checks.NUJn7siM/node_modules FONTCONFIG_PATH=/tmp/fonts CHROMIUM_PATH=/tmp/chromium node --test --test-concurrency=1 packages/web/test/*.test.mjs packages/web/test/math-clipboard.browser.mjs
+  ```
+- Chromium 在 1200px 深色与 320px 浅色、回环安全上下文与普通 HTTP 测量居中、靠右、分隔线和长公式的独立滚动，验证点击、选区和整条回复的剪贴板格式、编号去重与嵌套矩阵。未运行桌面 Word。
+
+## 4. 未完成事项与下一步第一条指令
+
+1. 运行 `git status -sb && git diff --stat`，核对是否有并行更新。不要重做已经通过的浏览器修复。
+2. 若有获准的桌面 Word 环境，复制 `$$x^2\tag{2.1}$$` 和 `$$y$$ #（3）`，核对公式编辑、右对齐及分隔线。确认用户是否要求 Word 原生编号编辑标记。
+3. 本轮仅发布代码，未部署到运行中的 Hub。
+
+## 5. 关键约束与已排雷结论
+
+- KaTeX 的编号外层 MathML 是含两个 50% 空列的数学表格。Word 导入可能当作矩阵。避免改写真实矩阵，避免把竖线作为数学字符添加。
+- 当前 HTML 表格实现可见分隔线，无法据此确认 Word 自动生成原生编号编辑标记。隔离容器只使用本地项目和回环浏览器，不访问宿主、跨设备工具及运行数据库。
+- 下方保留此前已完成的子会话开发交接，仅供历史参考。
+
+---
+
 # Ovis 子会话续聊与长对话历史（2026-12-27）
 
 ## 1. 当前总目标与验收标准

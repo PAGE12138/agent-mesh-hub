@@ -60,3 +60,22 @@ $\frac{1}{$`);
   assert.deepEqual([...html.matchAll(/<annotation[^>]*>([^<]*)<\/annotation>/g)].map(m => m[1]), ['x+y', 'z', 'r', 's']);
   assert.equal(html.match(/title="复制公式到 Word"/g)?.length, 4);
 });
+
+test('display labels use the same right-hand column for TeX tags and Word numbering', () => {
+  for (const [content, label] of [
+    [String.raw`$$x^2\tag{2.1}$$`, '(2.1)'],
+    [String.raw`\[y\tag*{A}\]`, 'A'],
+    ['$$\nx^2 #(3-1)\n$$', '(3-1)'],
+    ['$$x$$ #（编号）', '（编号）'],
+    [String.raw`\[y#（2）\]`, '（2）'],
+    ['$$\nx^2\n$$ (4)', '(4)'],
+  ]) {
+    const html = render(content);
+    assert.match(html, /class="katex-html numbered-equation"/);
+    assert.match(html, /class="equation-body"/);
+    assert.equal(html.match(/class="tag"/g)?.length, 1);
+    assert.equal(html.match(/<mtext>(.+?)<\/mtext>/)?.[1], label);
+  }
+  const literal = render('$$f(1)$$\n\n$$x \\#(3)$$\n\n`$$x#(1)$$`');
+  assert.doesNotMatch(literal, /numbered-equation|katex-error/);
+});
