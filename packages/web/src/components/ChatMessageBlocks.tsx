@@ -1,5 +1,7 @@
 import { isComposing } from '../lib/keyboard';
-import { lazy, memo, useMemo, useState, type ReactNode } from 'react';
+import { lazy, memo, useMemo, useRef, useState, type ReactNode } from 'react';
+import { hasMath } from '../lib/math-markdown';
+import { messageMathHTML } from '../lib/math-clipboard';
 import { motion } from 'motion/react';
 import {
   Check,
@@ -71,7 +73,7 @@ export function hasRichMarkdown(text: string): boolean {
   if (/```/.test(text)) return true;
   if (/\|.+\|\s*\n\s*\|[\s:|-]+\|/.test(text)) return true;
   if (/(?:^|\n)[^\n]*\t[^\n]*\n[^\n]*\t/.test(text)) return true;
-  if (/\\\(|\\\[|\$\$/.test(text)) return true;
+  if (hasMath(text)) return true;
   if (/^#{1,3}\s/m.test(text)) return true;
   return false;
 }
@@ -273,7 +275,7 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
   relatedDelegations: DelegationSummary[];
   relatedApprovals: ApprovalRecord[];
   onOpenDelegation: (id: string) => void;
-  onCopy: (content: string) => void;
+  onCopy: (content: string, html?: string) => Promise<boolean>;
   onRegenerate: (msgId: string) => void;
   onBranch: (msgId: string) => void;
   onRollback: (msgId: string) => void;
@@ -283,6 +285,7 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
   onPreviewImage?: (att: ChatAttachment) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const body = useRef<HTMLDivElement>(null);
   const node = nodes.find((n) => n.id === msg.nodeId);
   const study = msg.steps.some(step => step.id === 'study');
   const childCount = msg.steps.filter(step => step.codexChild).length;
@@ -291,8 +294,9 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
     return msg.status === 'streaming' && task?.messageId === msg.id ? task.reason : undefined;
   });
 
-  const handleCopy = () => {
-    onCopy(msg.content);
+  const handleCopy = async () => {
+    const ok = await onCopy(msg.content, messageMathHTML(body.current));
+    if (!ok) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
   };
@@ -356,7 +360,7 @@ export const AssistantMessageBlock = memo(function AssistantMessageBlock({
         </div>
       )}
 
-      <div className="ml-8">
+      <div className="ml-8" ref={body}>
         {msg.content ? (
           <MarkdownView
             content={msg.content}

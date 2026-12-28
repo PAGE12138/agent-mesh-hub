@@ -988,3 +988,11 @@ agent-mesh-hub/
 
 ### 2026-12-28 | Codex | 汇总工作区改动
 - `4f463ea` 汇总 Git 入口、子会话续聊、侧栏切换等 19 个文件；本条更新 `PROJECT_STATUS.md`。`git diff --cached --check` 通过，未重跑构建和测试。首次推送超时，`github.com:443` 连接超时，待确认 `origin/main` 同步。
+
+### 2026-12-27 | Codex (GPT-6) | 对话公式渲染与 Word 复制
+- 更新 `packages/web/src/components/{MarkdownView,ChatMessageBlocks,MeshDrawer}.tsx`、`pages/ChatPage.tsx`、`index.css`、`lib/{clipboard,math-clipboard,math-markdown}.ts` 与 README。识别行内和独立公式，保护代码与价格。单击或按键复制独立 MathML，选区与主对话、协同回复复制保留富文本公式，整条回复的纯文本仍为 Markdown。支持局域网 HTTP。
+- 新增 `packages/web/test/{math.test,math-clipboard.browser}.mjs`，旧临时脚本归档到 `.orchestration/check-math.original.cjs`。在 `f60c5e1` 加本次改动的隔离副本运行全量构建、编排 11/11、交接指定回归 69/69、全仓串行回归 200 通过、缺 Python 3 跳过 2 项、0 失败。合入工作区并行改动的副本通过 shared/web 构建与前端 78/78。Chromium 在安全上下文和普通 HTTP 下实测深浅主题、320/1200px、点击、键盘、部分选区、整条回复、代码复制和 MathML 解析。
+- 容器未运行桌面 Word，仍需在目标版本确认粘贴后可编辑。未连接外部设备，未部署或推送。
+
+### 2026-12-27 | Codex (GPT-6) | 公式复制功能 GitHub 推送前验证
+- 单独提取上述前端文件、README、测试和本日志，保留并行改动。更新 `packages/web/test/math-clipboard.browser.mjs`，等待复制完成再粘贴，避免读取上一次的公式。独立快照 shared/web 构建及含 Chromium 的前端回归 77/77 通过，另两次浏览器复测通过。GitHub main 基线为 `e1737c3`，推送预检通过。未部署，桌面 Word 实测待办。

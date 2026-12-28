@@ -1040,10 +1040,10 @@ export const ChatPage = memo(function ChatPage({
   );
 
   const handleCopyAssistantMsg = useCallback(
-    (text: string) => {
-      void copyToClipboard(text).then((ok) =>
-        showToast(ok ? '已复制完整 Markdown 输出' : '复制失败，请手动选中复制'),
-      );
+    async (text: string, html?: string) => {
+      const ok = await copyToClipboard(text, html);
+      showToast(ok ? (html ? '已复制正文和公式' : '已复制完整 Markdown 输出') : '复制失败，请手动选中复制');
+      return ok;
     },
     [showToast],
   );

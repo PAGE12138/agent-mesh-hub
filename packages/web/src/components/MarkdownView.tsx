@@ -1,5 +1,5 @@
 import { isValidElement, memo, useMemo, useState, type ReactNode } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -11,6 +11,9 @@ import { Check, Code2, Copy, Download, ExternalLink, Eye, FileCode2, ImageOff, L
 import type { ChatAttachment } from '@agenthub/shared';
 import { api } from '../api';
 import { copyToClipboard } from '../lib/clipboard';
+import { normalizeMath } from '../lib/math-markdown';
+import { copyMathSelection, equationMathML } from '../lib/math-clipboard';
+import { useAppStore } from '../store';
 import { buildPreviewSrcDoc, type PreviewArtifact } from '../lib/preview-doc';
 
 const REMARK_PLUGINS: any[] = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]];
@@ -210,7 +213,7 @@ function RichCodeBlock({
 
   return (
     <div className="my-4 overflow-hidden rounded-2xl bg-[#0b0b0f]">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-white/[0.025] px-4 py-2">
+      <div data-copy-ignore className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-white/[0.025] px-4 py-2">
         <div className="flex items-center gap-2">
           <span className="font-mono-code text-[11px] font-medium text-zinc-400">
             {language || previewKind || 'text'}
@@ -392,15 +395,12 @@ function convertTsvBlocksToGfm(text: string): string {
 }
 
 function transformProseChunk(prose: string): string {
-  const inlineParts = prose.split(/(`[^`\n]+`)/g);
+  const inlineParts = prose.split(/(`+[^`\n]+`+)/g);
   return inlineParts
     .map((seg, i) => {
       if (i % 2 === 1) return seg;
       const cleaned = seg.replace(/<(?:thinking|think)>[\s\S]*?<\/(?:thinking|think)>/gi, '');
-      const withMath = cleaned
-        .replace(/\\\[([\s\S]+?)\\\]/g, (_m, expr: string) => `\n$$\n${expr.trim()}\n$$\n`)
-        .replace(/\\\((.+?)\\\)/g, (_m, expr: string) => `$${expr.trim()}$`);
-      return convertTsvBlocksToGfm(withMath);
+      return convertTsvBlocksToGfm(normalizeMath(cleaned));
     })
     .join('');
 }
@@ -444,6 +444,32 @@ function normalizeRichMarkdown(md: string): string {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+async function copyEquation(element: HTMLElement) {
+  const math = equationMathML(element);
+  // Word can also import a standalone MathML document from the text clipboard.
+  const ok = math && await copyToClipboard(math, math);
+  useAppStore.getState().showToast(ok ? '已复制公式' : '复制失败，请选中公式复制');
+}
+
+// Keep the component type stable across streaming updates. Each equation has
+// many nested spans which would otherwise be remounted for every token.
+const MarkdownSpan: Components['span'] = ({ node, ...props }) => {
+  if (props.className !== 'katex') return <span {...props} />;
+  return (
+    <span {...props} role="button" tabIndex={0} title="复制公式到 Word"
+      onClick={event => {
+        if (event.currentTarget.closest('a') || !window.getSelection()?.isCollapsed) return;
+        void copyEquation(event.currentTarget);
+      }}
+      onKeyDown={event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        if (!event.repeat) void copyEquation(event.currentTarget);
+      }}
+    />
+  );
+};
+
 export const MarkdownView = memo(function MarkdownView({
   content,
   localStudy,
@@ -471,12 +497,13 @@ export const MarkdownView = memo(function MarkdownView({
   }, [content, nodeId, onOpenArtifact]);
 
   return (
-    <div className="prose-chat">
+    <div className="prose-chat" onCopy={copyMathSelection}>
       <ReactMarkdown
         urlTransform={safeUrlTransform}
         remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={streaming ? REHYPE_PLUGINS_STREAM : REHYPE_PLUGINS_DONE}
         components={{
+          span: MarkdownSpan,
           pre({ children }) {
             // Unwrap pre so RichCodeBlock owns the container
             return <>{children}</>;
@@ -526,7 +553,7 @@ export const MarkdownView = memo(function MarkdownView({
               </div>
             );
           },
-          code({ className, children, ...props }) {
+          code({ node, className, children, ...props }) {
             const match = /language-([\w-]+)/.exec(className || '');
             const rawCode = extractText(children).replace(/\n$/, '');
             const isBlock = Boolean(match) || rawCode.includes('\n');
@@ -553,7 +580,7 @@ export const MarkdownView = memo(function MarkdownView({
       </ReactMarkdown>
 
       {remotePreviewPaths.length > 0 && nodeId && onOpenArtifact && (
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div data-copy-ignore className="mt-3 flex flex-wrap gap-2">
           {remotePreviewPaths.map((p) => (
             <RemotePreviewFileChip key={p} nodeId={nodeId} filePath={p} onOpenModal={onOpenArtifact} />
           ))}

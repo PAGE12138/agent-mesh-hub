@@ -32,6 +32,7 @@ import type { ChatStep, DelegationRecord } from '@agenthub/shared';
 import { api } from '../api';
 import { useAppStore } from '../store';
 import { copyToClipboard } from '../lib/clipboard';
+import { messageMathHTML } from '../lib/math-clipboard';
 import { AgentIcon } from './AgentIcon';
 import { MarkdownView } from './MarkdownView';
 import { ArtifactPreviewModal, type PreviewArtifact } from './ArtifactPreviewModal';
@@ -102,6 +103,7 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
   const status = useAppStore(s => meshStatus(d, s.waitingPeers));
   const isLongPrompt = d.prompt.length > 320 || d.prompt.split('\n').length > 7;
   const [promptExpanded, setPromptExpanded] = useState(false);
+  const replyBody = useRef<HTMLDivElement>(null);
   const [stepsToggled, setStepsToggled] = useState<boolean | null>(null);
   const stepsOpen = stepsToggled ?? status === 'running';
 
@@ -248,7 +250,7 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
                 <span>回传主控</span>
               </button>
             )}
-            {d.resultText && d.status !== 'running' && <CopyButton label="复制回复" text={d.resultText} />}
+            {d.resultText && d.status !== 'running' && <CopyButton label="复制回复" text={d.resultText} body={replyBody} />}
           </div>
         </div>
 
@@ -288,6 +290,7 @@ const AgentExchangeBlock = memo(function AgentExchangeBlock({
 
         {/* Agent Reply Bubble */}
         <div
+          ref={replyBody}
           className={`w-full min-w-0 max-w-full sm:max-w-[92%] rounded-2xl px-4 py-3 text-[13px] [overflow-wrap:anywhere] ${
             toIsPrimary
               ? 'ovis-user-bubble rounded-tr-md'
@@ -395,7 +398,7 @@ function MeshSteps({ steps, startedAt, status }: {
   );
 }
 
-function CopyButton({ text, label }: { text: string; label: string }) {
+function CopyButton({ text, label, body }: { text: string; label: string; body?: React.RefObject<HTMLDivElement | null> }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -403,7 +406,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
     return () => window.clearTimeout(timer);
   }, [copied]);
   async function copy() {
-    const ok = await copyToClipboard(text);
+    const ok = await copyToClipboard(text, messageMathHTML(body?.current));
     setCopied(ok);
     if (!ok) useAppStore.getState().showToast('复制失败，请手动选中复制');
   }

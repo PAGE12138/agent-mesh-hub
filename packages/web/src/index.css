@@ -775,6 +775,25 @@ html[data-theme="light"] .dot-canvas {
 .prose-chat tbody tr:hover {
   background: rgba(255, 255, 255, 0.025);
 }
+.prose-chat .katex[role="button"] {
+  cursor: copy;
+  border-radius: 4px;
+  letter-spacing: normal;
+}
+.prose-chat .katex[role="button"]:is(:hover, :focus-visible) {
+  background-color: color-mix(in srgb, currentColor 9%, transparent);
+}
+.prose-chat .katex[role="button"]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.prose-chat :not(.katex-display) > .katex {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: middle;
+  padding-block: 0.12em;
+}
 .prose-chat .katex-display {
   margin: 1em 0;
   padding: 0.75rem 1rem;
@@ -782,6 +801,11 @@ html[data-theme="light"] .dot-canvas {
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.07);
   background: rgba(255, 255, 255, 0.02);
+}
+.prose-chat .katex-display > .katex {
+  width: max-content;
+  min-width: 100%;
+  padding-block: 0.2em;
 }
 .prose-chat .hljs {
   background: transparent !important;

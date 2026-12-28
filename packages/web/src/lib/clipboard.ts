@@ -1,19 +1,37 @@
+export function setClipboardData(event: Pick<ClipboardEvent, 'clipboardData' | 'preventDefault'>, text: string, html: string) {
+  if (!event.clipboardData) return false;
+  event.clipboardData.setData('text/plain', text);
+  event.clipboardData.setData('text/html', html);
+  event.preventDefault();
+  return true;
+}
+
 /**
  * Copy text to system clipboard on both HTTPS/localhost (Clipboard API)
  * and plain HTTP LAN/EasyTier origins (execCommand fallback).
  */
-export async function copyToClipboard(text: string): Promise<boolean> {
+export async function copyToClipboard(text: string, html?: string): Promise<boolean> {
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
+      if (html) {
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+          'text/html': new Blob([html], { type: 'text/html' }),
+        })]);
+      } else {
+        await navigator.clipboard.writeText(text);
+      }
       return true;
     }
   } catch {
     // Fall back to legacy textarea selection copy
   }
 
+  if (typeof document === 'undefined') return false;
+  const ta = document.createElement('textarea');
+  const previous = document.activeElement;
+  let richCopied = false;
   try {
-    const ta = document.createElement('textarea');
     ta.value = text;
     ta.setAttribute('readonly', '');
     ta.style.position = 'fixed';
@@ -24,10 +42,14 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     ta.focus();
     ta.select();
     ta.setSelectionRange(0, text.length);
-    const ok = document.execCommand('copy');
-    document.body.removeChild(ta);
-    return ok;
+    if (html) ta.addEventListener('copy', event => {
+      richCopied = setClipboardData(event, text, html);
+    });
+    return document.execCommand('copy') && (!html || richCopied);
   } catch {
     return false;
+  } finally {
+    ta.remove();
+    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
   }
 }
